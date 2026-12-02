@@ -12,6 +12,7 @@ use topcoat::{
 use uuid::Uuid;
 use web_client::session::AdminRole;
 
+use super::addons::{listing_addons_panel, load_panel_data};
 use super::form::{ListingFields, listing_form, split_api_rejection};
 use super::images::{listing_photos, photo_grid, suite_photo_choices};
 
@@ -93,6 +94,7 @@ pub async fn edit_listing_page(cx: &Cx) -> Result<impl View> {
     let photos = listing_photos(cx, listing.id).await;
     let suite_photos = suite_photo_choices(&photos);
     let preview_href = format!("/admin/listings/{}/preview", listing.id);
+    let (addons, catalogue, addon_errors) = load_panel_data(cx, listing.id, &jwt).await?;
     Ok(view! {
         <div class="space-y-6">
             <div class="flex flex-wrap items-end justify-between gap-4">
@@ -161,6 +163,14 @@ pub async fn edit_listing_page(cx: &Cx) -> Result<impl View> {
                     ></p>
                 </form>
             </section>
+            listing_addons_panel(
+                listing_id: listing.id,
+                base_currency: listing.base_currency.clone(),
+                addons: addons,
+                catalogue: catalogue,
+                errors: addon_errors,
+                notice: None
+            )
         </div>
     })
 }

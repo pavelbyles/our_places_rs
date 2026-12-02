@@ -2,15 +2,20 @@
 //! inbox with response times, a request's detail with accept, decline and
 //! custom quotes, and an enquiry's detail.
 
+use std::collections::HashMap;
+use std::str::FromStr;
+
+use common::addon::{AddonLineCalculation, validate_non_negative_price};
 use common::app_client::booking_requests::{
     accept_booking_request, api_error_code, close_enquiry, decline_booking_request,
     get_booking_request, get_conversation_messages, get_enquiry, get_inbox, mark_conversation_read,
-    post_conversation_message, preview_quote, quote_enquiry, send_quote,
+    post_conversation_message, quote_enquiry,
 };
 use common::booking_request::{
-    BookingRequestResponse, DeclineReason, DeclineRequestBody, EnquiryStatus, HostEarningsEstimate,
-    HostResponseMetrics, InboxItem, InboxQuery, QuoteRequestBody, RequestRefusal, RequestStatus,
-    ThreadSubject, UnreadThread,
+    AddonQuoteInput, BookingRequestResponse, DeclineReason, DeclineRequestBody, EnquiryStatus,
+    HostEarningsEstimate, HostResponseMetrics, InboxItem, InboxQuery,
+    PriceBreakdown as RequestPriceBreakdown, QuoteRequestBody, RequestRefusal, RequestStatus,
+    RequestedAddonSnapshot, ThreadSubject, UnreadThread,
 };
 use common::models::{BookingMessageResponse, MessageSenderRole};
 use rust_decimal::Decimal;
@@ -26,9 +31,11 @@ use topcoat::{
     view::{View, component, view},
 };
 use uuid::Uuid;
-use web_client::{get_api_client, session::AdminSession};
+use web_client::{client::UserCallError, get_api_client, session::AdminSession};
 use web_ui_common::components::chat::{chat_bubble, chat_thread};
-use web_ui_common::components::domain::price_breakdown::{PriceBreakdown, price_breakdown};
+use web_ui_common::components::domain::price_breakdown::{
+    PriceBreakdown, item_amount, money, price_breakdown,
+};
 
 use crate::support::{host_or_admin, service_token};
 
@@ -97,9 +104,26 @@ pub fn notice_message(code: &str) -> String {
         "FX_RATE_UNAVAILABLE" => {
             "There's no exchange rate for the guest's currency right now.".into()
         }
+        "INVALID_ADDON_PRICE" => {
+            "Enter each included add-on price as 0 or more with at most 2 decimal places.".into()
+        }
+        "ADDON_QUOTE_REQUIRED" => {
+            "Quote or decline every quote-on-request add-on before sending.".into()
+        }
+        "ADDON_UNAVAILABLE" => "One of the requested add-ons is no longer available.".into(),
+        "DUPLICATE_ADDON" => "Each add-on may only be quoted once.".into(),
+        "ADDON_AMOUNT_OVERFLOW" => "Add-on amount exceeds supported monetary precision.".into(),
         code => RequestRefusal::from_code(code)
             .map(RequestRefusal::message)
             .unwrap_or_else(|| "Something went wrong. Please try again.".into()),
+    }
+}
+
+fn user_call_notice_code(err: &UserCallError) -> String {
+    match err {
+        UserCallError::Api(r) => r.code.clone(),
+        UserCallError::Unauthorized => RequestRefusal::NotParty.code().to_string(),
+        _ => "error".to_string(),
     }
 }
 
@@ -548,14 +572,148 @@ async fn managed_request(cx: &Cx, user: &AdminSession) -> Result<(BookingRequest
     Ok((request, token))
 }
 
+/// Form field prefix for per-line add-on quote prices.
+const ADDON_PRICE_PREFIX: &str = "addon_price:";
+/// Form field prefix for per-line add-on decline toggles.
+const ADDON_DECLINE_PREFIX: &str = "addon_decline:";
+
+#[component]
+async fn addon_breakdown_lines(
+    cx: &Cx,
+    currency: String,
+    addons_subtotal: Decimal,
+    addons: Vec<AddonLineCalculation>,
+) -> Result<impl View> {
+    Ok(view! {
+        if !addons.is_empty() || addons_subtotal > Decimal::ZERO {
+            <div class="space-y-1 border-t border-border pt-2 text-xs">
+                <div class="flex justify-between font-medium">
+                    <span>"Add-on services subtotal"</span>
+                    <span class="tabular-nums">
+                        (item_amount(&currency, addons_subtotal))
+                    </span>
+                </div>
+                for line in addons {
+                    <div class="flex justify-between gap-2 text-muted-foreground">
+                        <span>
+                            (format!(
+                                "{} × {} ({})",
+                                line.name,
+                                line.quantity,
+                                line.pricing_unit.label(),
+                            ))
+                        </span>
+                        <span class="tabular-nums">
+                            (format!(
+                                "{}{}",
+                                item_amount(&currency, line.line_subtotal),
+                                if line.line_tax > Decimal::ZERO {
+                                    format!(" + {} GCT", item_amount(&currency, line.line_tax))
+                                } else {
+                                    String::new()
+                                },
+                            ))
+                        </span>
+                    </div>
+                }
+            </div>
+        }
+    })
+}
+
+/// Requested add-ons card shown on request detail.
+#[component]
+pub async fn requested_addons_section(
+    cx: &Cx,
+    /// Listing base currency.
+    base_currency: String,
+    /// Requested add-ons attached by the guest.
+    addons: Vec<RequestedAddonSnapshot>,
+) -> Result<impl View> {
+    Ok(view! {
+        if !addons.is_empty() {
+            <section
+                id="request-requested-addons"
+                class="space-y-3 rounded-xl border border-border p-4"
+            >
+                <h2 class="font-semibold">"Requested add-on services"</h2>
+                <ul class="divide-y divide-border text-sm">
+                    for addon in addons {
+                        let price_text = if addon.declined {
+                            "Declined".to_string()
+                        } else if addon.pricing_unit.is_quote_on_request()
+                            && addon.unit_price_listing.is_none() {
+                            "Quote on request".to_string()
+                        } else {
+                            addon
+                                .unit_price_listing
+                                .map(|p| money(&base_currency, p))
+                                .unwrap_or_else(|| "Quote on request".to_string())
+                        };
+                        <li
+                            data-requested-addon-id=(addon.listing_addon_id.to_string())
+                            class="space-y-1 py-2.5 first:pt-0 last:pb-0"
+                        >
+                            <div
+                                class="flex flex-wrap items-center justify-between gap-2"
+                            >
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="font-medium">(addon.name.clone())</span>
+                                    <span class="badge badge-outline">
+                                        (addon.pricing_unit.label())
+                                    </span>
+                                    <span class="text-xs text-muted-foreground">
+                                        (format!("Qty {}", addon.quantity))
+                                    </span>
+                                    if addon.is_taxable {
+                                        <span class="badge badge-ghost">"Taxable"</span>
+                                    } else {
+                                        <span class="badge badge-ghost">"Non-taxable"</span>
+                                    }
+                                </div>
+                                <span
+                                    class=(if addon.declined {
+                                        "text-xs font-medium text-destructive"
+                                    } else {
+                                        "font-medium tabular-nums"
+                                    })
+                                >
+                                    (price_text)
+                                </span>
+                            </div>
+                            if let Some(date) = addon.service_date {
+                                <p class="text-xs text-muted-foreground">
+                                    (format!("Service date: {date}"))
+                                </p>
+                            }
+                            if let Some(note) = addon.guest_note.clone() {
+                                <p class="text-xs text-muted-foreground">
+                                    "Guest note: "
+                                    (note)
+                                </p>
+                            }
+                        </li>
+                    }
+                </ul>
+            </section>
+        }
+    })
+}
+
 /// The custom quote form, shared by requests and enquiries. `preview` is
 /// where the HTMX preview posts, if there is one.
 #[component]
-async fn quote_form(
+pub async fn quote_form(
     cx: &Cx,
+    /// Submission action URL.
     action: String,
+    /// Optional HTMX preview URL.
     preview: Option<String>,
+    /// Listing base currency.
     base_currency: String,
+    /// Requested add-ons to quote or decline per line.
+    #[default]
+    requested_addons: Vec<RequestedAddonSnapshot>,
 ) -> Result<impl View> {
     Ok(view! {
         <form
@@ -579,6 +737,78 @@ async fn quote_form(
                     class="mt-1 block h-10 w-full rounded-lg border border-border bg-card px-3 text-sm"
                 />
             </label>
+            if !requested_addons.is_empty() {
+                <fieldset
+                    id="quote-requested-addons"
+                    class="space-y-3 rounded-lg border border-border p-3"
+                >
+                    <legend
+                        class="px-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                    >
+                        "Requested add-ons"
+                    </legend>
+                    for addon in requested_addons {
+                        let price_name = format!(
+                            "{ADDON_PRICE_PREFIX}{}",
+                            addon.listing_addon_id,
+                        );
+                        let decline_name = format!(
+                            "{ADDON_DECLINE_PREFIX}{}",
+                            addon.listing_addon_id,
+                        );
+                        let prefill = addon
+                            .unit_price_listing
+                            .map(|p| p.normalize().to_string())
+                            .unwrap_or_default();
+                        let needs_quote = addon.pricing_unit.is_quote_on_request();
+                        <div
+                            data-quote-addon-id=(addon.listing_addon_id.to_string())
+                            class="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-sm"
+                        >
+                            <div
+                                class="flex flex-wrap items-center justify-between gap-2"
+                            >
+                                <span class="font-medium">(addon.name.clone())</span>
+                                <span class="text-xs text-muted-foreground">
+                                    (format!(
+                                        "Qty {} · {}{}",
+                                        addon.quantity,
+                                        addon.pricing_unit.label(),
+                                        if needs_quote { " · Quote required" } else { "" },
+                                    ))
+                                </span>
+                            </div>
+                            if let Some(note) = addon.guest_note.clone() {
+                                <p class="text-xs text-muted-foreground">
+                                    "Guest note: "
+                                    (note)
+                                </p>
+                            }
+                            <label class="block text-xs text-muted-foreground">
+                                (format!("Unit price ({base_currency}, >= 0)"))
+                                <input
+                                    name=(price_name)
+                                    type="text"
+                                    inputmode="decimal"
+                                    autocomplete="off"
+                                    placeholder="0.00"
+                                    value=(prefill)
+                                    class="mt-1 block h-9 w-full rounded-lg border border-border bg-card px-3 text-sm text-foreground"
+                                />
+                            </label>
+                            <label class="flex items-center gap-2 text-xs">
+                                <input
+                                    type="checkbox"
+                                    name=(decline_name)
+                                    value="on"
+                                    checked=(addon.declined)
+                                />
+                                "Decline / omit this add-on from the quote"
+                            </label>
+                        </div>
+                    }
+                </fieldset>
+            }
             <label class="block text-sm">
                 "Special terms (shown to the guest)"
                 <textarea
@@ -631,6 +861,8 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
     let id = request.id;
     let actions = host_actions(request.status);
     let requested = PriceBreakdown::from(&request.requested_price);
+    let requested_price_raw = request.requested_price.clone();
+    let requested_addons = request.requested_addons.clone();
     let quote = request.quote.clone();
     let expires = request.status.is_live().then(|| {
         request
@@ -680,6 +912,11 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
                 <section class="space-y-2 rounded-xl border border-border p-4">
                     <h2 class="font-semibold">"Requested price"</h2>
                     price_breakdown(quote: requested)
+                    addon_breakdown_lines(
+                        currency: requested_price_raw.currency,
+                        addons_subtotal: requested_price_raw.addons_subtotal,
+                        addons: requested_price_raw.addons
+                    )
                     if request.promo_applied {
                         <p class="text-xs text-muted-foreground">
                             "Includes the guest's promo code."
@@ -693,12 +930,21 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
                     >
                         <h2 class="font-semibold">"Your quote"</h2>
                         price_breakdown(quote: PriceBreakdown::from(&q.price))
+                        addon_breakdown_lines(
+                            currency: q.price.currency.clone(),
+                            addons_subtotal: q.price.addons_subtotal,
+                            addons: q.price.addons.clone()
+                        )
                         if !q.terms.is_empty() {
                             <p class="whitespace-pre-line text-sm">(q.terms.clone())</p>
                         }
                     </section>
                 }
             </div>
+            requested_addons_section(
+                base_currency: details.listing.base_currency.clone(),
+                addons: requested_addons.clone()
+            )
             if let Some(reason) = request.decline_reason {
                 <p id="request-decline" class="text-sm">
                     "Declined: "
@@ -731,7 +977,8 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
                             quote_form(
                                 action: format!("/admin/requests/{id}/quote"),
                                 preview: Some(format!("/admin/requests/{id}/quote-preview")),
-                                base_currency: details.listing.base_currency.clone()
+                                base_currency: details.listing.base_currency.clone(),
+                                requested_addons: requested_addons.clone()
                             )
                         }
                         HostAction::Decline => {
@@ -837,20 +1084,101 @@ pub async fn decline_submit(
 }
 
 /// Quote form fields.
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct QuoteForm {
     /// Stay price as typed, in the listing's base currency.
+    #[serde(default)]
     pub stay_price: String,
     /// Special terms.
     #[serde(default)]
     pub terms: String,
+    /// Dynamic per-line add-on fields (`addon_price:<uuid>`, `addon_decline:<uuid>`).
+    #[serde(flatten)]
+    pub rest: HashMap<String, String>,
 }
 
-fn quote_body(form: &QuoteForm) -> std::result::Result<QuoteRequestBody, String> {
-    parse_stay_price(&form.stay_price).map(|stay_price| QuoteRequestBody {
+/// Reason a [`QuoteForm`] could not be converted into a [`QuoteRequestBody`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuoteParseError {
+    /// Stay price was missing or invalid.
+    StayPrice(String),
+    /// An add-on line price was missing or invalid.
+    AddonPrice(String),
+}
+
+impl QuoteParseError {
+    fn message(self) -> String {
+        match self {
+            Self::StayPrice(m) | Self::AddonPrice(m) => m,
+        }
+    }
+
+    fn notice_code(&self) -> &'static str {
+        match self {
+            Self::StayPrice(_) => "INVALID_QUOTE_PRICE",
+            Self::AddonPrice(_) => "INVALID_ADDON_PRICE",
+        }
+    }
+}
+
+/// Parses [`QuoteForm`] and per-line requested add-on decisions into [`QuoteRequestBody`].
+pub fn quote_body(
+    form: &QuoteForm,
+    requested_addons: &[RequestedAddonSnapshot],
+) -> std::result::Result<QuoteRequestBody, QuoteParseError> {
+    let stay_price = parse_stay_price(&form.stay_price).map_err(QuoteParseError::StayPrice)?;
+    let mut addon_quotes = Vec::with_capacity(requested_addons.len());
+    for addon in requested_addons {
+        let declined = form
+            .rest
+            .contains_key(&format!("{ADDON_DECLINE_PREFIX}{}", addon.listing_addon_id));
+        if declined {
+            addon_quotes.push(AddonQuoteInput {
+                listing_addon_id: addon.listing_addon_id,
+                unit_price: None,
+                declined: true,
+            });
+            continue;
+        }
+        let raw_price = form
+            .rest
+            .get(&format!("{ADDON_PRICE_PREFIX}{}", addon.listing_addon_id))
+            .map(|s| s.trim())
+            .unwrap_or("");
+        let unit_price = if raw_price.is_empty() {
+            if addon.pricing_unit.is_quote_on_request() {
+                return Err(QuoteParseError::AddonPrice(format!(
+                    "Enter a quote price (0 or more) or decline {}.",
+                    addon.name
+                )));
+            }
+            addon.unit_price_listing
+        } else {
+            let parsed = Decimal::from_str(raw_price).map_err(|_| {
+                QuoteParseError::AddonPrice(format!(
+                    "Enter the price for {} as 0 or more with at most 2 decimal places.",
+                    addon.name
+                ))
+            })?;
+            validate_non_negative_price(parsed).map_err(|_| {
+                QuoteParseError::AddonPrice(format!(
+                    "Enter the price for {} as 0 or more with at most 2 decimal places.",
+                    addon.name
+                ))
+            })?;
+            Some(parsed)
+        };
+        addon_quotes.push(AddonQuoteInput {
+            listing_addon_id: addon.listing_addon_id,
+            unit_price,
+            declined: false,
+        });
+    }
+    Ok(QuoteRequestBody {
         stay_price,
         terms: form.terms.trim().to_string(),
         cancellation_policy: None,
+        addon_quotes,
     })
 }
 
@@ -863,11 +1191,14 @@ pub async fn quote_submit(
 ) -> Result<()> {
     let user = host_or_admin(cx).await?;
     let (request, token) = managed_request(cx, &user).await?;
-    let code = match quote_body(&form) {
-        Err(_) => RequestRefusal::InvalidQuotePrice.code().to_string(),
-        Ok(body) => match send_quote(request.id, &body, &token).await {
+    let code = match quote_body(&form, &request.requested_addons) {
+        Err(err) => err.notice_code().to_string(),
+        Ok(body) => match get_api_client(cx)
+            .quote_booking_request(&token, request.id, &body)
+            .await
+        {
             Ok(_) => "quoted".to_string(),
-            Err(e) => notice_code(api_error_code(&e)),
+            Err(e) => user_call_notice_code(&e),
         },
     };
     Err(see_other(format!("/admin/requests/{}?notice={code}", request.id)).into())
@@ -876,12 +1207,20 @@ pub async fn quote_submit(
 #[component]
 async fn preview_result(
     cx: &Cx,
-    outcome: std::result::Result<PriceBreakdown, String>,
+    outcome: std::result::Result<RequestPriceBreakdown, String>,
 ) -> Result<impl View> {
     Ok(view! {
         match outcome {
             Ok(price) => {
-                <div id="quote-preview-breakdown">price_breakdown(quote: price)</div>
+                let summary = PriceBreakdown::from(&price);
+                <div id="quote-preview-breakdown" class="space-y-2">
+                    price_breakdown(quote: summary)
+                    addon_breakdown_lines(
+                        currency: price.currency,
+                        addons_subtotal: price.addons_subtotal,
+                        addons: price.addons
+                    )
+                </div>
             }
             Err(error) => {
                 <p role="alert" class="text-sm text-destructive">(error)</p>
@@ -899,12 +1238,12 @@ pub async fn quote_preview(
 ) -> Result<impl View> {
     let user = host_or_admin(cx).await?;
     let (request, token) = managed_request(cx, &user).await?;
-    let outcome = match quote_body(&form) {
-        Err(message) => Err(message),
-        Ok(body) => preview_quote(request.id, &body, &token)
+    let outcome = match quote_body(&form, &request.requested_addons) {
+        Err(err) => Err(err.message()),
+        Ok(body) => get_api_client(cx)
+            .preview_booking_request_quote(&token, request.id, &body)
             .await
-            .map(|price| PriceBreakdown::from(&price))
-            .map_err(|e| notice_message(&notice_code(api_error_code(&e)))),
+            .map_err(|e| notice_message(&user_call_notice_code(&e))),
     };
     Ok(view! { preview_result(outcome: outcome) })
 }
@@ -1092,7 +1431,7 @@ pub async fn enquiry_quote_submit(
     let user = host_or_admin(cx).await?;
     let (enquiry, token) = managed_enquiry(cx, &user).await?;
     let back = |code: &str| see_other(format!("/admin/enquiries/{}?notice={code}", enquiry.id));
-    let body = match quote_body(&form) {
+    let body = match quote_body(&form, &[]) {
         Ok(body) => body,
         Err(_) => return Err(back(RequestRefusal::InvalidQuotePrice.code()).into()),
     };
@@ -1205,6 +1544,114 @@ mod admin_request_pages {
             RequestRefusal::RequestAlreadyLive.message()
         );
         assert!(notice_message("quoted").contains("Quote sent"));
+    }
+
+    #[test]
+    fn quote_body_collects_per_line_addon_prices_and_declines() {
+        let quote_id = Uuid::from_u128(1);
+        let fixed_id = Uuid::from_u128(2);
+        let requested = vec![
+            RequestedAddonSnapshot {
+                listing_addon_id: quote_id,
+                catalogue_id: None,
+                name: "Private Chef".into(),
+                pricing_unit: common::addon::AddonPricingUnit::QuoteOnRequest,
+                unit_price_listing: None,
+                is_taxable: true,
+                quantity: 1,
+                service_date: None,
+                guest_note: Some("Vegan menu".into()),
+                declined: false,
+            },
+            RequestedAddonSnapshot {
+                listing_addon_id: fixed_id,
+                catalogue_id: None,
+                name: "Airport Transfer".into(),
+                pricing_unit: common::addon::AddonPricingUnit::PerTrip,
+                unit_price_listing: Some(Decimal::new(8000, 2)),
+                is_taxable: true,
+                quantity: 2,
+                service_date: None,
+                guest_note: None,
+                declined: false,
+            },
+        ];
+
+        let mut rest = HashMap::new();
+        rest.insert(format!("{ADDON_PRICE_PREFIX}{quote_id}"), "0.00".into());
+        rest.insert(format!("{ADDON_DECLINE_PREFIX}{fixed_id}"), "on".into());
+        let form = QuoteForm {
+            stay_price: "1500.00".into(),
+            terms: "Welcome".into(),
+            rest,
+        };
+        let body = quote_body(&form, &requested);
+        assert!(body.is_ok(), "{body:?}");
+        if let Ok(parsed) = body {
+            assert_eq!(parsed.stay_price, Decimal::new(150000, 2));
+            assert_eq!(parsed.addon_quotes.len(), 2);
+            assert_eq!(parsed.addon_quotes[0].unit_price, Some(Decimal::ZERO));
+            assert!(!parsed.addon_quotes[0].declined);
+            assert_eq!(parsed.addon_quotes[1].unit_price, None);
+            assert!(parsed.addon_quotes[1].declined);
+        }
+
+        let missing_quote_price = QuoteForm {
+            stay_price: "1500.00".into(),
+            terms: String::new(),
+            rest: HashMap::new(),
+        };
+        assert!(matches!(
+            quote_body(&missing_quote_price, &requested),
+            Err(QuoteParseError::AddonPrice(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn request_quote_form_renders_requested_addons_and_escapes_notes() {
+        use topcoat::view::ViewExt;
+
+        let cx = &Cx::default();
+        let addon_id = Uuid::from_u128(99);
+        let addons = vec![RequestedAddonSnapshot {
+            listing_addon_id: addon_id,
+            catalogue_id: None,
+            name: "Chef <script>alert(1)</script>".into(),
+            pricing_unit: common::addon::AddonPricingUnit::QuoteOnRequest,
+            unit_price_listing: None,
+            is_taxable: true,
+            quantity: 2,
+            service_date: None,
+            guest_note: Some("No nuts <b>please</b>".into()),
+            declined: false,
+        }];
+        let view = view! {
+            <div>
+                requested_addons_section(
+                    base_currency: "USD".into(),
+                    addons: addons.clone()
+                )
+                quote_form(
+                    action: "/admin/requests/1/quote".into(),
+                    preview: None,
+                    base_currency: "USD".into(),
+                    requested_addons: addons
+                )
+            </div>
+        };
+        let out = match view.first().await {
+            Ok(h) => h.render(cx),
+            Err(e) => panic!("render failed: {e}"),
+        };
+        assert!(out.contains("request-requested-addons"), "{out}");
+        assert!(out.contains(&format!("addon_price:{addon_id}")), "{out}");
+        assert!(out.contains(&format!("addon_decline:{addon_id}")), "{out}");
+        assert!(!out.contains("<script>alert(1)</script>"), "{out}");
+        assert!(
+            out.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+            "{out}"
+        );
+        assert!(!out.contains("<b>please</b>"), "{out}");
     }
 }
 

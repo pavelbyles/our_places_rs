@@ -1,3 +1,5 @@
+/// Admin-managed global add-on service catalogue.
+pub mod addon_catalogue;
 /// Legacy path redirects.
 pub mod aliases;
 /// Sign in and sign out.

@@ -128,6 +128,11 @@ pub async fn dashboard_page(cx: &Cx) -> Result<impl View> {
                     </a>
                     <a href="/admin/bookings" class=(action)>"Booking schedule"</a>
                     <a href="/admin/payouts" class=(action)>"Payouts"</a>
+                    if user.role == AdminRole::Admin {
+                        <a href="/admin/addon-catalogue" class=(action)>
+                            "Add-on catalogue"
+                        </a>
+                    }
                 </div>
             </div>
             <div class="grid gap-4 sm:grid-cols-3">

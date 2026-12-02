@@ -17,6 +17,8 @@ use web_ui_common::components::domain::price_breakdown::money;
 
 use crate::support::{host_or_admin, scoped_listings};
 
+/// Listing add-on services management panel and HTMX endpoints.
+pub mod addons;
 /// The "Amenities" fieldset: group slots, parsing and validation.
 pub mod amenity_field;
 /// Calendar sync: export link, imported calendars, blocks and conflicts.
@@ -349,6 +351,9 @@ pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
                     </a>
                     <a href=(format!("/admin/listings/{id}/pricing")) class=(action)>
                         "Seasonal pricing"
+                    </a>
+                    <a href=(format!("/admin/listings/{id}/addons")) class=(action)>
+                        "Add-ons"
                     </a>
                     <a href=(format!("/admin/listings/{id}/calendar")) class=(action)>
                         "Calendar sync"

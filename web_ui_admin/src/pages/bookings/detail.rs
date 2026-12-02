@@ -1,21 +1,31 @@
 //! The booking-details dialog ("audit view") and its actions.
 
+use std::collections::HashMap;
+use std::str::FromStr;
+
 use chrono::NaiveDate;
+use common::addon::{ListingAddonDto, validate_non_negative_price};
 use common::models::{
     BookingResponse, ChangeInitiatorRole, CreateReservationChangeRequest,
+    QuoteReservationChangeRequest, ReservationChangeAddonDelta, ReservationChangeAddonQuoteInput,
     ReservationChangeRequestResponse, ReservationChangeStatus, RespondReservationChangeRequest,
     UpdatedBookingRequest,
 };
 use common::tax_document::TaxDocumentResponse;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use topcoat::{
     Result,
     context::Cx,
-    router::{content::Form, error::not_found, page, path_param},
+    router::{
+        content::Form,
+        error::{forbidden, not_found},
+        page, path_param,
+    },
     view::{View, component, view},
 };
 use uuid::Uuid;
-use web_client::{get_api_client, session::AdminRole};
+use web_client::{client::UserCallError, get_api_client, session::AdminRole};
 use web_ui_common::components::domain::{
     price_breakdown::{item_amount, money},
     tax_document_view::tax_document_view,
@@ -136,12 +146,19 @@ async fn door_code_panel(
 
 /// Booking + its documents, as the user sees them.
 #[derive(Clone)]
-struct DialogData {
-    booking: BookingResponse,
-    documents: Vec<TaxDocumentResponse>,
-    pending_change: Option<ReservationChangeRequestResponse>,
-    show_quote: bool,
-    status_options: Vec<&'static str>,
+pub struct DialogData {
+    /// Booking record including snapshotted add-ons.
+    pub booking: BookingResponse,
+    /// Issued statutory tax documents.
+    pub documents: Vec<TaxDocumentResponse>,
+    /// Active reservation change request, if any (`pending`, `pending_host_quote`, or `quoted_pending_guest`).
+    pub pending_change: Option<ReservationChangeRequestResponse>,
+    /// Listing add-on configurations for resolving `addons_delta` names and pricing units.
+    pub listing_addons: Vec<ListingAddonDto>,
+    /// Whether to display the admin-only cancellation quote trigger.
+    pub show_quote: bool,
+    /// Status dropdown choices allowed for the caller.
+    pub status_options: Vec<&'static str>,
 }
 
 /// Statuses `role` may pick for a booking currently in `current`. Mirrors
@@ -160,8 +177,13 @@ fn status_options(role: AdminRole, current: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// Renders the booking-details audit dialog.
 #[component]
-async fn dialog_view(cx: &Cx, data: DialogData) -> Result<impl View> {
+pub async fn dialog_view(
+    cx: &Cx,
+    /// Booking audit payload.
+    data: DialogData,
+) -> Result<impl View> {
     let b = data.booking;
     let id = b.id;
     let cur = b.currency.clone();
@@ -173,6 +195,9 @@ async fn dialog_view(cx: &Cx, data: DialogData) -> Result<impl View> {
     let current = b.status.to_lowercase();
     let code = b.door_access_code.clone().unwrap_or_default();
     let doc_count = data.documents.len();
+    let addon_count = b.addons.len();
+    let listing_addons = data.listing_addons;
+    let booking_addons = b.addons.clone();
     Ok(view! {
         <dialog
             id="admin-booking-details-dialog"
@@ -234,6 +259,15 @@ async fn dialog_view(cx: &Cx, data: DialogData) -> Result<impl View> {
                                 .map(|d| item_amount(&cur, d))
                                 .unwrap_or_else(|| "—".into()))
                         </dd>
+                        if b.addons_subtotal > Decimal::ZERO || !b.addons.is_empty() {
+                            <dt>"Add-on services"</dt>
+                            <dd
+                                id="detail-addons-subtotal"
+                                class="text-right tabular-nums"
+                            >
+                                (item_amount(&cur, b.addons_subtotal))
+                            </dd>
+                        }
                         <dt>"Jamaican GCT"</dt>
                         <dd id="detail-tax" class="text-right tabular-nums">
                             (b
@@ -271,6 +305,87 @@ async fn dialog_view(cx: &Cx, data: DialogData) -> Result<impl View> {
                     </dl>
                 </section>
 
+                <section
+                    id="admin-booking-addons-section"
+                    class="space-y-2 rounded-lg border border-border p-4"
+                >
+                    <div class="flex items-center justify-between">
+                        <h4 class="text-sm font-semibold">"Add-on services"</h4>
+                        <span
+                            id="detail-addons-count-badge"
+                            class="rounded-full border border-border px-2 py-0.5 text-xs"
+                        >
+                            (format!("{addon_count} item(s)"))
+                        </span>
+                    </div>
+                    if b.addons.is_empty() {
+                        <p class="text-sm text-muted-foreground">
+                            "No add-on services attached."
+                        </p>
+                    } else {
+                        <ul
+                            id="admin-booking-addons-list"
+                            class="divide-y divide-border text-sm"
+                        >
+                            for a in b.addons {
+                                <li
+                                    data-booking-addon-id=(a.id.to_string())
+                                    class="space-y-1 py-2 first:pt-0 last:pb-0"
+                                >
+                                    <div
+                                        class="flex flex-wrap items-center justify-between gap-2"
+                                    >
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="font-medium">(a.name.clone())</span>
+                                            <span class="badge badge-outline">
+                                                (a.pricing_unit.label())
+                                            </span>
+                                            <span class="text-xs text-muted-foreground">
+                                                (format!("Qty {}", a.quantity))
+                                            </span>
+                                            if a.is_taxable {
+                                                <span class="badge badge-ghost">"Taxable"</span>
+                                            } else {
+                                                <span class="badge badge-ghost">"Non-taxable"</span>
+                                            }
+                                        </div>
+                                        <span class="font-medium tabular-nums">
+                                            (format!(
+                                                "{}{}",
+                                                item_amount(&cur, a.line_subtotal),
+                                                if a.line_tax > Decimal::ZERO {
+                                                    format!(" + {} GCT", item_amount(&cur, a.line_tax))
+                                                } else {
+                                                    String::new()
+                                                },
+                                            ))
+                                        </span>
+                                    </div>
+                                    <p class="text-xs text-muted-foreground">
+                                        (format!(
+                                            "Unit: {} ({} listing) · {} night(s) · {} guest(s){}",
+                                            item_amount(&cur, a.unit_price_payment),
+                                            a.unit_price_listing,
+                                            a.nights,
+                                            a.guests,
+                                            a
+                                                .service_date
+                                                .map(|d| format!(" · Date: {d}"))
+                                                .unwrap_or_default(),
+                                        ))
+                                    </p>
+                                    if let Some(note) = a.guest_note.clone() {
+                                        <p class="text-xs text-muted-foreground">
+                                            "Guest note: "
+                                            (note)
+                                        </p>
+                                    }
+                                </li>
+                            }
+                        </ul>
+                    }
+                </section>
+
                 door_code_panel(booking_id: id, code: code, message: None)
 
                 <section
@@ -284,16 +399,127 @@ async fn dialog_view(cx: &Cx, data: DialogData) -> Result<impl View> {
 
                         let from_guest = change.initiated_by_role
                             == ChangeInitiatorRole::Guest;
+                        let change_status_label = match change.status {
+                            ReservationChangeStatus::Pending => "Pending approval",
+                            ReservationChangeStatus::PendingHostQuote => "Awaiting host quote",
+                            ReservationChangeStatus::QuotedPendingGuest => {
+                                "Quoted · awaiting guest"
+                            }
+                            ReservationChangeStatus::Approved => "Approved",
+                            ReservationChangeStatus::Declined => "Declined",
+                            ReservationChangeStatus::Cancelled => "Cancelled",
+                            ReservationChangeStatus::Expired => "Expired",
+                        };
 
-                        <p class="text-sm">
-                            (format!(
-                                "{} → {}, {} guest(s) · new total {}",
-                                change.proposed_date_from,
-                                change.proposed_date_to,
-                                change.proposed_number_of_persons,
-                                money(&change.currency, change.proposed_total_price),
-                            ))
-                        </p>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span
+                                data-change-status=(change.status.to_string())
+                                class="badge badge-outline"
+                            >
+                                (change_status_label)
+                            </span>
+                            <p class="text-sm">
+                                (format!(
+                                    "{} → {}, {} guest(s) · new total {}",
+                                    change.proposed_date_from,
+                                    change.proposed_date_to,
+                                    change.proposed_number_of_persons,
+                                    money(&change.currency, change.proposed_total_price),
+                                ))
+                            </p>
+                        </div>
+                        if !change.addons_delta.is_empty() {
+                            <div class="space-y-1">
+                                <p class="text-xs font-medium text-muted-foreground">
+                                    "Requested add-on changes"
+                                </p>
+                                <ul
+                                    id="change-request-addons-delta"
+                                    class="space-y-1.5 rounded-lg border border-border bg-muted/20 p-3 text-xs"
+                                >
+                                    for delta in change.addons_delta.clone() {
+                                        match delta {
+                                            ReservationChangeAddonDelta::Add {
+                                                listing_addon_id,
+                                                quantity,
+                                                service_date,
+                                                guest_note,
+                                                quoted_unit_price,
+                                                declined,
+                                                ..
+                                            } => {
+                                                let meta = listing_addons
+                                                    .iter()
+                                                    .find(|a| a.id == listing_addon_id);
+                                                let addon_name = meta
+                                                    .map(|a| a.name.clone())
+                                                    .unwrap_or_else(|| { format!("Add-on {listing_addon_id}") });
+                                                let unit_label = meta
+                                                    .map(|a| a.pricing_unit.label())
+                                                    .unwrap_or("add-on");
+                                                let status_hint = if declined {
+                                                    " · Declined".to_string()
+                                                } else if let Some(price) = quoted_unit_price {
+                                                    format!(" · Quoted unit price: {price}")
+                                                } else if meta.is_some_and(
+                                                    |a| { a.pricing_unit.is_quote_on_request() },
+                                                ) {
+                                                    " · Quote required".to_string()
+                                                } else {
+                                                    String::new()
+                                                };
+                                                <li data-delta-kind="add">
+                                                    <span class="font-medium">
+                                                        (format!(
+                                                            "Add: {addon_name} × {quantity} ({unit_label}){status_hint}",
+                                                        ))
+                                                    </span>
+                                                    if let Some(date) = service_date {
+                                                        <span class="text-muted-foreground">
+                                                            (format!(" · Date: {date}"))
+                                                        </span>
+                                                    }
+                                                    if let Some(note) = guest_note {
+                                                        <p class="text-muted-foreground">
+                                                            "Guest note: "
+                                                            (note)
+                                                        </p>
+                                                    }
+                                                </li>
+                                            }
+                                            ReservationChangeAddonDelta::Remove { booking_addon_id } => {
+                                                let addon_name = booking_addons
+                                                    .iter()
+                                                    .find(|a| a.id == booking_addon_id)
+                                                    .map(|a| a.name.clone())
+                                                    .unwrap_or_else(|| { format!("Add-on {booking_addon_id}") });
+                                                <li data-delta-kind="remove">
+                                                    (format!("Remove: {addon_name}"))
+                                                </li>
+                                            }
+                                            ReservationChangeAddonDelta::UpdateServiceDate {
+                                                booking_addon_id,
+                                                service_date,
+                                            } => {
+                                                let addon_name = booking_addons
+                                                    .iter()
+                                                    .find(|a| a.id == booking_addon_id)
+                                                    .map(|a| a.name.clone())
+                                                    .unwrap_or_else(|| { format!("Add-on {booking_addon_id}") });
+                                                let date_text = service_date
+                                                    .map(|d| d.to_string())
+                                                    .unwrap_or_else(|| "cleared".to_string());
+                                                <li data-delta-kind="update-service-date">
+                                                    (format!(
+                                                        "Update service date: {addon_name} → {date_text}",
+                                                    ))
+                                                </li>
+                                            }
+                                        }
+                                    }
+                                </ul>
+                            </div>
+                        }
                         if let Some(reason) = change.pricing_snapshot.promo_lost_reason.clone(
 
                         ) {
@@ -302,7 +528,138 @@ async fn dialog_view(cx: &Cx, data: DialogData) -> Result<impl View> {
                             </p>
                         }
 
-                        if from_guest {
+                        if change.status == ReservationChangeStatus::PendingHostQuote {
+                            let quotable_lines = change_quotable_addons(
+                                &change.addons_delta,
+                                &listing_addons,
+                            );
+                            <form
+                                id="change-request-quote-form"
+                                method="post"
+                                action=(format!(
+                                    "/admin/bookings/{id}/change-requests/{rid}/quote",
+                                ))
+                                class="space-y-3 rounded-lg border border-border p-3"
+                            >
+                                <h5
+                                    class="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                                >
+                                    "Quote requested add-ons"
+                                </h5>
+                                for line in quotable_lines {
+                                    let price_name = format!(
+                                        "{CHANGE_ADDON_PRICE_PREFIX}{}",
+                                        line.listing_addon_id,
+                                    );
+                                    let decline_name = format!(
+                                        "{CHANGE_ADDON_DECLINE_PREFIX}{}",
+                                        line.listing_addon_id,
+                                    );
+                                    <div
+                                        data-change-quote-addon=(line.listing_addon_id.to_string())
+                                        class="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-sm"
+                                    >
+                                        <div
+                                            class="flex flex-wrap items-center justify-between gap-2"
+                                        >
+                                            <span class="font-medium">(line.name.clone())</span>
+                                            <span class="text-xs text-muted-foreground">
+                                                (format!(
+                                                    "Qty {}{}",
+                                                    line.quantity,
+                                                    line
+                                                        .service_date
+                                                        .map(|d| format!(" · Date: {d}"))
+                                                        .unwrap_or_default(),
+                                                ))
+                                            </span>
+                                        </div>
+                                        if let Some(note) = line.guest_note.clone() {
+                                            <p class="text-xs text-muted-foreground">
+                                                "Guest note: "
+                                                (note)
+                                            </p>
+                                        }
+                                        <label class="block text-xs text-muted-foreground">
+                                            "Quoted unit price (listing currency, >= 0)"
+                                            <input
+                                                name=(price_name)
+                                                type="text"
+                                                inputmode="decimal"
+                                                placeholder="0.00"
+                                                class="mt-1 block h-9 w-full rounded-lg border border-border bg-card px-3 text-sm text-foreground"
+                                            />
+                                        </label>
+                                        <label class="flex items-center gap-2 text-xs">
+                                            <input type="checkbox" name=(decline_name) value="on" />
+                                            "Decline / omit this add-on"
+                                        </label>
+                                    </div>
+                                }
+                                <label class="block text-xs text-muted-foreground">
+                                    "Response note to guest (optional)"
+                                    <textarea
+                                        name="response_note"
+                                        rows="2"
+                                        maxlength="1000"
+                                        class="mt-1 block w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+                                    ></textarea>
+                                </label>
+                                <button
+                                    id="btn-submit-change-quote"
+                                    type="submit"
+                                    class="h-10 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground"
+                                >
+                                    "Send add-on quote"
+                                </button>
+                            </form>
+                            if from_guest {
+                                <form
+                                    method="post"
+                                    action=(format!(
+                                        "/admin/bookings/{id}/change-requests/{rid}/decline",
+                                    ))
+                                >
+                                    <button
+                                        type="submit"
+                                        class="h-10 rounded-lg border border-border px-4 text-sm"
+                                    >
+                                        "Decline change"
+                                    </button>
+                                </form>
+                            }
+                        } else if change.status
+                            == ReservationChangeStatus::QuotedPendingGuest {
+                            <p class="text-sm text-muted-foreground">
+                                (format!(
+                                    "Add-on quote sent — waiting for the guest to accept and settle.{}",
+                                    change
+                                        .quote_expires_at
+                                        .map(
+                                            |exp| format!(
+                                                    " Expires {}.",
+                                                    exp.format("%a %-d %b, %H:%M UTC"),
+                                                ),
+                                        )
+                                        .unwrap_or_default(),
+                                ))
+                            </p>
+                            if !from_guest {
+                                <form
+                                    method="post"
+                                    action=(format!(
+                                        "/admin/bookings/{id}/change-requests/{rid}/cancel",
+                                    ))
+                                >
+                                    <button
+                                        type="submit"
+                                        class="h-10 rounded-lg border border-border px-4 text-sm"
+                                    >
+                                        "Withdraw proposal"
+                                    </button>
+                                </form>
+                            }
+                        } else if from_guest {
                             <div class="flex gap-2">
                                 <form
                                     method="post"
@@ -484,12 +841,24 @@ pub async fn booking_dialog(cx: &Cx) -> Result<impl View> {
         .await
         .unwrap_or_default()
         .into_iter()
-        .find(|r| r.status == ReservationChangeStatus::Pending);
+        .find(|r| r.status.is_active());
+    let listing_addons = if pending_change
+        .as_ref()
+        .is_some_and(|c| !c.addons_delta.is_empty())
+    {
+        get_api_client(cx)
+            .list_listing_addons(booking.listing_id, Some(&token), true)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let status_options = status_options(user.role, &booking.status.to_lowercase());
     let data = DialogData {
         booking,
         documents,
         pending_change,
+        listing_addons,
         show_quote: user.role == AdminRole::Admin,
         status_options,
     };
@@ -694,6 +1063,172 @@ async fn respond(cx: &Cx, action: ChangeAction) -> Result<()> {
     Err(topcoat::router::error::see_other("/admin/bookings").into())
 }
 
+/// Prefix for per-line add-on quote prices on reservation change requests.
+const CHANGE_ADDON_PRICE_PREFIX: &str = "addon_price:";
+/// Prefix for per-line add-on decline checkboxes on reservation change requests.
+const CHANGE_ADDON_DECLINE_PREFIX: &str = "addon_decline:";
+
+#[derive(Debug, Clone)]
+struct QuotableChangeAddon {
+    listing_addon_id: Uuid,
+    name: String,
+    quantity: i32,
+    service_date: Option<NaiveDate>,
+    guest_note: Option<String>,
+}
+
+fn change_quotable_addons(
+    deltas: &[ReservationChangeAddonDelta],
+    listing_addons: &[ListingAddonDto],
+) -> Vec<QuotableChangeAddon> {
+    deltas
+        .iter()
+        .filter_map(|delta| match delta {
+            ReservationChangeAddonDelta::Add {
+                listing_addon_id,
+                quantity,
+                service_date,
+                guest_note,
+                quoted_unit_price,
+                declined,
+                ..
+            } => {
+                let meta = listing_addons.iter().find(|a| a.id == *listing_addon_id);
+                let is_quote_unit = meta.map_or(quoted_unit_price.is_none() && !declined, |a| {
+                    a.pricing_unit.is_quote_on_request()
+                });
+                if !is_quote_unit {
+                    return None;
+                }
+                Some(QuotableChangeAddon {
+                    listing_addon_id: *listing_addon_id,
+                    name: meta
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| format!("Add-on {listing_addon_id}")),
+                    quantity: *quantity,
+                    service_date: *service_date,
+                    guest_note: guest_note.clone(),
+                })
+            }
+            ReservationChangeAddonDelta::Remove { .. }
+            | ReservationChangeAddonDelta::UpdateServiceDate { .. } => None,
+        })
+        .collect()
+}
+
+/// Host or admin per-line quote form for a `pending_host_quote` change request.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ChangeQuoteForm {
+    /// Optional note from host/admin to the guest.
+    #[serde(default)]
+    pub response_note: String,
+    /// Dynamic per-line fields (`addon_price:<uuid>`, `addon_decline:<uuid>`).
+    #[serde(flatten)]
+    pub rest: HashMap<String, String>,
+}
+
+/// Parses and validates [`ChangeQuoteForm`] against `deltas` and `listing_addons`.
+pub fn parse_change_quote_form(
+    form: &ChangeQuoteForm,
+    deltas: &[ReservationChangeAddonDelta],
+    listing_addons: &[ListingAddonDto],
+) -> std::result::Result<QuoteReservationChangeRequest, String> {
+    let note = form.response_note.trim();
+    if note.chars().count() > 1000 {
+        return Err("Response note cannot exceed 1000 characters.".to_string());
+    }
+    let quotable = change_quotable_addons(deltas, listing_addons);
+    let mut addon_quotes = Vec::with_capacity(quotable.len());
+    for line in quotable {
+        let declined = form.rest.contains_key(&format!(
+            "{CHANGE_ADDON_DECLINE_PREFIX}{}",
+            line.listing_addon_id
+        ));
+        if declined {
+            addon_quotes.push(ReservationChangeAddonQuoteInput {
+                listing_addon_id: line.listing_addon_id,
+                unit_price: None,
+                declined: true,
+            });
+            continue;
+        }
+        let raw = form
+            .rest
+            .get(&format!(
+                "{CHANGE_ADDON_PRICE_PREFIX}{}",
+                line.listing_addon_id
+            ))
+            .map(|s| s.trim())
+            .unwrap_or("");
+        if raw.is_empty() {
+            return Err(format!(
+                "Enter a unit price (>= 0) or decline {}.",
+                line.name
+            ));
+        }
+        let parsed = Decimal::from_str(raw)
+            .map_err(|_| format!("Enter the price for {} as a valid decimal >= 0.", line.name))?;
+        validate_non_negative_price(parsed).map_err(|_| {
+            format!(
+                "Enter the price for {} as 0 or more with at most 2 decimal places.",
+                line.name
+            )
+        })?;
+        addon_quotes.push(ReservationChangeAddonQuoteInput {
+            listing_addon_id: line.listing_addon_id,
+            unit_price: Some(parsed),
+            declined: false,
+        });
+    }
+    Ok(QuoteReservationChangeRequest {
+        addon_quotes,
+        response_note: (!note.is_empty()).then(|| note.to_string()),
+    })
+}
+
+/// Quotes `quote_on_request` add-ons on a `pending_host_quote` reservation change request.
+#[page(POST "/admin/bookings/{id}/change-requests/{request_id}/quote")]
+pub async fn quote_change(
+    cx: &Cx,
+    /// Submitted per-line add-on quote form.
+    Form(form): Form<ChangeQuoteForm>,
+) -> Result<()> {
+    let user = host_or_admin(cx).await?;
+    let booking = managed_booking(cx, &user, id(cx)).await?;
+    let request_id = Uuid::parse_str(request_id(cx)).map_err(|_| not_found())?;
+    let token = service_token(cx, &user)?;
+    let api = get_api_client(cx);
+    let change = api
+        .list_reservation_change_requests(booking.id, Some(&token))
+        .await
+        .map_err(web_client::app_error)?
+        .into_iter()
+        .find(|r| r.id == request_id)
+        .ok_or_else(not_found)?;
+    let listing_addons = api
+        .list_listing_addons(booking.listing_id, Some(&token), true)
+        .await
+        .unwrap_or_default();
+    let payload = parse_change_quote_form(&form, &change.addons_delta, &listing_addons)
+        .map_err(web_client::app_error)?;
+    match api
+        .quote_change_request(&token, booking.id, request_id, &payload)
+        .await
+    {
+        Ok(_) => {
+            tracing::info!(
+                booking_id = %booking.id,
+                request_id = %request_id,
+                actor_id = %user.user_id,
+                "reservation change add-on quote sent"
+            );
+            Err(topcoat::router::error::see_other("/admin/bookings").into())
+        }
+        Err(UserCallError::Unauthorized) => Err(forbidden().into()),
+        Err(e) => Err(web_client::app_error(e).into()),
+    }
+}
+
 /// Approves a guest's change request.
 #[page(POST "/admin/bookings/{id}/change-requests/{request_id}/approve")]
 pub async fn approve_change(cx: &Cx) -> Result<()> {
@@ -728,5 +1263,277 @@ mod tests {
         );
         assert_eq!(status_options(AdminRole::Host, "cancelled"), ["cancelled"]);
         assert_eq!(status_options(AdminRole::Admin, "pending"), STATUSES);
+    }
+
+    #[test]
+    fn change_quote_form_parses_quote_on_request_lines_and_declines() {
+        let chef_id = Uuid::from_u128(51);
+        let butler_id = Uuid::from_u128(52);
+        let now = chrono::Utc::now();
+        let listing_addons = vec![
+            ListingAddonDto {
+                id: chef_id,
+                listing_id: Uuid::nil(),
+                catalogue_id: None,
+                name: "Private Chef".into(),
+                description: String::new(),
+                pricing_unit: common::addon::AddonPricingUnit::QuoteOnRequest,
+                unit_price: None,
+                is_taxable: true,
+                min_quantity: 1,
+                max_quantity: 5,
+                date_mode: common::addon::AddonDateMode::Optional,
+                note_prompt: None,
+                is_active: true,
+                sort_order: 1,
+                created_at: now,
+                updated_at: now,
+            },
+            ListingAddonDto {
+                id: butler_id,
+                listing_id: Uuid::nil(),
+                catalogue_id: None,
+                name: "Butler".into(),
+                description: String::new(),
+                pricing_unit: common::addon::AddonPricingUnit::QuoteOnRequest,
+                unit_price: None,
+                is_taxable: false,
+                min_quantity: 1,
+                max_quantity: 5,
+                date_mode: common::addon::AddonDateMode::None,
+                note_prompt: None,
+                is_active: true,
+                sort_order: 2,
+                created_at: now,
+                updated_at: now,
+            },
+        ];
+        let deltas = vec![
+            ReservationChangeAddonDelta::Add {
+                listing_addon_id: chef_id,
+                quantity: 1,
+                service_date: None,
+                guest_note: None,
+                expected_unit_price: None,
+                expected_is_taxable: None,
+                quoted_unit_price: None,
+                declined: false,
+            },
+            ReservationChangeAddonDelta::Add {
+                listing_addon_id: butler_id,
+                quantity: 1,
+                service_date: None,
+                guest_note: None,
+                expected_unit_price: None,
+                expected_is_taxable: None,
+                quoted_unit_price: None,
+                declined: false,
+            },
+        ];
+        let mut rest = HashMap::new();
+        rest.insert(
+            format!("{CHANGE_ADDON_PRICE_PREFIX}{chef_id}"),
+            "275.50".into(),
+        );
+        rest.insert(
+            format!("{CHANGE_ADDON_DECLINE_PREFIX}{butler_id}"),
+            "on".into(),
+        );
+        let form = ChangeQuoteForm {
+            response_note: "Happy to cook!".into(),
+            rest,
+        };
+        let parsed = parse_change_quote_form(&form, &deltas, &listing_addons);
+        assert!(parsed.is_ok(), "{parsed:?}");
+        if let Ok(req) = parsed {
+            assert_eq!(req.addon_quotes.len(), 2);
+            assert_eq!(req.addon_quotes[0].unit_price, Some(Decimal::new(27550, 2)));
+            assert!(!req.addon_quotes[0].declined);
+            assert_eq!(req.addon_quotes[1].unit_price, None);
+            assert!(req.addon_quotes[1].declined);
+            assert_eq!(req.response_note.as_deref(), Some("Happy to cook!"));
+        }
+    }
+
+    #[tokio::test]
+    async fn dialog_renders_booking_addons_addons_delta_and_pending_host_quote_form() {
+        use common::addon::BookingAddonSnapshot;
+        use common::models::{
+            BookingMetadataResponse, ChangeSettlementStatus, ReservationChangePricingSnapshot,
+        };
+        use topcoat::view::ViewExt;
+
+        let cx = &Cx::default();
+        let now = chrono::Utc::now();
+        let booking_id = Uuid::from_u128(100);
+        let listing_id = Uuid::from_u128(101);
+        let chef_id = Uuid::from_u128(102);
+        let date = NaiveDate::from_ymd_opt(2027, 4, 1).unwrap_or(NaiveDate::MIN);
+        let date_to = NaiveDate::from_ymd_opt(2027, 4, 4).unwrap_or(NaiveDate::MIN);
+
+        let booking = BookingResponse {
+            id: booking_id,
+            confirmation_code: "OP12345".into(),
+            guest_id: Uuid::from_u128(103),
+            listing_id,
+            status: "confirmed".into(),
+            date_from: date,
+            date_to,
+            currency: "USD".into(),
+            daily_rate: Decimal::new(20000, 2),
+            number_of_persons: 2,
+            total_days: 3,
+            sub_total_price: Decimal::new(60000, 2),
+            discount_value: None,
+            tax_value: Some(Decimal::new(10500, 2)),
+            total_price: Decimal::new(80500, 2),
+            cancellation_policy: "Flexible".into(),
+            metadata: BookingMetadataResponse::default(),
+            review_eligibility: None,
+            door_access_code: None,
+            cleaning_fee: None,
+            damage_deposit: None,
+            platform_fee: None,
+            tax_rate: Some(Decimal::new(15, 2)),
+            exchange_rate: Some(Decimal::ONE),
+            promo_code: None,
+            promo_discount: Decimal::ZERO,
+            addons_subtotal: Decimal::new(10000, 2),
+            taxable_addons_subtotal: Decimal::new(10000, 2),
+            addons: vec![BookingAddonSnapshot {
+                id: Uuid::from_u128(104),
+                booking_id,
+                listing_addon_id: Some(Uuid::from_u128(105)),
+                catalogue_id: None,
+                name: "Transfer <script>alert(1)</script>".into(),
+                pricing_unit: common::addon::AddonPricingUnit::PerTrip,
+                unit_price_listing: Decimal::new(10000, 2),
+                unit_price_payment: Decimal::new(10000, 2),
+                quantity: 1,
+                nights: 3,
+                guests: 2,
+                service_date: Some(date),
+                guest_note: Some("Flight <b>AA123</b>".into()),
+                is_taxable: true,
+                line_subtotal: Decimal::new(10000, 2),
+                line_tax: Decimal::new(1500, 2),
+                created_at: now,
+            }],
+            listing_location: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let listing_addons = vec![ListingAddonDto {
+            id: chef_id,
+            listing_id,
+            catalogue_id: None,
+            name: "Private Chef".into(),
+            description: String::new(),
+            pricing_unit: common::addon::AddonPricingUnit::QuoteOnRequest,
+            unit_price: None,
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 5,
+            date_mode: common::addon::AddonDateMode::Optional,
+            note_prompt: None,
+            is_active: true,
+            sort_order: 1,
+            created_at: now,
+            updated_at: now,
+        }];
+        let change = ReservationChangeRequestResponse {
+            id: Uuid::from_u128(106),
+            booking_id,
+            listing_id,
+            initiated_by_id: Uuid::from_u128(103),
+            initiated_by_role: ChangeInitiatorRole::Guest,
+            status: ReservationChangeStatus::PendingHostQuote,
+            previous_date_from: date,
+            previous_date_to: date_to,
+            proposed_date_from: date,
+            proposed_date_to: date_to,
+            previous_number_of_persons: 2,
+            proposed_number_of_persons: 2,
+            proposed_num_adults: 2,
+            proposed_num_children: 0,
+            proposed_num_infants: 0,
+            proposed_num_pets: 0,
+            currency: "USD".into(),
+            previous_total_price: Decimal::new(80500, 2),
+            proposed_total_price: Decimal::new(80500, 2),
+            balance_due: Decimal::ZERO,
+            previous_net_payout: Decimal::new(63000, 2),
+            proposed_net_payout: Decimal::new(63000, 2),
+            host_payout_delta: Decimal::ZERO,
+            pricing_snapshot: ReservationChangePricingSnapshot {
+                daily_rate: Decimal::new(20000, 2),
+                total_days: 3,
+                extra_guests: 0,
+                extra_guest_fee_per_night: Decimal::ZERO,
+                extra_guest_fee_total: Decimal::ZERO,
+                sub_total_price: Decimal::new(60000, 2),
+                discount_value: None,
+                discounted_subtotal: Decimal::new(60000, 2),
+                cleaning_fee: Decimal::ZERO,
+                promo_stay_discount: Decimal::ZERO,
+                promo_cleaning_discount: Decimal::ZERO,
+                cleaning_net: Decimal::ZERO,
+                promo_retained: false,
+                promo_lost_reason: None,
+                addons_subtotal: Decimal::new(10000, 2),
+                taxable_addons_subtotal: Decimal::new(10000, 2),
+                addons: Vec::new(),
+                damage_deposit: Decimal::ZERO,
+                platform_fee: Decimal::ZERO,
+                tax_rate: Decimal::new(15, 2),
+                tax_value: Some(Decimal::new(10500, 2)),
+                fee_breakdown: Vec::new(),
+                total_price: Decimal::new(80500, 2),
+                host_gross_amount: Decimal::new(70000, 2),
+                host_platform_fee_amount: Decimal::new(7000, 2),
+                host_net_payout_amount: Decimal::new(63000, 2),
+            },
+            addons_delta: vec![ReservationChangeAddonDelta::Add {
+                listing_addon_id: chef_id,
+                quantity: 1,
+                service_date: Some(date),
+                guest_note: Some("Seafood <script>alert(2)</script>".into()),
+                expected_unit_price: None,
+                expected_is_taxable: None,
+                quoted_unit_price: None,
+                declined: false,
+            }],
+            requires_host_quote: true,
+            quote_expires_at: None,
+            settlement_status: ChangeSettlementStatus::NotRequired,
+            gateway_reference: None,
+            reason: None,
+            responder_id: None,
+            response_note: None,
+            responded_at: None,
+            expires_at_date: date,
+            created_at: now,
+            updated_at: now,
+        };
+        let data = DialogData {
+            booking,
+            documents: Vec::new(),
+            pending_change: Some(change),
+            listing_addons,
+            show_quote: false,
+            status_options: vec!["confirmed", "cancelled"],
+        };
+        let out = match view! { dialog_view(data: data) }.first().await {
+            Ok(h) => h.render(cx),
+            Err(e) => panic!("render failed: {e}"),
+        };
+        assert!(out.contains("admin-booking-addons-list"), "{out}");
+        assert!(out.contains("detail-addons-subtotal"), "{out}");
+        assert!(out.contains("change-request-addons-delta"), "{out}");
+        assert!(out.contains("change-request-quote-form"), "{out}");
+        assert!(out.contains(&format!("addon_price:{chef_id}")), "{out}");
+        assert!(!out.contains("<script>alert(1)</script>"), "{out}");
+        assert!(!out.contains("<b>AA123</b>"), "{out}");
+        assert!(!out.contains("<script>alert(2)</script>"), "{out}");
     }
 }
