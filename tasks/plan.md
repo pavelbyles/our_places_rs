@@ -90,7 +90,7 @@
   - **Verification Command:** `cargo test -p db_core hold && cargo test -p booking_api quote && cargo clippy -p booking_api --all-targets -- -D warnings -D missing_docs`
   - **Dependencies:** Task 3, Task 4
 
-- [ ] **Task 7: Request-to-Book Add-on Selection & Per-Line Host Quoting (`db_core` + `booking_api`)**
+- [x] **Task 7: Request-to-Book Add-on Selection & Per-Line Host Quoting (`db_core` + `booking_api`)**
   - **Scope:** M
   - **Description:** Update `db_core/src/booking_request/` (`request.rs`, `quote.rs`, `convert.rs`, `queries.rs`) and `app_api/booking_api/src/apis/booking_requests.rs` to snapshot requested add-ons, allow `BookingMode::Instant` bypass only when an active `quote_on_request` add-on belongs to `listing_id`, enforce `PartyRole::Host | PartyRole::Admin` (`403` for guest) on `POST /api/v1/booking-requests/{id}/quote` with per-line pricing (`unit_price >= 0`) and partial decline/omit, and snapshot included add-ons into `booking_addon` upon conversion.
   - **Files Touched:**
@@ -105,7 +105,7 @@
   - **Verification Command:** `cargo test -p db_core booking_request && cargo test -p booking_api request_api && cargo clippy -p booking_api --all-targets -- -D warnings -D missing_docs`
   - **Dependencies:** Task 6
 
-- [ ] **Task 8: Post-Booking Reservation Changes & 3-Step Quote Flow (`db_core` + `booking_api`)**
+- [x] **Task 8: Post-Booking Reservation Changes & 3-Step Quote Flow (`db_core` + `booking_api`)**
   - **Scope:** M
   - **Description:** Update `db_core/src/reservation_change.rs` and `app_api/booking_api/src/apis/reservation_changes.rs` for adding/removing add-ons, `service_date` updates (`400 INVALID_ADDON_SERVICE_DATE` on out-of-bounds stay shrinking), auto-recomputing `per_night`/`per_person`/`per_person_per_night` on date/guest changes, 3-step `quote_on_request` flow (`pending_host_quote` → `quoted_pending_guest` → guest `accept` with `quote_expires_at`), single-active-change-request enforcement, and strict lock order (`listing -> booking -> promo_code -> reservation_change_request -> booking_addon (ORDER BY id)`).
   - **Files Touched:**
@@ -118,7 +118,7 @@
   - **Verification Command:** `cargo test -p db_core reservation_change && cargo test -p booking_api reservation_change && cargo clippy -p booking_api --all-targets -- -D warnings -D missing_docs`
   - **Dependencies:** Task 6
 
-- [ ] **Task 9: Cancellation Refunds, Payout Ledger, Tax Documents & Emails (`common` + `db_core` + `booking_api`)**
+- [x] **Task 9: Cancellation Refunds, Payout Ledger, Tax Documents & Emails (`common` + `db_core` + `booking_api`)**
   - **Scope:** M
   - **Description:** Wire itemized add-ons into `booking_api/src/apis/documents.rs` (`GET /cancellation-quote`), `booking_updates.rs` (`DELETE /bookings/{id}`), `db_core/src/payout_ledger.rs` (including retained payout on partial cancellation), `db_core/src/tax_document.rs`, `common/src/email.rs`, and `booking_api/src/apis/notifications.rs` (HTML-escaped `guest_note`).
   - **Files Touched:**
