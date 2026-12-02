@@ -62,7 +62,7 @@
   - **Verification Command:** `cargo test -p db_core addon && cargo clippy -p db_core --all-targets -- -D warnings -D missing_docs`
   - **Dependencies:** Task 1, Task 2
 
-- [ ] **Task 5: Admin Catalogue & Host Listing Add-on Endpoints (`listing_api`)**
+- [x] **Task 5: Admin Catalogue & Host Listing Add-on Endpoints (`listing_api`)**
   - **Scope:** M
   - **Description:** Implement `addon_catalogue` endpoints (`GET /api/v1/addon-catalogue`, `POST/PATCH /api/v1/admin/addon-catalogue`) and `listing_addon` endpoints (`GET/POST /api/v1/listings/{id}/addons`, `PATCH /api/v1/listings/{id}/addons/{addon_id}`) in `app_api/listing_api`, using `Claims` + `caller`, `is_admin`, `require_listing_manager`, `listing -> listing_addon (ORDER BY id)` locking, and hydrating active add-ons on listing detail responses.
   - **Files Touched:**
