@@ -1,6 +1,6 @@
 import * as crypto from 'node:crypto';
 import { test, expect } from '../fixtures/base.fixture.js';
-import { createBooking, createGuest, loginGuest, psql } from '../fixtures/bookings-data.js';
+import { createBooking, createGuest, createListingCopy, loginGuest, psql } from '../fixtures/bookings-data.js';
 import { farStay, hostPage, listingInMode, requestStatus } from '../fixtures/requests-data.js';
 import { TEST_USERS } from '../fixtures/test-data.js';
 
@@ -125,8 +125,9 @@ test.describe('Guest Portal - Add-on Services (#104)', () => {
     request,
   }) => {
     const guest = createGuest();
-    const booking = await createBooking(request, guest.id, { confirmed: true });
-    const listingId = psql(`SELECT listing_id FROM booking WHERE id = '${booking.id}';`);
+    const listing = createListingCopy();
+    const booking = await createBooking(request, guest.id, { confirmed: true, listingId: listing.id });
+    const listingId = listing.id;
     const extraAddonId = insertListingAddon({
       listingId,
       name: `E2E Grocery ${crypto.randomUUID().slice(0, 6)}`,
