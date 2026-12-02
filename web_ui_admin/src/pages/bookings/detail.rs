@@ -451,9 +451,10 @@ pub async fn dialog_view(
                                                 let meta = listing_addons
                                                     .iter()
                                                     .find(|a| a.id == listing_addon_id);
-                                                let addon_name = meta
-                                                    .map(|a| a.name.clone())
-                                                    .unwrap_or_else(|| { format!("Add-on {listing_addon_id}") });
+                                                let addon_name = meta.map_or_else(
+                                                    || format!("Add-on {listing_addon_id}"),
+                                                    |a| a.name.clone(),
+                                                );
                                                 let unit_label = meta
                                                     .map(|a| a.pricing_unit.label())
                                                     .unwrap_or("add-on");
@@ -491,8 +492,10 @@ pub async fn dialog_view(
                                                 let addon_name = booking_addons
                                                     .iter()
                                                     .find(|a| a.id == booking_addon_id)
-                                                    .map(|a| a.name.clone())
-                                                    .unwrap_or_else(|| { format!("Add-on {booking_addon_id}") });
+                                                    .map_or_else(
+                                                        || format!("Add-on {booking_addon_id}"),
+                                                        |a| a.name.clone(),
+                                                    );
                                                 <li data-delta-kind="remove">
                                                     (format!("Remove: {addon_name}"))
                                                 </li>
@@ -504,11 +507,14 @@ pub async fn dialog_view(
                                                 let addon_name = booking_addons
                                                     .iter()
                                                     .find(|a| a.id == booking_addon_id)
-                                                    .map(|a| a.name.clone())
-                                                    .unwrap_or_else(|| { format!("Add-on {booking_addon_id}") });
-                                                let date_text = service_date
-                                                    .map(|d| d.to_string())
-                                                    .unwrap_or_else(|| "cleared".to_string());
+                                                    .map_or_else(
+                                                        || format!("Add-on {booking_addon_id}"),
+                                                        |a| a.name.clone(),
+                                                    );
+                                                let date_text = service_date.map_or_else(
+                                                    || "cleared".to_string(),
+                                                    |d| d.to_string(),
+                                                );
                                                 <li data-delta-kind="update-service-date">
                                                     (format!(
                                                         "Update service date: {addon_name} → {date_text}",
@@ -1103,8 +1109,7 @@ fn change_quotable_addons(
                 Some(QuotableChangeAddon {
                     listing_addon_id: *listing_addon_id,
                     name: meta
-                        .map(|a| a.name.clone())
-                        .unwrap_or_else(|| format!("Add-on {listing_addon_id}")),
+                        .map_or_else(|| format!("Add-on {listing_addon_id}"), |a| a.name.clone()),
                     quantity: *quantity,
                     service_date: *service_date,
                     guest_note: guest_note.clone(),

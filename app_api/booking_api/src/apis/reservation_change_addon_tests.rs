@@ -248,8 +248,7 @@ async fn reservation_change_fixed_addon_add_remove_and_history_snapshot() {
     let quote: serde_json::Value = test::read_body_json(quote_resp).await;
     let dec_json = |val: &serde_json::Value| -> Decimal {
         val.as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| val.to_string())
+            .map_or_else(|| val.to_string(), str::to_string)
             .parse()
             .expect("decimal")
     };

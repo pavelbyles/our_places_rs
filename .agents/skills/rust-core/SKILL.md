@@ -86,6 +86,21 @@ Apply these rules across all production and test Rust code (`CONSTRAINTS.md` + D
    Never pass bare `true` or `false` to `assert_eq!`. Use `assert!(expr)` / `assert!(!expr)` for `bool`, or compare `.as_bool()` against `Some(true)` / `Some(false)` for `serde_json::Value`.
    - Non-compliant: `assert_eq!(is_active, true);` / `assert_eq!(body["declined"], false);`
    - Compliant: `assert!(is_active);` / `assert_eq!(body["declined"].as_bool(), Some(false));`
+
+5. **Prefer `.map_or_else()` over `.map().unwrap_or_else()` (`RS-W1072`)**:
+   On `Option<T>`, collapse `.map(f).unwrap_or_else(g)` into `.map_or_else(g, f)` (note the fallback closure comes first!).
+   - Non-compliant: `opt.map(|a| a.name.clone()).unwrap_or_else(|| "Fallback".to_string())`
+   - Compliant: `opt.map_or_else(|| "Fallback".to_string(), |a| a.name.clone())`
+
+6. **Use `if` / `else` Instead of `match` Over a Boolean (`RS-C1011`)**:
+   Never `match` directly on a `bool` (`true => ..., false => ...`).
+   - Non-compliant: `match is_admin(&user) { true => Ok(user), false => Err(forbidden) }`
+   - Compliant: `if is_admin(&user) { Ok(user) } else { Err(forbidden) }`
+
+7. **Use `.clamp(min, max)` Instead of Chained `.max().min()` (`RS-W1069`)**:
+   Use `.clamp(min, max)` (guarding `min <= max` when upper bound can be non-positive) instead of `.max(min).min(max)`.
+   - Non-compliant: `(val).max(Decimal::ZERO).min(cap)`
+   - Compliant: `if cap <= Decimal::ZERO { Decimal::ZERO } else { val.clamp(Decimal::ZERO, cap) }`
 </static_analysis_rules>
 
 <resources>

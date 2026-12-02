@@ -19,12 +19,23 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use validator::Validate;
 
-async fn compute_reservation_change_quote(
-    pool: &PgPool,
+struct ValidatedChangeTerms {
+    new_date_from: NaiveDate,
+    new_date_to: NaiveDate,
+    new_persons: i32,
+    new_adults: u32,
+    new_children: u32,
+    new_infants: u32,
+    new_pets: u32,
+    dates_changed: bool,
+    expires_at_date: NaiveDate,
+}
+
+fn parse_validated_change_terms(
     booking: &Booking,
     req_terms: &common::models::ReservationChangeQuoteRequest,
     today_jm: NaiveDate,
-) -> Result<common::models::ReservationChangeQuoteResponse, ApiError> {
+) -> Result<ValidatedChangeTerms, ApiError> {
     if booking.status != BookingStatus::Confirmed {
         return Err(ApiError::BookingNotModifiable(
             "Only confirmed bookings can have their reservation terms modified".to_string(),
@@ -58,7 +69,6 @@ async fn compute_reservation_change_quote(
     }
 
     let new_persons = (new_adults + new_children + new_infants) as i32;
-
     let dates_changed = new_date_from != booking.date_from || new_date_to != booking.date_to;
     let guests_changed = new_persons != booking.number_of_persons
         || new_adults != default_adults
@@ -90,6 +100,74 @@ async fn compute_reservation_change_quote(
         _ => ApiError::BookingNotModifiable(e.to_string()),
     })?;
 
+    Ok(ValidatedChangeTerms {
+        new_date_from,
+        new_date_to,
+        new_persons,
+        new_adults,
+        new_children,
+        new_infants,
+        new_pets,
+        dates_changed,
+        expires_at_date,
+    })
+}
+
+fn scale_by_rate(amount: Decimal, rate: Decimal) -> Decimal {
+    if rate != Decimal::ONE {
+        (amount * rate).round_dp(2)
+    } else {
+        amount
+    }
+}
+
+async fn load_and_resolve_change_addons(
+    pool: &PgPool,
+    booking: &Booking,
+    tax_rate: Decimal,
+    terms: &ValidatedChangeTerms,
+    addons_delta: &[db_core::models::ReservationChangeAddonDelta],
+) -> Result<db_core::reservation_change::ResolvedChangeAddons, ApiError> {
+    let existing_addons = db_core::addon::get_booking_addons(pool, booking.id)
+        .await
+        .map_err(ApiError::Database)?;
+    if addons_delta.is_empty() && existing_addons.is_empty() {
+        return Ok(db_core::reservation_change::ResolvedChangeAddons {
+            calculated_addons: Vec::new(),
+            normalized_delta: Vec::new(),
+            requires_host_quote: false,
+        });
+    }
+    let all_listing_addons = db_core::addon::list_listing_addons(pool, booking.listing_id, true)
+        .await
+        .map_err(ApiError::Database)?;
+    db_core::reservation_change::resolve_change_addons(
+        db_core::reservation_change::ResolveChangeAddonsInput {
+            booking,
+            tax_rate,
+            proposed_date_from: terms.new_date_from,
+            proposed_date_to: terms.new_date_to,
+            proposed_number_of_persons: terms.new_persons,
+            existing_addons: &existing_addons,
+            all_listing_addons: &all_listing_addons,
+            addons_delta,
+            allow_unquoted_quote_on_request: true,
+        },
+    )
+    .map_err(ApiError::Database)
+}
+
+async fn compute_reservation_change_quote(
+    pool: &PgPool,
+    booking: &Booking,
+    req_terms: &common::models::ReservationChangeQuoteRequest,
+    today_jm: NaiveDate,
+) -> Result<common::models::ReservationChangeQuoteResponse, ApiError> {
+    let terms = parse_validated_change_terms(booking, req_terms, today_jm)?;
+    let new_date_from = terms.new_date_from;
+    let new_date_to = terms.new_date_to;
+    let new_persons = terms.new_persons;
+
     let listing_details = db_listing::get_listing_by_id(pool, booking.listing_id)
         .await
         .map_err(ApiError::Database)?;
@@ -118,8 +196,8 @@ async fn compute_reservation_change_quote(
         ));
     }
 
-    if dates_changed {
-        let available = db_booking::check_availability_excluding(
+    if terms.dates_changed
+        && !db_booking::check_availability_excluding(
             pool,
             booking.listing_id,
             new_date_from,
@@ -127,20 +205,14 @@ async fn compute_reservation_change_quote(
             booking.id,
         )
         .await
-        .map_err(ApiError::Database)?;
-
-        if !available {
-            return Err(ApiError::DateUnavailable);
-        }
+        .map_err(ApiError::Database)?
+    {
+        return Err(ApiError::DateUnavailable);
     }
 
     let conversion_rate = booking.exchange_rate;
-    let base_price = nightly_price(&listing_details.listing)?;
-    let base_nightly_rate = if conversion_rate != Decimal::ONE {
-        (base_price * conversion_rate).round_dp(2)
-    } else {
-        base_price
-    };
+    let base_nightly_rate =
+        scale_by_rate(nightly_price(&listing_details.listing)?, conversion_rate);
 
     let raw_overrides = db_listing::get_active_overrides_for_dates(
         pool,
@@ -157,9 +229,7 @@ async fn compute_reservation_change_quote(
     let converted_overrides: Vec<common::models::PriceOverride> = raw_overrides
         .into_iter()
         .map(|mut ovr| {
-            if conversion_rate != Decimal::ONE {
-                ovr.nightly_rate = (ovr.nightly_rate * conversion_rate).round_dp(2);
-            }
+            ovr.nightly_rate = scale_by_rate(ovr.nightly_rate, conversion_rate);
             ovr
         })
         .collect();
@@ -179,23 +249,10 @@ async fn compute_reservation_change_quote(
         common::reference::SupportedCountry::tax_rate_for(&listing_details.listing.country)
     };
 
-    let clean_fee = if conversion_rate != Decimal::ONE {
-        (listing_details.listing.cleaning_fee * conversion_rate).round_dp(2)
-    } else {
-        listing_details.listing.cleaning_fee
-    };
-
-    let dmg_deposit = if conversion_rate != Decimal::ONE {
-        (listing_details.listing.damage_deposit * conversion_rate).round_dp(2)
-    } else {
-        listing_details.listing.damage_deposit
-    };
-
-    let extra_guest_fee_per_night = if conversion_rate != Decimal::ONE {
-        (listing_details.listing.extra_guest_fee * conversion_rate).round_dp(2)
-    } else {
-        listing_details.listing.extra_guest_fee
-    };
+    let clean_fee = scale_by_rate(listing_details.listing.cleaning_fee, conversion_rate);
+    let dmg_deposit = scale_by_rate(listing_details.listing.damage_deposit, conversion_rate);
+    let extra_guest_fee_per_night =
+        scale_by_rate(listing_details.listing.extra_guest_fee, conversion_rate);
 
     let days = (new_date_to - new_date_from).num_days() as i32;
     let discounted = BookingCalculator::with_subtotal(
@@ -214,41 +271,11 @@ async fn compute_reservation_change_quote(
     )
     .with_fees(Some(clean_fee), Some(dmg_deposit));
 
-    let existing_addons = db_core::addon::get_booking_addons(pool, booking.id)
-        .await
-        .map_err(ApiError::Database)?;
-    let all_listing_addons = if !req_terms.addons_delta.is_empty() || !existing_addons.is_empty() {
-        db_core::addon::list_listing_addons(pool, booking.listing_id, true)
-            .await
-            .map_err(ApiError::Database)?
-    } else {
-        Vec::new()
-    };
+    let resolved_addons =
+        load_and_resolve_change_addons(pool, booking, tax_rate, &terms, &req_terms.addons_delta)
+            .await?;
 
-    let resolved_addons = if !req_terms.addons_delta.is_empty() || !existing_addons.is_empty() {
-        db_core::reservation_change::resolve_change_addons(
-            db_core::reservation_change::ResolveChangeAddonsInput {
-                booking,
-                tax_rate,
-                proposed_date_from: new_date_from,
-                proposed_date_to: new_date_to,
-                proposed_number_of_persons: new_persons,
-                existing_addons: &existing_addons,
-                all_listing_addons: &all_listing_addons,
-                addons_delta: &req_terms.addons_delta,
-                allow_unquoted_quote_on_request: true,
-            },
-        )
-        .map_err(ApiError::Database)?
-    } else {
-        db_core::reservation_change::ResolvedChangeAddons {
-            calculated_addons: Vec::new(),
-            normalized_delta: Vec::new(),
-            requires_host_quote: false,
-        }
-    };
-
-    let promo_terms = booking.promo_terms.as_ref().map(|terms| &terms.0);
+    let promo_terms = booking.promo_terms.as_ref().map(|t| &t.0);
     let promo_outcome = common::promo::reevaluate(
         promo_terms,
         common::promo::PromoStay {
@@ -273,8 +300,7 @@ async fn compute_reservation_change_quote(
         .fee_breakdown
         .iter()
         .find(|f| f.name == "Platform Fee")
-        .map(|f| f.amount)
-        .unwrap_or(Decimal::ZERO);
+        .map_or(Decimal::ZERO, |f| f.amount);
 
     let discounted_subtotal = calculator.discounted_subtotal;
 
@@ -341,10 +367,10 @@ async fn compute_reservation_change_quote(
         proposed_date_to: new_date_to,
         previous_number_of_persons: booking.number_of_persons,
         proposed_number_of_persons: new_persons,
-        proposed_num_adults: new_adults as i32,
-        proposed_num_children: new_children as i32,
-        proposed_num_infants: new_infants as i32,
-        proposed_num_pets: new_pets as i32,
+        proposed_num_adults: terms.new_adults as i32,
+        proposed_num_children: terms.new_children as i32,
+        proposed_num_infants: terms.new_infants as i32,
+        proposed_num_pets: terms.new_pets as i32,
         currency: booking.currency.trim().to_string(),
         previous_total_price: booking.total_price,
         proposed_total_price: calculator.total_price,
@@ -356,7 +382,7 @@ async fn compute_reservation_change_quote(
         promo_outcome,
         addons_delta: resolved_addons.normalized_delta,
         requires_host_quote: resolved_addons.requires_host_quote,
-        expires_at_date,
+        expires_at_date: terms.expires_at_date,
     })
 }
 
@@ -965,12 +991,13 @@ pub(super) async fn accept_quoted_reservation_change_request(
         })?;
 
     let active_gateway: std::sync::Arc<dyn crate::payment_gateway::PaymentSettlementGateway> =
-        gateway
-            .as_ref()
-            .map(|g| g.get_ref().clone())
-            .unwrap_or_else(|| {
+        gateway.as_ref().map_or_else(
+            || {
                 std::sync::Arc::new(crate::payment_gateway::SimulatedPaymentGateway)
-            });
+                    as std::sync::Arc<dyn crate::payment_gateway::PaymentSettlementGateway>
+            },
+            |g| g.get_ref().clone(),
+        );
 
     let today_jm = common::availability::jamaica_today(Utc::now());
     let response_note = body.as_ref().and_then(|b| b.response_note.as_deref());

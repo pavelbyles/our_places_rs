@@ -40,12 +40,11 @@ pub async fn caller(pool: &PgPool, claims: &Claims) -> Result<User, ApiError> {
                 ApiError::Database(e)
             }
         })?;
-    match user.is_active && user.deleted_at.is_none() {
-        true => Ok(user),
-        false => {
-            tracing::warn!(user_id = %claims.sub, "token is for a deactivated or deleted account");
-            Err(ApiError::Unauthorized("Account is not active".to_string()))
-        }
+    if user.is_active && user.deleted_at.is_none() {
+        Ok(user)
+    } else {
+        tracing::warn!(user_id = %claims.sub, "token is for a deactivated or deleted account");
+        Err(ApiError::Unauthorized("Account is not active".to_string()))
     }
 }
 
@@ -82,12 +81,11 @@ pub async fn require_listing_manager(
 /// The caller, who must be an admin (`403` otherwise).
 pub async fn require_admin(pool: &PgPool, claims: &Claims, action: &str) -> Result<User, ApiError> {
     let user = caller(pool, claims).await?;
-    match is_admin(&user) {
-        true => Ok(user),
-        false => {
-            tracing::warn!(user_id = %user.id, action, "refused: admin role required");
-            Err(ApiError::Forbidden("FORBIDDEN".to_string()))
-        }
+    if is_admin(&user) {
+        Ok(user)
+    } else {
+        tracing::warn!(user_id = %user.id, action, "refused: admin role required");
+        Err(ApiError::Forbidden("FORBIDDEN".to_string()))
     }
 }
 
@@ -98,12 +96,11 @@ pub async fn require_host_or_admin(
     action: &str,
 ) -> Result<User, ApiError> {
     let user = caller(pool, claims).await?;
-    match is_admin(&user) || user.roles.contains(&UserRole::Host) {
-        true => Ok(user),
-        false => {
-            tracing::warn!(user_id = %user.id, action, "refused: not a host or admin");
-            Err(ApiError::Forbidden("FORBIDDEN".to_string()))
-        }
+    if is_admin(&user) || user.roles.contains(&UserRole::Host) {
+        Ok(user)
+    } else {
+        tracing::warn!(user_id = %user.id, action, "refused: not a host or admin");
+        Err(ApiError::Forbidden("FORBIDDEN".to_string()))
     }
 }
 
@@ -129,11 +126,12 @@ pub async fn listing_owner_for(
     let eligible = owner.is_active
         && owner.deleted_at.is_none()
         && (owner.roles.contains(&UserRole::Host) || owner.roles.contains(&UserRole::Admin));
-    match eligible {
-        true => Ok(owner.id),
-        false => Err(ApiError::Unprocessable {
+    if eligible {
+        Ok(owner.id)
+    } else {
+        Err(ApiError::Unprocessable {
             code: "VALIDATION_ERROR",
             message: "The listing owner must be an active host or admin.".to_string(),
-        }),
+        })
     }
 }

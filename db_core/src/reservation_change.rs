@@ -55,22 +55,30 @@ pub struct ResolveChangeAddonsInput<'a> {
     pub allow_unquoted_quote_on_request: bool,
 }
 
-/// Resolves add-on deltas, validates service dates against `[proposed_date_from, proposed_date_to]`,
-/// and recomputes existing `PerNight`, `PerPerson`, and `PerPersonPerNight` add-ons from their
-/// snapshotted `unit_price_listing` and the booking's locked `exchange_rate`.
-pub fn resolve_change_addons(input: ResolveChangeAddonsInput<'_>) -> Result<ResolvedChangeAddons> {
-    let booking = input.booking;
-    let tax_rate = input.tax_rate;
-    let proposed_date_from = input.proposed_date_from;
-    let proposed_date_to = input.proposed_date_to;
-    let proposed_number_of_persons = input.proposed_number_of_persons;
-    let existing_addons = input.existing_addons;
-    let all_listing_addons = input.all_listing_addons;
-    let addons_delta = input.addons_delta;
-    let allow_unquoted_quote_on_request = input.allow_unquoted_quote_on_request;
-    let existing_by_id: HashMap<Uuid, &BookingAddonSnapshot> =
-        existing_addons.iter().map(|a| (a.id, a)).collect();
+struct PartitionedAddonDeltas {
+    removed_ids: HashSet<Uuid>,
+    updated_dates: HashMap<Uuid, Option<NaiveDate>>,
+    add_inputs: Vec<SelectedAddonInput>,
+    add_raw_indices: Vec<usize>,
+}
 
+fn ensure_addon_exists(
+    existing_by_id: &HashMap<Uuid, &BookingAddonSnapshot>,
+    booking_addon_id: Uuid,
+) -> Result<()> {
+    if existing_by_id.contains_key(&booking_addon_id) {
+        Ok(())
+    } else {
+        Err(DbError::AddonValidation(AddonValidationError::Unavailable(
+            booking_addon_id,
+        )))
+    }
+}
+
+fn partition_addon_deltas(
+    addons_delta: &[ReservationChangeAddonDelta],
+    existing_by_id: &HashMap<Uuid, &BookingAddonSnapshot>,
+) -> Result<PartitionedAddonDeltas> {
     let mut removed_ids: HashSet<Uuid> = HashSet::new();
     let mut updated_dates: HashMap<Uuid, Option<NaiveDate>> = HashMap::new();
     let mut add_inputs: Vec<SelectedAddonInput> = Vec::new();
@@ -79,11 +87,7 @@ pub fn resolve_change_addons(input: ResolveChangeAddonsInput<'_>) -> Result<Reso
     for (idx, delta) in addons_delta.iter().enumerate() {
         match delta {
             ReservationChangeAddonDelta::Remove { booking_addon_id } => {
-                if !existing_by_id.contains_key(booking_addon_id) {
-                    return Err(DbError::AddonValidation(AddonValidationError::Unavailable(
-                        *booking_addon_id,
-                    )));
-                }
+                ensure_addon_exists(existing_by_id, *booking_addon_id)?;
                 if updated_dates.contains_key(booking_addon_id) {
                     return Err(DbError::ValidationError(
                         "Cannot both remove and update service date for the same booking add-on"
@@ -100,11 +104,7 @@ pub fn resolve_change_addons(input: ResolveChangeAddonsInput<'_>) -> Result<Reso
                 booking_addon_id,
                 service_date,
             } => {
-                if !existing_by_id.contains_key(booking_addon_id) {
-                    return Err(DbError::AddonValidation(AddonValidationError::Unavailable(
-                        *booking_addon_id,
-                    )));
-                }
+                ensure_addon_exists(existing_by_id, *booking_addon_id)?;
                 if removed_ids.contains(booking_addon_id) {
                     return Err(DbError::ValidationError(
                         "Cannot both remove and update service date for the same booking add-on"
@@ -142,44 +142,45 @@ pub fn resolve_change_addons(input: ResolveChangeAddonsInput<'_>) -> Result<Reso
         }
     }
 
-    let validated_adds = validate_selected_addons(
-        &add_inputs,
-        all_listing_addons,
-        proposed_date_from,
-        proposed_date_to,
-        true,
-    )?;
+    Ok(PartitionedAddonDeltas {
+        removed_ids,
+        updated_dates,
+        add_inputs,
+        add_raw_indices,
+    })
+}
 
-    let new_nights = i32::try_from((proposed_date_to - proposed_date_from).num_days())
-        .map_err(|_| DbError::ValidationError("Invalid reservation date range".to_string()))?;
-    let locked_rate = if booking.exchange_rate > Decimal::ZERO {
-        booking.exchange_rate
-    } else {
-        Decimal::ONE
-    };
-    let dates_changed =
-        proposed_date_from != booking.date_from || proposed_date_to != booking.date_to;
-    let guests_changed = proposed_number_of_persons != booking.number_of_persons;
+fn recompute_surviving_addons(
+    input: &ResolveChangeAddonsInput<'_>,
+    removed_ids: &HashSet<Uuid>,
+    updated_dates: &HashMap<Uuid, Option<NaiveDate>>,
+    new_nights: i32,
+    locked_rate: Decimal,
+) -> Result<Vec<AddonLineCalculation>> {
+    let dates_changed = input.proposed_date_from != input.booking.date_from
+        || input.proposed_date_to != input.booking.date_to;
+    let guests_changed = input.proposed_number_of_persons != input.booking.number_of_persons;
+    let mut lines = Vec::new();
 
-    let mut calculated_addons = Vec::with_capacity(existing_addons.len() + validated_adds.len());
-
-    // 1. Keep/recompute surviving existing booking_addon rows in their original order.
-    for existing in existing_addons {
+    for existing in input.existing_addons {
         if removed_ids.contains(&existing.id) {
             continue;
         }
-
         let effective_service_date = if let Some(new_sd) = updated_dates.get(&existing.id) {
             let date_mode = existing
                 .listing_addon_id
-                .and_then(|lid| all_listing_addons.iter().find(|a| a.id == lid))
-                .map(|a| a.date_mode)
-                .unwrap_or(AddonDateMode::Optional);
-            validate_service_date(date_mode, *new_sd, proposed_date_from, proposed_date_to)?;
+                .and_then(|lid| input.all_listing_addons.iter().find(|a| a.id == lid))
+                .map_or(AddonDateMode::Optional, |a| a.date_mode);
+            validate_service_date(
+                date_mode,
+                *new_sd,
+                input.proposed_date_from,
+                input.proposed_date_to,
+            )?;
             *new_sd
         } else {
             if let Some(sd) = existing.service_date
-                && (sd < proposed_date_from || sd > proposed_date_to)
+                && (sd < input.proposed_date_from || sd > input.proposed_date_to)
             {
                 return Err(DbError::AddonValidation(
                     AddonValidationError::InvalidServiceDate(
@@ -200,12 +201,12 @@ pub fn resolve_change_addons(input: ResolveChangeAddonsInput<'_>) -> Result<Reso
                 unit_price_listing: Some(existing.unit_price_listing),
                 quantity: existing.quantity,
                 nights: new_nights,
-                guests: proposed_number_of_persons,
+                guests: input.proposed_number_of_persons,
                 service_date: effective_service_date,
                 guest_note: existing.guest_note.clone(),
                 is_taxable: existing.is_taxable,
                 exchange_rate: locked_rate,
-                tax_rate,
+                tax_rate: input.tax_rate,
             })?
         } else {
             AddonLineCalculation {
@@ -225,100 +226,151 @@ pub fn resolve_change_addons(input: ResolveChangeAddonsInput<'_>) -> Result<Reso
                 line_tax: existing.line_tax,
             }
         };
-        calculated_addons.push(line);
+        lines.push(line);
     }
+
+    Ok(lines)
+}
+
+fn resolve_single_added_addon(
+    sel: &common::addon::ValidatedAddonSelection,
+    raw_delta: &ReservationChangeAddonDelta,
+    input: &ResolveChangeAddonsInput<'_>,
+    new_nights: i32,
+    locked_rate: Decimal,
+    calculated_addons: &mut Vec<AddonLineCalculation>,
+) -> Result<(bool, ReservationChangeAddonDelta)> {
+    let (quoted_unit_price, declined, expected_unit_price, expected_is_taxable) = match raw_delta {
+        ReservationChangeAddonDelta::Add {
+            quoted_unit_price,
+            declined,
+            expected_unit_price,
+            expected_is_taxable,
+            ..
+        } => (
+            *quoted_unit_price,
+            *declined,
+            *expected_unit_price,
+            *expected_is_taxable,
+        ),
+        _ => (None, false, None, None),
+    };
+
+    if sel.addon.pricing_unit.is_quote_on_request() {
+        let (final_quote, final_declined) = if input.allow_unquoted_quote_on_request {
+            (None, false)
+        } else {
+            if !declined {
+                let price =
+                    quoted_unit_price.ok_or(AddonValidationError::QuoteRequired(sel.addon.id))?;
+                let line = calculate_addon_line(&AddonLineInput::from_validated(
+                    sel,
+                    new_nights,
+                    input.proposed_number_of_persons,
+                    locked_rate,
+                    input.tax_rate,
+                    Some(price),
+                ))?;
+                calculated_addons.push(line);
+            }
+            (if declined { None } else { quoted_unit_price }, declined)
+        };
+        return Ok((
+            true,
+            ReservationChangeAddonDelta::Add {
+                listing_addon_id: sel.addon.id,
+                quantity: sel.quantity,
+                service_date: sel.service_date,
+                guest_note: sel.guest_note.clone(),
+                expected_unit_price,
+                expected_is_taxable,
+                quoted_unit_price: final_quote,
+                declined: final_declined,
+            },
+        ));
+    }
+
+    let line = calculate_addon_line(&AddonLineInput::from_validated(
+        sel,
+        new_nights,
+        input.proposed_number_of_persons,
+        locked_rate,
+        input.tax_rate,
+        None,
+    ))?;
+    calculated_addons.push(line);
+    Ok((
+        false,
+        ReservationChangeAddonDelta::Add {
+            listing_addon_id: sel.addon.id,
+            quantity: sel.quantity,
+            service_date: sel.service_date,
+            guest_note: sel.guest_note.clone(),
+            expected_unit_price,
+            expected_is_taxable,
+            quoted_unit_price: None,
+            declined: false,
+        },
+    ))
+}
+
+/// Resolves add-on deltas, validates service dates against `[proposed_date_from, proposed_date_to]`,
+/// and recomputes existing `PerNight`, `PerPerson`, and `PerPersonPerNight` add-ons from their
+/// snapshotted `unit_price_listing` and the booking's locked `exchange_rate`.
+pub fn resolve_change_addons(input: ResolveChangeAddonsInput<'_>) -> Result<ResolvedChangeAddons> {
+    let booking = input.booking;
+    let proposed_date_from = input.proposed_date_from;
+    let proposed_date_to = input.proposed_date_to;
+    let all_listing_addons = input.all_listing_addons;
+    let addons_delta = input.addons_delta;
+    let existing_by_id: HashMap<Uuid, &BookingAddonSnapshot> =
+        input.existing_addons.iter().map(|a| (a.id, a)).collect();
+
+    let partitioned = partition_addon_deltas(addons_delta, &existing_by_id)?;
+    let validated_adds = validate_selected_addons(
+        &partitioned.add_inputs,
+        all_listing_addons,
+        proposed_date_from,
+        proposed_date_to,
+        true,
+    )?;
+
+    let new_nights = i32::try_from((proposed_date_to - proposed_date_from).num_days())
+        .map_err(|_| DbError::ValidationError("Invalid reservation date range".to_string()))?;
+    let locked_rate = if booking.exchange_rate > Decimal::ZERO {
+        booking.exchange_rate
+    } else {
+        Decimal::ONE
+    };
+
+    let mut calculated_addons = recompute_surviving_addons(
+        &input,
+        &partitioned.removed_ids,
+        &partitioned.updated_dates,
+        new_nights,
+        locked_rate,
+    )?;
 
     // 2. Price newly added items and normalize delta entries.
     let mut requires_host_quote = false;
     let mut normalized_add_by_idx: HashMap<usize, ReservationChangeAddonDelta> =
         HashMap::with_capacity(validated_adds.len());
 
-    for (raw_idx, sel) in add_raw_indices.into_iter().zip(validated_adds.iter()) {
-        let (quoted_unit_price, declined, expected_unit_price, expected_is_taxable) =
-            match &addons_delta[raw_idx] {
-                ReservationChangeAddonDelta::Add {
-                    quoted_unit_price,
-                    declined,
-                    expected_unit_price,
-                    expected_is_taxable,
-                    ..
-                } => (
-                    *quoted_unit_price,
-                    *declined,
-                    *expected_unit_price,
-                    *expected_is_taxable,
-                ),
-                _ => (None, false, None, None),
-            };
-
-        if sel.addon.pricing_unit.is_quote_on_request() {
-            requires_host_quote = true;
-            if allow_unquoted_quote_on_request {
-                normalized_add_by_idx.insert(
-                    raw_idx,
-                    ReservationChangeAddonDelta::Add {
-                        listing_addon_id: sel.addon.id,
-                        quantity: sel.quantity,
-                        service_date: sel.service_date,
-                        guest_note: sel.guest_note.clone(),
-                        expected_unit_price,
-                        expected_is_taxable,
-                        quoted_unit_price: None,
-                        declined: false,
-                    },
-                );
-            } else {
-                if !declined {
-                    let price = quoted_unit_price
-                        .ok_or(AddonValidationError::QuoteRequired(sel.addon.id))?;
-                    let line = calculate_addon_line(&AddonLineInput::from_validated(
-                        sel,
-                        new_nights,
-                        proposed_number_of_persons,
-                        locked_rate,
-                        tax_rate,
-                        Some(price),
-                    ))?;
-                    calculated_addons.push(line);
-                }
-                normalized_add_by_idx.insert(
-                    raw_idx,
-                    ReservationChangeAddonDelta::Add {
-                        listing_addon_id: sel.addon.id,
-                        quantity: sel.quantity,
-                        service_date: sel.service_date,
-                        guest_note: sel.guest_note.clone(),
-                        expected_unit_price,
-                        expected_is_taxable,
-                        quoted_unit_price: if declined { None } else { quoted_unit_price },
-                        declined,
-                    },
-                );
-            }
-        } else {
-            let line = calculate_addon_line(&AddonLineInput::from_validated(
-                sel,
-                new_nights,
-                proposed_number_of_persons,
-                locked_rate,
-                tax_rate,
-                None,
-            ))?;
-            calculated_addons.push(line);
-            normalized_add_by_idx.insert(
-                raw_idx,
-                ReservationChangeAddonDelta::Add {
-                    listing_addon_id: sel.addon.id,
-                    quantity: sel.quantity,
-                    service_date: sel.service_date,
-                    guest_note: sel.guest_note.clone(),
-                    expected_unit_price,
-                    expected_is_taxable,
-                    quoted_unit_price: None,
-                    declined: false,
-                },
-            );
-        }
+    for (raw_idx, sel) in partitioned
+        .add_raw_indices
+        .into_iter()
+        .zip(validated_adds.iter())
+    {
+        let (needs_quote, normalized) = resolve_single_added_addon(
+            sel,
+            &addons_delta[raw_idx],
+            &input,
+            new_nights,
+            locked_rate,
+            &mut calculated_addons,
+        )?;
+        requires_host_quote |= needs_quote;
+        normalized_add_by_idx.insert(raw_idx, normalized);
     }
 
     let normalized_delta = addons_delta
@@ -1035,6 +1087,160 @@ pub struct QuoteChangeRequestParams<'a> {
     pub today_jm: NaiveDate,
 }
 
+async fn ensure_payout_not_processed(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    booking_id: Uuid,
+) -> Result<()> {
+    let processed_payout = sqlx::query_scalar!(
+        r#"
+        SELECT COUNT(*)
+        FROM host_payout_ledger
+        WHERE booking_id = $1
+          AND status IN ('processing'::payout_status, 'paid'::payout_status)
+        "#,
+        booking_id
+    )
+    .fetch_one(&mut **tx)
+    .await?
+    .unwrap_or(0);
+
+    if processed_payout > 0 {
+        return Err(DbError::BookingNotModifiable(
+            "Reservation cannot be modified after host payout has been processed".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn apply_host_addon_quotes(
+    addons_delta: &[ReservationChangeAddonDelta],
+    all_listing_addons: &[ListingAddonDto],
+    addon_quotes: &[ReservationChangeAddonQuoteInput],
+) -> Result<Vec<ReservationChangeAddonDelta>> {
+    let mut quote_map: HashMap<Uuid, Option<Decimal>> = HashMap::with_capacity(addon_quotes.len());
+    for entry in addon_quotes {
+        if quote_map.contains_key(&entry.listing_addon_id) {
+            return Err(DbError::AddonValidation(
+                AddonValidationError::DuplicateAddon(entry.listing_addon_id),
+            ));
+        }
+        quote_map.insert(entry.listing_addon_id, entry.validated_unit_price()?);
+    }
+
+    let mut quote_addon_ids: HashSet<Uuid> = HashSet::new();
+    let mut updated_delta = addons_delta.to_vec();
+    for delta in &mut updated_delta {
+        if let ReservationChangeAddonDelta::Add {
+            listing_addon_id,
+            quoted_unit_price,
+            declined,
+            ..
+        } = delta
+        {
+            let is_quote_unit = all_listing_addons
+                .iter()
+                .find(|a| a.id == *listing_addon_id)
+                .is_some_and(|a| a.pricing_unit.is_quote_on_request());
+            if is_quote_unit {
+                quote_addon_ids.insert(*listing_addon_id);
+                let host_price =
+                    quote_map
+                        .get(listing_addon_id)
+                        .ok_or(DbError::AddonValidation(
+                            AddonValidationError::QuoteRequired(*listing_addon_id),
+                        ))?;
+                *quoted_unit_price = *host_price;
+                *declined = host_price.is_none();
+            }
+        }
+    }
+
+    for supplied_id in quote_map.keys() {
+        if !quote_addon_ids.contains(supplied_id) {
+            return Err(DbError::AddonValidation(AddonValidationError::Unavailable(
+                *supplied_id,
+            )));
+        }
+    }
+
+    Ok(updated_delta)
+}
+
+fn resolve_change_tax_rate(
+    base_snap: &ReservationChangePricingSnapshot,
+    booking_tax_rate: Decimal,
+    country: &str,
+) -> Decimal {
+    if base_snap.tax_rate > Decimal::ZERO {
+        base_snap.tax_rate
+    } else if booking_tax_rate > Decimal::ZERO {
+        booking_tax_rate
+    } else {
+        common::reference::SupportedCountry::tax_rate_for(country)
+    }
+}
+
+async fn resolve_host_payout_rate(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    booking_id: Uuid,
+    booking_currency: &str,
+    owner_id: Uuid,
+    listing_commission_pct: Decimal,
+) -> Result<(Decimal, Decimal)> {
+    let existing_ledger = sqlx::query!(
+        r#"
+        SELECT exchange_rate, platform_fee_pct
+        FROM host_payout_ledger
+        WHERE booking_id = $1
+        ORDER BY created_at DESC
+        LIMIT 1
+        "#,
+        booking_id
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    if let Some(row) = existing_ledger {
+        return Ok((row.exchange_rate, row.platform_fee_pct));
+    }
+
+    let host_currency = sqlx::query_scalar!(
+        r#"SELECT default_currency FROM "user" WHERE id = $1"#,
+        owner_id
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    let rate = crate::exchange_rate::get_rate(
+        tx,
+        booking_currency,
+        &host_currency,
+        Utc::now(),
+        crate::exchange_rate::RateUse::Settlement,
+    )
+    .await?;
+    Ok((rate, listing_commission_pct))
+}
+
+fn compute_change_quote_expiration(
+    proposed_date_from: NaiveDate,
+    proposed_date_to: NaiveDate,
+) -> Result<chrono::DateTime<Utc>> {
+    let now = Utc::now();
+    let check_in_utc = common::availability::jamaica_midnight_utc(proposed_date_from);
+    let cap_utc = if check_in_utc > now {
+        check_in_utc
+    } else {
+        common::availability::jamaica_midnight_utc(proposed_date_to)
+    };
+    let quote_expires_at = (now + Duration::hours(48)).min(cap_utc);
+    if quote_expires_at <= now {
+        return Err(DbError::BookingNotModifiable(
+            "Quote window has already elapsed before check-in".to_string(),
+        ));
+    }
+    Ok(quote_expires_at)
+}
+
 /// Host or admin prices `quote_on_request` add-ons on a `pending_host_quote` change request,
 /// computing the updated totals, balance due, host payout delta, and `quote_expires_at`,
 /// and transitioning the request to `quoted_pending_guest`.
@@ -1119,96 +1325,21 @@ pub async fn quote_change_request(
         ));
     }
 
-    let processed_payout = sqlx::query_scalar!(
-        r#"
-        SELECT COUNT(*)
-        FROM host_payout_ledger
-        WHERE booking_id = $1
-          AND status IN ('processing'::payout_status, 'paid'::payout_status)
-        "#,
-        current_booking.id
-    )
-    .fetch_one(&mut *tx)
-    .await?
-    .unwrap_or(0);
-
-    if processed_payout > 0 {
-        return Err(DbError::BookingNotModifiable(
-            "Reservation cannot be modified after host payout has been processed".to_string(),
-        ));
-    }
+    ensure_payout_not_processed(&mut tx, current_booking.id).await?;
 
     let base_snap = &req_row.pricing_snapshot.0;
     check_promo_still_attached(base_snap, current_booking.promo_code_id)?;
 
     let all_listing_addons =
         crate::addon::list_listing_addons(&mut *tx, current_booking.listing_id, true).await?;
+    let updated_delta = apply_host_addon_quotes(
+        &req_row.addons_delta.0,
+        &all_listing_addons,
+        params.addon_quotes,
+    )?;
 
-    // Validate host quotes against the quote_on_request items present in addons_delta.
-    let mut quote_map: HashMap<Uuid, Option<Decimal>> =
-        HashMap::with_capacity(params.addon_quotes.len());
-    for entry in params.addon_quotes {
-        if quote_map.contains_key(&entry.listing_addon_id) {
-            return Err(DbError::AddonValidation(
-                AddonValidationError::DuplicateAddon(entry.listing_addon_id),
-            ));
-        }
-        let price = entry.validated_unit_price()?;
-        quote_map.insert(entry.listing_addon_id, price);
-    }
-
-    let mut quote_addon_ids: HashSet<Uuid> = HashSet::new();
-    let mut updated_delta = req_row.addons_delta.0.clone();
-    for delta in &mut updated_delta {
-        if let ReservationChangeAddonDelta::Add {
-            listing_addon_id,
-            quoted_unit_price,
-            declined,
-            ..
-        } = delta
-        {
-            let is_quote_unit = all_listing_addons
-                .iter()
-                .find(|a| a.id == *listing_addon_id)
-                .is_some_and(|a| a.pricing_unit.is_quote_on_request());
-            if is_quote_unit {
-                quote_addon_ids.insert(*listing_addon_id);
-                let host_price =
-                    quote_map
-                        .get(listing_addon_id)
-                        .ok_or(DbError::AddonValidation(
-                            AddonValidationError::QuoteRequired(*listing_addon_id),
-                        ))?;
-                match host_price {
-                    Some(price) => {
-                        *quoted_unit_price = Some(*price);
-                        *declined = false;
-                    }
-                    None => {
-                        *quoted_unit_price = None;
-                        *declined = true;
-                    }
-                }
-            }
-        }
-    }
-
-    for supplied_id in quote_map.keys() {
-        if !quote_addon_ids.contains(supplied_id) {
-            return Err(DbError::AddonValidation(AddonValidationError::Unavailable(
-                *supplied_id,
-            )));
-        }
-    }
-
-    let tax_rate = if base_snap.tax_rate > Decimal::ZERO {
-        base_snap.tax_rate
-    } else if current_booking.tax_rate > Decimal::ZERO {
-        current_booking.tax_rate
-    } else {
-        common::reference::SupportedCountry::tax_rate_for(&listing_row.country)
-    };
-
+    let tax_rate =
+        resolve_change_tax_rate(base_snap, current_booking.tax_rate, &listing_row.country);
     let resolved = resolve_change_addons(ResolveChangeAddonsInput {
         booking: &current_booking,
         tax_rate,
@@ -1238,39 +1369,14 @@ pub async fn quote_change_request(
         ));
     }
 
-    let existing_ledger = sqlx::query!(
-        r#"
-        SELECT exchange_rate, platform_fee_pct
-        FROM host_payout_ledger
-        WHERE booking_id = $1
-        ORDER BY created_at DESC
-        LIMIT 1
-        "#,
-        current_booking.id
+    let (host_exchange_rate, commission_pct) = resolve_host_payout_rate(
+        &mut tx,
+        current_booking.id,
+        &current_booking.currency,
+        listing_row.user_id,
+        listing_row.commission_pct,
     )
-    .fetch_optional(&mut *tx)
     .await?;
-
-    let (host_exchange_rate, commission_pct) = match existing_ledger {
-        Some(row) => (row.exchange_rate, row.platform_fee_pct),
-        None => {
-            let host_currency = sqlx::query_scalar!(
-                r#"SELECT default_currency FROM "user" WHERE id = $1"#,
-                listing_row.user_id
-            )
-            .fetch_one(&mut *tx)
-            .await?;
-            let rate = crate::exchange_rate::get_rate(
-                &mut tx,
-                &current_booking.currency,
-                &host_currency,
-                Utc::now(),
-                crate::exchange_rate::RateUse::Settlement,
-            )
-            .await?;
-            (rate, listing_row.commission_pct)
-        }
-    };
 
     let host_gross_amount = common::pricing::host_gross_with_addons(
         base_snap.discounted_subtotal,
@@ -1300,19 +1406,8 @@ pub async fn quote_change_request(
     updated_snapshot.host_platform_fee_amount = host_platform_fee_amount;
     updated_snapshot.host_net_payout_amount = proposed_net_payout;
 
-    let now = Utc::now();
-    let check_in_utc = common::availability::jamaica_midnight_utc(req_row.proposed_date_from);
-    let cap_utc = if check_in_utc > now {
-        check_in_utc
-    } else {
-        common::availability::jamaica_midnight_utc(req_row.proposed_date_to)
-    };
-    let quote_expires_at = (now + Duration::hours(48)).min(cap_utc);
-    if quote_expires_at <= now {
-        return Err(DbError::BookingNotModifiable(
-            "Quote window has already elapsed before check-in".to_string(),
-        ));
-    }
+    let quote_expires_at =
+        compute_change_quote_expiration(req_row.proposed_date_from, req_row.proposed_date_to)?;
 
     let updated_row = sqlx::query_as!(
         ReservationChangeRequestRow,
@@ -2083,6 +2178,68 @@ pub async fn approve_change_request(
     Ok(result)
 }
 
+enum AcceptPrecondition {
+    Ready,
+    ExpiredQuote,
+}
+
+async fn validate_accept_quoted_preconditions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    req_row: &ReservationChangeRequestRow,
+    current_booking: &Booking,
+    today_jm: NaiveDate,
+) -> std::result::Result<AcceptPrecondition, AcceptQuotedError> {
+    let quote_expired = req_row.quote_expires_at.is_none_or(|exp| exp <= Utc::now());
+    if req_row.status == ReservationChangeStatus::QuotedPendingGuest
+        && (req_row.expires_at_date <= today_jm || quote_expired)
+    {
+        expire_past_due_change_requests(&mut **tx, Some(req_row.booking_id), today_jm).await?;
+        return Ok(AcceptPrecondition::ExpiredQuote);
+    }
+
+    if req_row.status != ReservationChangeStatus::QuotedPendingGuest {
+        return Err(AcceptQuotedError::Db(DbError::BookingNotModifiable(
+            "Only quoted reservation change requests awaiting guest acceptance can be accepted"
+                .to_string(),
+        )));
+    }
+
+    if current_booking.status != BookingStatus::Confirmed {
+        return Err(AcceptQuotedError::Db(DbError::BookingNotModifiable(
+            "Only confirmed bookings can be modified".to_string(),
+        )));
+    }
+
+    common::pricing::validate_reservation_change_dates(
+        current_booking.date_from,
+        current_booking.date_to,
+        req_row.proposed_date_from,
+        req_row.proposed_date_to,
+        today_jm,
+    )
+    .map_err(|e| AcceptQuotedError::Db(DbError::BookingNotModifiable(e.to_string())))?;
+
+    ensure_payout_not_processed(tx, current_booking.id).await?;
+
+    let dates_changed = req_row.proposed_date_from != current_booking.date_from
+        || req_row.proposed_date_to != current_booking.date_to;
+    if dates_changed
+        && !crate::booking::check_availability_excluding(
+            &mut **tx,
+            current_booking.listing_id,
+            req_row.proposed_date_from,
+            req_row.proposed_date_to,
+            current_booking.id,
+        )
+        .await?
+    {
+        return Err(AcceptQuotedError::Db(DbError::DateUnavailable));
+    }
+
+    check_promo_still_attached(&req_row.pricing_snapshot.0, current_booking.promo_code_id)?;
+    Ok(AcceptPrecondition::Ready)
+}
+
 /// Guest atomically accepts and settles a `quoted_pending_guest` reservation change request
 /// under the global lock hierarchy (`listing` -> `booking` -> `promo_code` ->
 /// `reservation_change_request` -> `booking_addon (ORDER BY id)`).
@@ -2121,77 +2278,16 @@ where
     }
     let existing_addons = lock_booking_addons_ordered(&mut tx, current_booking.id).await?;
 
-    let quote_expired = req_row.quote_expires_at.is_none_or(|exp| exp <= Utc::now());
-    if req_row.status == ReservationChangeStatus::QuotedPendingGuest
-        && (req_row.expires_at_date <= params.today_jm || quote_expired)
-    {
-        expire_past_due_change_requests(&mut *tx, Some(req_row.booking_id), params.today_jm)
-            .await?;
+    if matches!(
+        validate_accept_quoted_preconditions(&mut tx, &req_row, &current_booking, params.today_jm)
+            .await?,
+        AcceptPrecondition::ExpiredQuote
+    ) {
         tx.commit().await?;
         return Err(AcceptQuotedError::Db(DbError::BookingNotModifiable(
             "Reservation change quote has expired".to_string(),
         )));
     }
-
-    if req_row.status != ReservationChangeStatus::QuotedPendingGuest {
-        return Err(AcceptQuotedError::Db(DbError::BookingNotModifiable(
-            "Only quoted reservation change requests awaiting guest acceptance can be accepted"
-                .to_string(),
-        )));
-    }
-
-    if current_booking.status != BookingStatus::Confirmed {
-        return Err(AcceptQuotedError::Db(DbError::BookingNotModifiable(
-            "Only confirmed bookings can be modified".to_string(),
-        )));
-    }
-
-    common::pricing::validate_reservation_change_dates(
-        current_booking.date_from,
-        current_booking.date_to,
-        req_row.proposed_date_from,
-        req_row.proposed_date_to,
-        params.today_jm,
-    )
-    .map_err(|e| AcceptQuotedError::Db(DbError::BookingNotModifiable(e.to_string())))?;
-
-    let processed_payout = sqlx::query_scalar!(
-        r#"
-        SELECT COUNT(*)
-        FROM host_payout_ledger
-        WHERE booking_id = $1
-          AND status IN ('processing'::payout_status, 'paid'::payout_status)
-        "#,
-        current_booking.id
-    )
-    .fetch_one(&mut *tx)
-    .await?
-    .unwrap_or(0);
-
-    if processed_payout > 0 {
-        return Err(AcceptQuotedError::Db(DbError::BookingNotModifiable(
-            "Reservation cannot be modified after host payout has been processed".to_string(),
-        )));
-    }
-
-    let dates_changed = req_row.proposed_date_from != current_booking.date_from
-        || req_row.proposed_date_to != current_booking.date_to;
-    if dates_changed {
-        let available = crate::booking::check_availability_excluding(
-            &mut *tx,
-            current_booking.listing_id,
-            req_row.proposed_date_from,
-            req_row.proposed_date_to,
-            current_booking.id,
-        )
-        .await?;
-
-        if !available {
-            return Err(AcceptQuotedError::Db(DbError::DateUnavailable));
-        }
-    }
-
-    check_promo_still_attached(&req_row.pricing_snapshot.0, current_booking.promo_code_id)?;
 
     let (settlement_status, gateway_reference) = match settle_fn(
         current_booking.id,

@@ -645,10 +645,10 @@ pub async fn requested_addons_section(
                             && addon.unit_price_listing.is_none() {
                             "Quote on request".to_string()
                         } else {
-                            addon
-                                .unit_price_listing
-                                .map(|p| money(&base_currency, p))
-                                .unwrap_or_else(|| "Quote on request".to_string())
+                            addon.unit_price_listing.map_or_else(
+                                || "Quote on request".to_string(),
+                                |p| money(&base_currency, p),
+                            )
                         };
                         <li
                             data-requested-addon-id=(addon.listing_addon_id.to_string())

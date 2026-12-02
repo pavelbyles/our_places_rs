@@ -192,8 +192,7 @@ fn quoted_lines_for_change(
             let name = listing_addons
                 .iter()
                 .find(|a| a.id == *listing_addon_id)
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| format!("Add-on {listing_addon_id}"));
+                .map_or_else(|| format!("Add-on {listing_addon_id}"), |a| a.name.clone());
             rows.push(QuotedLineDisplay {
                 name,
                 detail: "Declined / omitted by host".to_string(),
@@ -450,9 +449,10 @@ fn build_new_addon_rows(
             let price_display = if is_quote {
                 "Quote on request".to_string()
             } else {
-                a.unit_price
-                    .map(|p| converted_addon_price(p, fx_rate, &booking.currency))
-                    .unwrap_or_else(|| "Quote on request".to_string())
+                a.unit_price.map_or_else(
+                    || "Quote on request".to_string(),
+                    |p| converted_addon_price(p, fx_rate, &booking.currency),
+                )
             };
             let (expected_unit_price, expected_is_taxable) = if is_quote {
                 (None, None)
@@ -1035,8 +1035,7 @@ async fn quote_preview(
 fn change_call_error(err: &UserCallError, fallback: &str) -> String {
     match err {
         UserCallError::Api(rejection) => addon_error_message(&rejection.code)
-            .map(str::to_string)
-            .unwrap_or_else(|| rejection.message.clone()),
+            .map_or_else(|| rejection.message.clone(), str::to_string),
         _ => fallback.to_string(),
     }
 }

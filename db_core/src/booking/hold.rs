@@ -33,6 +33,109 @@ pub async fn create_booking(
         .map(|(booking, _)| booking)
 }
 
+async fn resolve_locked_booking_addons(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    new_booking: &NewBooking,
+    listing_base_currency: &str,
+) -> Result<Option<NewBooking>> {
+    if new_booking.selected_addons.is_empty() {
+        return Ok(None);
+    }
+    let available =
+        crate::addon::list_listing_addons(&mut **tx, new_booking.listing_id, false).await?;
+    let validated = validate_selected_addons(
+        &new_booking.selected_addons,
+        &available,
+        new_booking.date_from,
+        new_booking.date_to,
+        false,
+    )?;
+    let locked_rate = if new_booking.exchange_rate > Decimal::ZERO {
+        new_booking.exchange_rate
+    } else {
+        crate::exchange_rate::get_rate(
+            tx,
+            listing_base_currency,
+            &new_booking.currency,
+            Utc::now(),
+            crate::exchange_rate::RateUse::NewQuote,
+        )
+        .await?
+    };
+    let mut calculated_addons = Vec::with_capacity(validated.len());
+    for sel in &validated {
+        let line = calculate_addon_line(&AddonLineInput::from_validated(
+            sel,
+            new_booking.total_days,
+            new_booking.number_of_persons,
+            locked_rate,
+            new_booking.tax_rate,
+            None,
+        ))?;
+        calculated_addons.push(line);
+    }
+
+    let promo_stay_discount = new_booking
+        .promo
+        .as_ref()
+        .map_or(Decimal::ZERO, |p| p.stay_discount);
+    let promo_cleaning_discount = new_booking
+        .promo
+        .as_ref()
+        .map_or(Decimal::ZERO, |p| p.cleaning_discount);
+    let accommodation_net = new_booking.sub_total_price
+        - new_booking.discount_value.unwrap_or(Decimal::ZERO)
+        - promo_stay_discount;
+    let cleaning_net = new_booking.cleaning_fee - promo_cleaning_discount;
+
+    let calculator = BookingCalculator::with_subtotal(
+        new_booking.daily_rate,
+        new_booking.total_days,
+        accommodation_net,
+    )
+    .apply_discounts(None, None)
+    .with_fees(Some(cleaning_net), Some(new_booking.damage_deposit))
+    .apply_promo(None)
+    .apply_taxes_with_addons(new_booking.tax_rate, calculated_addons)
+    .finalize();
+
+    if !fits_booking_columns(&calculator) {
+        return Err(DbError::AddonValidation(
+            AddonValidationError::AmountOverflow,
+        ));
+    }
+
+    Ok(Some(NewBooking {
+        confirmation_code: new_booking.confirmation_code.clone(),
+        guest_id: new_booking.guest_id,
+        listing_id: new_booking.listing_id,
+        date_from: new_booking.date_from,
+        date_to: new_booking.date_to,
+        currency: new_booking.currency.clone(),
+        daily_rate: new_booking.daily_rate,
+        number_of_persons: new_booking.number_of_persons,
+        total_days: new_booking.total_days,
+        sub_total_price: new_booking.sub_total_price,
+        discount_value: new_booking.discount_value,
+        tax_value: calculator.tax_value,
+        fee_breakdown: new_booking.fee_breakdown.clone(),
+        total_price: calculator.total_price,
+        cancellation_policy: new_booking.cancellation_policy,
+        metadata: new_booking.metadata.clone(),
+        door_access_code: new_booking.door_access_code.clone(),
+        cleaning_fee: new_booking.cleaning_fee,
+        damage_deposit: new_booking.damage_deposit,
+        platform_fee: calculator.platform_fee,
+        tax_rate: new_booking.tax_rate,
+        exchange_rate: locked_rate,
+        promo: new_booking.promo.clone(),
+        addons_subtotal: calculator.addons_subtotal,
+        taxable_addons_subtotal: calculator.taxable_addons_subtotal,
+        addons: calculator.addons,
+        selected_addons: Vec::new(),
+    }))
+}
+
 /// [`create_booking`], also returning the guest's request and enquiry on the
 /// listing that the hold replaced, so the caller can tell both parties.
 ///
@@ -72,103 +175,8 @@ pub async fn create_booking_superseding(
 
     // Re-validate and price selected add-ons under the listing lock so host edits,
     // deactivations, cross-listing substitutions, or drift are caught atomically.
-    let resolved_booking = if new_booking.selected_addons.is_empty() {
-        None
-    } else {
-        let available =
-            crate::addon::list_listing_addons(&mut *tx, new_booking.listing_id, false).await?;
-        let validated = validate_selected_addons(
-            &new_booking.selected_addons,
-            &available,
-            new_booking.date_from,
-            new_booking.date_to,
-            false,
-        )?;
-        let locked_rate = if new_booking.exchange_rate > Decimal::ZERO {
-            new_booking.exchange_rate
-        } else {
-            crate::exchange_rate::get_rate(
-                &mut tx,
-                &listing.base_currency,
-                &new_booking.currency,
-                Utc::now(),
-                crate::exchange_rate::RateUse::NewQuote,
-            )
-            .await?
-        };
-        let mut calculated_addons = Vec::with_capacity(validated.len());
-        for sel in &validated {
-            let line = calculate_addon_line(&AddonLineInput::from_validated(
-                sel,
-                new_booking.total_days,
-                new_booking.number_of_persons,
-                locked_rate,
-                new_booking.tax_rate,
-                None,
-            ))?;
-            calculated_addons.push(line);
-        }
-
-        let promo_stay_discount = new_booking
-            .promo
-            .as_ref()
-            .map_or(Decimal::ZERO, |p| p.stay_discount);
-        let promo_cleaning_discount = new_booking
-            .promo
-            .as_ref()
-            .map_or(Decimal::ZERO, |p| p.cleaning_discount);
-        let accommodation_net = new_booking.sub_total_price
-            - new_booking.discount_value.unwrap_or(Decimal::ZERO)
-            - promo_stay_discount;
-        let cleaning_net = new_booking.cleaning_fee - promo_cleaning_discount;
-
-        let calculator = BookingCalculator::with_subtotal(
-            new_booking.daily_rate,
-            new_booking.total_days,
-            accommodation_net,
-        )
-        .apply_discounts(None, None)
-        .with_fees(Some(cleaning_net), Some(new_booking.damage_deposit))
-        .apply_promo(None)
-        .apply_taxes_with_addons(new_booking.tax_rate, calculated_addons)
-        .finalize();
-
-        if !fits_booking_columns(&calculator) {
-            return Err(DbError::AddonValidation(
-                AddonValidationError::AmountOverflow,
-            ));
-        }
-
-        Some(NewBooking {
-            confirmation_code: new_booking.confirmation_code.clone(),
-            guest_id: new_booking.guest_id,
-            listing_id: new_booking.listing_id,
-            date_from: new_booking.date_from,
-            date_to: new_booking.date_to,
-            currency: new_booking.currency.clone(),
-            daily_rate: new_booking.daily_rate,
-            number_of_persons: new_booking.number_of_persons,
-            total_days: new_booking.total_days,
-            sub_total_price: new_booking.sub_total_price,
-            discount_value: new_booking.discount_value,
-            tax_value: calculator.tax_value,
-            fee_breakdown: new_booking.fee_breakdown.clone(),
-            total_price: calculator.total_price,
-            cancellation_policy: new_booking.cancellation_policy,
-            metadata: new_booking.metadata.clone(),
-            door_access_code: new_booking.door_access_code.clone(),
-            cleaning_fee: new_booking.cleaning_fee,
-            damage_deposit: new_booking.damage_deposit,
-            platform_fee: calculator.platform_fee,
-            tax_rate: new_booking.tax_rate,
-            exchange_rate: locked_rate,
-            promo: new_booking.promo.clone(),
-            addons_subtotal: calculator.addons_subtotal,
-            taxable_addons_subtotal: calculator.taxable_addons_subtotal,
-            addons: calculator.addons,
-            selected_addons: Vec::new(),
-        })
-    };
+    let resolved_booking =
+        resolve_locked_booking_addons(&mut tx, new_booking, &listing.base_currency).await?;
     let effective_booking = resolved_booking.as_ref().unwrap_or(new_booking);
 
     // Another guest's live request on these dates blocks like a live hold.

@@ -194,8 +194,7 @@ mod addon_checkout_quote_and_hold_tests {
 
     fn dec_json(val: &serde_json::Value) -> Decimal {
         val.as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| val.to_string())
+            .map_or_else(|| val.to_string(), str::to_string)
             .parse()
             .expect("decimal")
     }

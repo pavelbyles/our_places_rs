@@ -562,9 +562,11 @@ fn quote_addon_refund_lines_with_base(
 
     let combined_tax =
         round_currency((stay_and_cleaning_refund_base + taxable_addons_refund) * tax_rate);
-    let expected_addons_tax = (combined_tax - stay_and_cleaning_tax)
-        .max(Decimal::ZERO)
-        .min(max_addons_tax);
+    let expected_addons_tax = if max_addons_tax <= Decimal::ZERO {
+        Decimal::ZERO
+    } else {
+        (combined_tax - stay_and_cleaning_tax).clamp(Decimal::ZERO, max_addons_tax)
+    };
     let mut remainder = expected_addons_tax - sum_line_tax;
 
     if remainder != Decimal::ZERO {
