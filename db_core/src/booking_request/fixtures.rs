@@ -77,6 +77,7 @@ pub(crate) fn new_request(
             ..BookingMetadata::default()
         },
         expires_at: Utc::now() + Duration::hours(24),
+        selected_addons: Vec::new(),
     }
 }
 

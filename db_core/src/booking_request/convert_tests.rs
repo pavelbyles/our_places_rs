@@ -383,3 +383,183 @@ async fn request_convert_an_offer_over_a_new_block_creates_no_hold() {
     );
     assert_eq!(bookings_on(&pool, offer.villa).await, 0);
 }
+
+#[tokio::test]
+async fn request_convert_quoted_addons_snapshot_into_booking_addon_and_history() {
+    use super::{NewQuote, QuoteAddonOptions, send_quote_with_addons};
+    use crate::addon::{create_listing_addon, get_booking_addons};
+    use crate::booking::get_booking_history;
+    use common::addon::{
+        AddonDateMode, AddonPricingUnit, CreateListingAddonRequest, SelectedAddonInput,
+    };
+    use common::booking_request::AddonQuoteInput;
+
+    let test_db = migrated_db();
+    let pool = test_db.get_pool().await;
+    let (villa, host) = listing_in_mode(&pool, "instant", 0).await;
+    let guest = raw_user(&pool).await;
+
+    let fixed = create_listing_addon(
+        &pool,
+        villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Grocery Pre-Stock".to_string(),
+            description: String::new(),
+            pricing_unit: AddonPricingUnit::PerStay,
+            unit_price: Some(dec!(60.00)),
+            is_taxable: false,
+            min_quantity: 1,
+            max_quantity: 2,
+            date_mode: AddonDateMode::None,
+            note_prompt: None,
+            sort_order: 1,
+        },
+    )
+    .await
+    .expect("fixed");
+    let chef = create_listing_addon(
+        &pool,
+        villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Private Chef".to_string(),
+            description: String::new(),
+            pricing_unit: AddonPricingUnit::QuoteOnRequest,
+            unit_price: None,
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 2,
+            date_mode: AddonDateMode::Required,
+            note_prompt: None,
+            sort_order: 2,
+        },
+    )
+    .await
+    .expect("chef");
+    let declined_addon = create_listing_addon(
+        &pool,
+        villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Spa Day".to_string(),
+            description: String::new(),
+            pricing_unit: AddonPricingUnit::QuoteOnRequest,
+            unit_price: None,
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 1,
+            date_mode: AddonDateMode::None,
+            note_prompt: None,
+            sort_order: 3,
+        },
+    )
+    .await
+    .expect("spa");
+
+    let mut req = new_request(villa, guest, day(3, 1), day(3, 4));
+    req.snapshot.exchange_rate = dec!(1.5);
+    req.selected_addons = vec![
+        SelectedAddonInput {
+            listing_addon_id: fixed.id,
+            quantity: 1,
+            service_date: None,
+            guest_note: None,
+            expected_unit_price: None,
+            expected_is_taxable: None,
+        },
+        SelectedAddonInput {
+            listing_addon_id: chef.id,
+            quantity: 1,
+            service_date: Some(day(3, 2)),
+            guest_note: Some("Gluten free".to_string()),
+            expected_unit_price: None,
+            expected_is_taxable: None,
+        },
+        SelectedAddonInput {
+            listing_addon_id: declined_addon.id,
+            quantity: 1,
+            service_date: None,
+            guest_note: None,
+            expected_unit_price: None,
+            expected_is_taxable: None,
+        },
+    ];
+    let created = create_request(&pool, &req).await.expect("create");
+
+    let quotes = [
+        AddonQuoteInput {
+            listing_addon_id: chef.id,
+            unit_price: Some(dec!(200.00)),
+            declined: false,
+        },
+        AddonQuoteInput {
+            listing_addon_id: declined_addon.id,
+            unit_price: None,
+            declined: true,
+        },
+    ];
+    let sent = send_quote_with_addons(
+        &pool,
+        created.request.id,
+        Actor {
+            id: host,
+            role: DbMessageSenderRole::Host,
+        },
+        &NewQuote {
+            stay_price_base: dec!(300.00),
+            terms: "Chef confirmed",
+            snapshot: StayPriceSnapshot {
+                exchange_rate: dec!(1.5),
+                ..snapshot()
+            },
+            valid_hours: 48,
+        },
+        QuoteAddonOptions {
+            addon_quotes: &quotes,
+            expected_quote_id: Some(None),
+        },
+    )
+    .await
+    .expect("quote");
+
+    let converted = convert_offer_to_hold(
+        &pool,
+        &checkout(created.request.id, guest, Some(sent.quote.id)),
+    )
+    .await
+    .expect("convert");
+
+    // Fixed: 60 * 1.5 = 90.00 (non-taxable); Chef: 200 * 1.5 = 300.00 (taxable, tax = 45.00).
+    assert_eq!(converted.booking.addons_subtotal, dec!(390.00));
+    assert_eq!(converted.booking.taxable_addons_subtotal, dec!(300.00));
+
+    let rows = get_booking_addons(&pool, converted.booking.id)
+        .await
+        .expect("booking_addon rows");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].listing_addon_id, Some(fixed.id));
+    assert_eq!(rows[0].unit_price_listing, dec!(60.00));
+    assert_eq!(rows[0].unit_price_payment, dec!(90.00));
+    assert_eq!(rows[0].line_subtotal, dec!(90.00));
+    assert_eq!(rows[0].line_tax, dec!(0.00));
+
+    assert_eq!(rows[1].listing_addon_id, Some(chef.id));
+    assert_eq!(rows[1].unit_price_listing, dec!(200.00));
+    assert_eq!(rows[1].unit_price_payment, dec!(300.00));
+    assert_eq!(rows[1].line_subtotal, dec!(300.00));
+    assert_eq!(rows[1].line_tax, dec!(45.00));
+    assert_eq!(rows[1].service_date, Some(day(3, 2)));
+    assert_eq!(rows[1].guest_note.as_deref(), Some("Gluten free"));
+
+    let history = get_booking_history(&pool, converted.booking.id)
+        .await
+        .expect("history");
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].addons_subtotal, dec!(390.00));
+    assert_eq!(history[0].addons_snapshot.0.len(), 2);
+    assert_eq!(
+        history[0].addons_snapshot.0[1].guest_note.as_deref(),
+        Some("Gluten free")
+    );
+}

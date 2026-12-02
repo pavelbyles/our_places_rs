@@ -1826,6 +1826,8 @@ pub struct DbBookingRequest {
     pub decline_note: Option<String>,
     /// The booking it became, once converted.
     pub booking_id: Option<Uuid>,
+    /// Requested add-on services snapshotted at submission and host-quote time.
+    pub requested_addons: Json<Vec<common::booking_request::RequestedAddonSnapshot>>,
     /// When it was submitted.
     pub created_at: DateTime<Utc>,
     /// Last change.
@@ -2054,6 +2056,7 @@ mod request_model_tests {
             decline_reason: None,
             decline_note: None,
             booking_id: None,
+            requested_addons: Json(Vec::new()),
             created_at: now,
             updated_at: now,
         }
