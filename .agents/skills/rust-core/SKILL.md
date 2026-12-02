@@ -88,10 +88,10 @@ Apply these rules across all production and test Rust code (`CONSTRAINTS.md` + D
    - Non-compliant: `assert_eq!(is_active, true);` / `assert_eq!(body["declined"], false);`
    - Compliant: `assert!(is_active);` / `assert_eq!(body["declined"].as_bool(), Some(false));`
 
-5. **Prefer `.map_or_else()` over `.map().unwrap_or_else()` (`RS-W1072`)**:
-   On `Option<T>`, collapse `.map(f).unwrap_or_else(g)` into `.map_or_else(g, f)` (note the fallback closure comes first!).
-   - Non-compliant: `opt.map(|a| a.name.clone()).unwrap_or_else(|| "Fallback".to_string())`
-   - Compliant: `opt.map_or_else(|| "Fallback".to_string(), |a| a.name.clone())`
+5. **Prefer `.map_or()` / `.map_or_else()` over `.map().unwrap_or()` / `.map().unwrap_or_else()` (`RS-W1072`)**:
+   On `Option<T>`, collapse `.map(f).unwrap_or(g)` into `.map_or(g, f)` and `.map(f).unwrap_or_else(g)` into `.map_or_else(g, f)` (note the fallback argument/closure comes first!).
+   - Non-compliant: `opt.map(|s| s.trim()).unwrap_or("")` / `opt.map(|a| a.name.clone()).unwrap_or_else(|| "Fallback".to_string())`
+   - Compliant: `opt.map_or("", |s| s.trim())` / `opt.map_or_else(|| "Fallback".to_string(), |a| a.name.clone())`
 
 6. **Use `if` / `else` Instead of `match` Over a Boolean (`RS-C1011`)**:
    Never `match` directly on a `bool` (`true => ..., false => ...`).

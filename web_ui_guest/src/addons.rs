@@ -176,8 +176,7 @@ pub fn addon_validation_message(err: &AddonValidationError) -> String {
 pub fn addon_field<'a>(fields: &'a BTreeMap<String, String>, prefix: &str, id: Uuid) -> &'a str {
     fields
         .get(&format!("{prefix}{id}"))
-        .map(String::as_str)
-        .unwrap_or("")
+        .map_or("", String::as_str)
 }
 
 #[cfg(test)]

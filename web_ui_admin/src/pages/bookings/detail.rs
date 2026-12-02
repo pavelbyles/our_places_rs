@@ -1163,8 +1163,7 @@ pub fn parse_change_quote_form(
                 "{CHANGE_ADDON_PRICE_PREFIX}{}",
                 line.listing_addon_id
             ))
-            .map(|s| s.trim())
-            .unwrap_or("");
+            .map_or("", |s| s.trim());
         if raw.is_empty() {
             return Err(format!(
                 "Enter a unit price (>= 0) or decline {}.",

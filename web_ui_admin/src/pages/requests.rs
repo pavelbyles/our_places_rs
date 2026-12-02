@@ -1143,8 +1143,7 @@ pub fn quote_body(
         let raw_price = form
             .rest
             .get(&format!("{ADDON_PRICE_PREFIX}{}", addon.listing_addon_id))
-            .map(|s| s.trim())
-            .unwrap_or("");
+            .map_or("", |s| s.trim());
         let unit_price = if raw_price.is_empty() {
             if addon.pricing_unit.is_quote_on_request() {
                 return Err(QuoteParseError::AddonPrice(format!(

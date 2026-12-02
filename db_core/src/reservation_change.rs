@@ -1241,21 +1241,40 @@ fn compute_change_quote_expiration(
     Ok(quote_expires_at)
 }
 
-/// Host or admin prices `quote_on_request` add-ons on a `pending_host_quote` change request,
-/// computing the updated totals, balance due, host payout delta, and `quote_expires_at`,
-/// and transitioning the request to `quoted_pending_guest`.
-#[tracing::instrument(skip(pool, params))]
-pub async fn quote_change_request(
-    pool: &PgPool,
-    params: &QuoteChangeRequestParams<'_>,
-) -> Result<ReservationChangeRequestRow> {
-    let mut tx = pool.begin().await?;
+struct LockedQuoteContext {
+    listing_user_id: Uuid,
+    listing_country: String,
+    listing_commission_pct: Decimal,
+    current_booking: Booking,
+    req_row: ReservationChangeRequestRow,
+    existing_addons: Vec<BookingAddonSnapshot>,
+}
 
+enum QuoteValidation {
+    Ready,
+    Expired,
+}
+
+struct QuotedChangePricing {
+    total_price: Decimal,
+    balance_due: Decimal,
+    proposed_net_payout: Decimal,
+    host_payout_delta: Decimal,
+    settlement_status: ChangeSettlementStatus,
+    updated_snapshot: ReservationChangePricingSnapshot,
+    normalized_delta: Vec<ReservationChangeAddonDelta>,
+    quote_expires_at: chrono::DateTime<Utc>,
+}
+
+async fn lock_quote_change_entities(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    params: &QuoteChangeRequestParams<'_>,
+) -> Result<LockedQuoteContext> {
     let ids = sqlx::query!(
         "SELECT booking_id, listing_id FROM reservation_change_request WHERE id = $1",
         params.id
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     .filter(|row| row.booking_id == params.booking_id)
     .ok_or(DbError::Sqlx(sqlx::Error::RowNotFound))?;
@@ -1265,7 +1284,7 @@ pub async fn quote_change_request(
         "SELECT id, user_id, country, commission_pct FROM listing WHERE id = $1 FOR UPDATE",
         ids.listing_id
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
 
     let current_booking = sqlx::query_as!(
@@ -1288,65 +1307,89 @@ pub async fn quote_change_request(
         "#,
         ids.booking_id
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
 
     if let Some(promo_code_id) = current_booking.promo_code_id {
-        crate::promo::lock_code(&mut tx, promo_code_id).await?;
+        crate::promo::lock_code(tx, promo_code_id).await?;
     }
 
-    let req_row = lock_change_request_row(&mut tx, params.id).await?;
+    let req_row = lock_change_request_row(tx, params.id).await?;
     if req_row.booking_id != params.booking_id {
         return Err(DbError::Sqlx(sqlx::Error::RowNotFound));
     }
 
-    let existing_addons = lock_booking_addons_ordered(&mut tx, current_booking.id).await?;
+    let existing_addons = lock_booking_addons_ordered(tx, current_booking.id).await?;
 
-    if req_row.status == ReservationChangeStatus::PendingHostQuote
-        && req_row.expires_at_date <= params.today_jm
+    Ok(LockedQuoteContext {
+        listing_user_id: listing_row.user_id,
+        listing_country: listing_row.country,
+        listing_commission_pct: listing_row.commission_pct,
+        current_booking,
+        req_row,
+        existing_addons,
+    })
+}
+
+async fn validate_quote_change_context(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ctx: &LockedQuoteContext,
+    today_jm: NaiveDate,
+) -> Result<QuoteValidation> {
+    if ctx.req_row.status == ReservationChangeStatus::PendingHostQuote
+        && ctx.req_row.expires_at_date <= today_jm
     {
-        expire_past_due_change_requests(&mut *tx, Some(req_row.booking_id), params.today_jm)
-            .await?;
-        tx.commit().await?;
-        return Err(DbError::BookingNotModifiable(
-            "Reservation change request has expired".to_string(),
-        ));
+        expire_past_due_change_requests(&mut **tx, Some(ctx.req_row.booking_id), today_jm).await?;
+        return Ok(QuoteValidation::Expired);
     }
 
-    if req_row.status != ReservationChangeStatus::PendingHostQuote {
+    if ctx.req_row.status != ReservationChangeStatus::PendingHostQuote {
         return Err(DbError::BookingNotModifiable(
             "Only change requests awaiting a host quote can be quoted".to_string(),
         ));
     }
 
-    if current_booking.status != BookingStatus::Confirmed {
+    if ctx.current_booking.status != BookingStatus::Confirmed {
         return Err(DbError::BookingNotModifiable(
             "Only confirmed bookings can be modified".to_string(),
         ));
     }
 
-    ensure_payout_not_processed(&mut tx, current_booking.id).await?;
-
-    let base_snap = &req_row.pricing_snapshot.0;
-    check_promo_still_attached(base_snap, current_booking.promo_code_id)?;
-
-    let all_listing_addons =
-        crate::addon::list_listing_addons(&mut *tx, current_booking.listing_id, true).await?;
-    let updated_delta = apply_host_addon_quotes(
-        &req_row.addons_delta.0,
-        &all_listing_addons,
-        params.addon_quotes,
+    ensure_payout_not_processed(tx, ctx.current_booking.id).await?;
+    check_promo_still_attached(
+        &ctx.req_row.pricing_snapshot.0,
+        ctx.current_booking.promo_code_id,
     )?;
 
-    let tax_rate =
-        resolve_change_tax_rate(base_snap, current_booking.tax_rate, &listing_row.country);
+    Ok(QuoteValidation::Ready)
+}
+
+async fn compute_quoted_change_pricing(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ctx: &LockedQuoteContext,
+    addon_quotes: &[ReservationChangeAddonQuoteInput],
+) -> Result<QuotedChangePricing> {
+    let base_snap = &ctx.req_row.pricing_snapshot.0;
+    let all_listing_addons =
+        crate::addon::list_listing_addons(&mut **tx, ctx.current_booking.listing_id, true).await?;
+    let updated_delta = apply_host_addon_quotes(
+        &ctx.req_row.addons_delta.0,
+        &all_listing_addons,
+        addon_quotes,
+    )?;
+
+    let tax_rate = resolve_change_tax_rate(
+        base_snap,
+        ctx.current_booking.tax_rate,
+        &ctx.listing_country,
+    );
     let resolved = resolve_change_addons(ResolveChangeAddonsInput {
-        booking: &current_booking,
+        booking: &ctx.current_booking,
         tax_rate,
-        proposed_date_from: req_row.proposed_date_from,
-        proposed_date_to: req_row.proposed_date_to,
-        proposed_number_of_persons: req_row.proposed_number_of_persons,
-        existing_addons: &existing_addons,
+        proposed_date_from: ctx.req_row.proposed_date_from,
+        proposed_date_to: ctx.req_row.proposed_date_to,
+        proposed_number_of_persons: ctx.req_row.proposed_number_of_persons,
+        existing_addons: &ctx.existing_addons,
         all_listing_addons: &all_listing_addons,
         addons_delta: &updated_delta,
         allow_unquoted_quote_on_request: false,
@@ -1370,11 +1413,11 @@ pub async fn quote_change_request(
     }
 
     let (host_exchange_rate, commission_pct) = resolve_host_payout_rate(
-        &mut tx,
-        current_booking.id,
-        &current_booking.currency,
-        listing_row.user_id,
-        listing_row.commission_pct,
+        tx,
+        ctx.current_booking.id,
+        &ctx.current_booking.currency,
+        ctx.listing_user_id,
+        ctx.listing_commission_pct,
     )
     .await?;
 
@@ -1386,8 +1429,8 @@ pub async fn quote_change_request(
     );
     let (host_platform_fee_amount, proposed_net_payout) =
         common::pricing::calculate_host_payout(host_gross_amount, commission_pct, Decimal::ZERO);
-    let host_payout_delta = proposed_net_payout - req_row.previous_net_payout;
-    let balance_due = calculator.total_price - current_booking.total_price;
+    let host_payout_delta = proposed_net_payout - ctx.req_row.previous_net_payout;
+    let balance_due = calculator.total_price - ctx.current_booking.total_price;
     let settlement_status = if balance_due > Decimal::ZERO {
         ChangeSettlementStatus::PendingCharge
     } else if balance_due < Decimal::ZERO {
@@ -1406,8 +1449,45 @@ pub async fn quote_change_request(
     updated_snapshot.host_platform_fee_amount = host_platform_fee_amount;
     updated_snapshot.host_net_payout_amount = proposed_net_payout;
 
-    let quote_expires_at =
-        compute_change_quote_expiration(req_row.proposed_date_from, req_row.proposed_date_to)?;
+    let quote_expires_at = compute_change_quote_expiration(
+        ctx.req_row.proposed_date_from,
+        ctx.req_row.proposed_date_to,
+    )?;
+
+    Ok(QuotedChangePricing {
+        total_price: calculator.total_price,
+        balance_due,
+        proposed_net_payout,
+        host_payout_delta,
+        settlement_status,
+        updated_snapshot,
+        normalized_delta: resolved.normalized_delta,
+        quote_expires_at,
+    })
+}
+
+/// Host or admin prices `quote_on_request` add-ons on a `pending_host_quote` change request,
+/// computing the updated totals, balance due, host payout delta, and `quote_expires_at`,
+/// and transitioning the request to `quoted_pending_guest`.
+#[tracing::instrument(skip(pool, params))]
+pub async fn quote_change_request(
+    pool: &PgPool,
+    params: &QuoteChangeRequestParams<'_>,
+) -> Result<ReservationChangeRequestRow> {
+    let mut tx = pool.begin().await?;
+    let ctx = lock_quote_change_entities(&mut tx, params).await?;
+
+    if matches!(
+        validate_quote_change_context(&mut tx, &ctx, params.today_jm).await?,
+        QuoteValidation::Expired
+    ) {
+        tx.commit().await?;
+        return Err(DbError::BookingNotModifiable(
+            "Reservation change request has expired".to_string(),
+        ));
+    }
+
+    let priced = compute_quoted_change_pricing(&mut tx, &ctx, params.addon_quotes).await?;
 
     let updated_row = sqlx::query_as!(
         ReservationChangeRequestRow,
@@ -1466,16 +1546,16 @@ pub async fn quote_change_request(
             updated_at
         "#,
         params.id,
-        calculator.total_price,
-        balance_due,
-        proposed_net_payout,
-        host_payout_delta,
-        Json(&updated_snapshot) as _,
-        Json(&resolved.normalized_delta) as _,
-        settlement_status as ChangeSettlementStatus,
+        priced.total_price,
+        priced.balance_due,
+        priced.proposed_net_payout,
+        priced.host_payout_delta,
+        Json(&priced.updated_snapshot) as _,
+        Json(&priced.normalized_delta) as _,
+        priced.settlement_status as ChangeSettlementStatus,
         params.responder_id,
         params.response_note,
-        quote_expires_at
+        priced.quote_expires_at
     )
     .fetch_optional(&mut *tx)
     .await?

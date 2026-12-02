@@ -103,9 +103,9 @@
 - **Shallow Cyclomatic Complexity (`RS-R1000`)**: Keep `match` blocks, status mappers, and service orchestrators ≤ 12 branches by extracting cohesive domain helpers instead of monolithic handlers.
 - **Range Wildcard Destructuring (`RS-W1213`)**: Prefer `let (id, host, ..) = row;` over repeated trailing `_` placeholders (`let (id, host, _, _, _) = row;`).
 - **Boolean Assertions (`RS-W1024`)**: Replace `assert_eq!(flag, true|false)` with `assert!(flag)` / `assert!(!flag)`, or `assert_eq!(val.as_bool(), Some(true|false))` for `serde_json::Value`.
-- **Combined `Option` Mapping + Fallback (`RS-W1072`)**: Collapse `.map(f).unwrap_or_else(g)` into `.map_or_else(g, f)`.
-  - _Bad_: `opt.map(|a| a.name.clone()).unwrap_or_else(|| "None".to_string())`
-  - _Good_: `opt.map_or_else(|| "None".to_string(), |a| a.name.clone())`
+- **Combined `Option` Mapping + Fallback (`RS-W1072`)**: Collapse `.map(f).unwrap_or(g)` into `.map_or(g, f)` and `.map(f).unwrap_or_else(g)` into `.map_or_else(g, f)`.
+  - _Bad_: `opt.map(|s| s.trim()).unwrap_or("")` / `opt.map(|a| a.name.clone()).unwrap_or_else(|| "None".to_string())`
+  - _Good_: `opt.map_or("", |s| s.trim())` / `opt.map_or_else(|| "None".to_string(), |a| a.name.clone())`
 - **No `match` on `bool` (`RS-C1011`)**: Use `if`/`else` rather than matching on `true`/`false`.
   - _Bad_: `match is_admin(&user) { true => Ok(user), false => Err(forbidden) }`
   - _Good_: `if is_admin(&user) { Ok(user) } else { Err(forbidden) }`
