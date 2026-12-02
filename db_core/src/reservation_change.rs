@@ -1884,11 +1884,11 @@ async fn apply_approved_change_tx(
 
     // Recalculated rather than copied from the snapshot, so a request quoted
     // under an earlier formula can't write that formula back to the ledger.
-    // Includes addons_subtotal inside gross revenue while preserving payout_ledger's signature.
+    // `reprice_pending_payout` loads `booking.addons_subtotal` via `host_gross_with_addons`.
     crate::payout_ledger::reprice_pending_payout(
         tx,
         updated_booking.id,
-        updated_booking.accommodation_net() + updated_booking.addons_subtotal,
+        updated_booking.accommodation_net(),
         updated_booking.cleaning_net(),
         updated_booking.promo_stay_discount + updated_booking.promo_cleaning_discount,
     )
