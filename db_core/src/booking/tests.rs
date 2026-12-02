@@ -342,12 +342,13 @@ async fn test_update_booking_confirmed_issues_payment_receipt() {
     tx.commit().await.unwrap();
 
     let code = format!("R{}", Uuid::now_v7().simple())[..10].to_uppercase();
+    let check_in = chrono::Utc::now().date_naive() + chrono::Duration::days(30);
     let new_booking = NewBooking {
         confirmation_code: code.clone(),
         guest_id,
         listing_id: listing.id,
-        date_from: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
-        date_to: NaiveDate::from_ymd_opt(2026, 12, 5).unwrap(),
+        date_from: check_in,
+        date_to: check_in + chrono::Duration::days(4),
         currency: "USD".to_string(),
         daily_rate: dec!(200.00),
         number_of_persons: 2,
