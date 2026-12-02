@@ -1559,8 +1559,9 @@ pub struct EmailOutbox {
 }
 
 pub use common::models::{
-    ChangeInitiatorRole, ChangeSettlementStatus, ReservationChangePricingSnapshot,
-    ReservationChangeRequestResponse, ReservationChangeStatus,
+    ChangeInitiatorRole, ChangeSettlementStatus, QuoteReservationChangeRequest,
+    ReservationChangeAddonDelta, ReservationChangeAddonQuoteInput,
+    ReservationChangePricingSnapshot, ReservationChangeRequestResponse, ReservationChangeStatus,
 };
 
 /// Parameters required to insert a new `reservation_change_request` row into PostgreSQL.
@@ -1610,6 +1611,10 @@ pub struct NewReservationChangeRequest {
     pub host_payout_delta: Decimal,
     /// Full pricing snapshot for atomic booking, receipt, and payout updates.
     pub pricing_snapshot: ReservationChangePricingSnapshot,
+    /// Add-on delta operations attached to this change request.
+    pub addons_delta: Vec<ReservationChangeAddonDelta>,
+    /// Whether this request requires a host quote (`pending_host_quote` initial status).
+    pub requires_host_quote: bool,
     /// Initial payment settlement status (`not_required`, `pending_charge`, or `pending_refund`).
     pub settlement_status: ChangeSettlementStatus,
     /// Optional initiator reason note.
@@ -1669,6 +1674,12 @@ pub struct ReservationChangeRequestRow {
     pub host_payout_delta: Decimal,
     /// JSONB pricing calculation snapshot.
     pub pricing_snapshot: Json<ReservationChangePricingSnapshot>,
+    /// JSONB add-on delta operations.
+    pub addons_delta: Json<Vec<ReservationChangeAddonDelta>>,
+    /// Whether this request requires a host quote (`quote_on_request` add-ons).
+    pub requires_host_quote: bool,
+    /// Expiration timestamp for a host quote awaiting guest acceptance.
+    pub quote_expires_at: Option<DateTime<Utc>>,
     /// Payment settlement status.
     pub settlement_status: ChangeSettlementStatus,
     /// Payment gateway reference string if settled.
@@ -1716,6 +1727,9 @@ impl From<ReservationChangeRequestRow> for ReservationChangeRequestResponse {
             proposed_net_payout: r.proposed_net_payout,
             host_payout_delta: r.host_payout_delta,
             pricing_snapshot: r.pricing_snapshot.0,
+            addons_delta: r.addons_delta.0,
+            requires_host_quote: r.requires_host_quote,
+            quote_expires_at: r.quote_expires_at,
             settlement_status: r.settlement_status,
             gateway_reference: r.gateway_reference,
             reason: r.reason,

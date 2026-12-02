@@ -340,6 +340,8 @@ mod request_api_tests;
 #[cfg(test)]
 mod request_notification_tests;
 #[cfg(test)]
+mod reservation_change_addon_tests;
+#[cfg(test)]
 mod stay_override_tests;
 #[cfg(test)]
 mod stay_pricing_pin_tests;

@@ -65,11 +65,13 @@ async fn compute_reservation_change_quote(
         || new_children != booking.metadata.0.num_children
         || new_infants != booking.metadata.0.num_infants
         || new_pets != booking.metadata.0.num_pets;
+    let addons_changed = !req_terms.addons_delta.is_empty();
 
-    if !dates_changed && !guests_changed {
+    if !dates_changed && !guests_changed && !addons_changed {
         return Err(ApiError::Database(
             db_core::error::DbError::ValidationError(
-                "At least one reservation term (dates or guest count) must change".to_string(),
+                "At least one reservation term (dates, guest count, or add-ons) must change"
+                    .to_string(),
             ),
         ));
     }
@@ -212,6 +214,40 @@ async fn compute_reservation_change_quote(
     )
     .with_fees(Some(clean_fee), Some(dmg_deposit));
 
+    let existing_addons = db_core::addon::get_booking_addons(pool, booking.id)
+        .await
+        .map_err(ApiError::Database)?;
+    let all_listing_addons = if !req_terms.addons_delta.is_empty() || !existing_addons.is_empty() {
+        db_core::addon::list_listing_addons(pool, booking.listing_id, true)
+            .await
+            .map_err(ApiError::Database)?
+    } else {
+        Vec::new()
+    };
+
+    let resolved_addons = if !req_terms.addons_delta.is_empty() || !existing_addons.is_empty() {
+        db_core::reservation_change::resolve_change_addons(
+            db_core::reservation_change::ResolveChangeAddonsInput {
+                booking,
+                tax_rate,
+                proposed_date_from: new_date_from,
+                proposed_date_to: new_date_to,
+                proposed_number_of_persons: new_persons,
+                existing_addons: &existing_addons,
+                all_listing_addons: &all_listing_addons,
+                addons_delta: &req_terms.addons_delta,
+                allow_unquoted_quote_on_request: true,
+            },
+        )
+        .map_err(ApiError::Database)?
+    } else {
+        db_core::reservation_change::ResolvedChangeAddons {
+            calculated_addons: Vec::new(),
+            normalized_delta: Vec::new(),
+            requires_host_quote: false,
+        }
+    };
+
     let promo_terms = booking.promo_terms.as_ref().map(|terms| &terms.0);
     let promo_outcome = common::promo::reevaluate(
         promo_terms,
@@ -224,8 +260,14 @@ async fn compute_reservation_change_quote(
     );
     let calculator = discounted
         .apply_promo(promo_terms.filter(|_| promo_outcome.is_kept()))
-        .apply_taxes(tax_rate)
+        .apply_taxes_with_addons(tax_rate, resolved_addons.calculated_addons)
         .finalize();
+
+    if !common::pricing::fits_booking_columns(&calculator) {
+        return Err(ApiError::AddonValidation(
+            common::addon::AddonValidationError::AmountOverflow,
+        ));
+    }
 
     let plat_fee = calculator
         .fee_breakdown
@@ -241,17 +283,19 @@ async fn compute_reservation_change_quote(
         .unwrap_or(listing_details.listing.commission_pct);
 
     let previous_net_payout = payout_ctx.existing_net_payout.unwrap_or_else(|| {
-        let prev_gross = common::pricing::host_gross(
+        let prev_gross = common::pricing::host_gross_with_addons(
             booking.accommodation_net(),
             booking.cleaning_net(),
+            booking.addons_subtotal,
             payout_ctx.host_exchange_rate,
         );
         common::pricing::calculate_host_payout(prev_gross, commission_pct, Decimal::ZERO).1
     });
 
-    let host_gross_amount = common::pricing::host_gross(
+    let host_gross_amount = common::pricing::host_gross_with_addons(
         discounted_subtotal,
         calculator.cleaning_net,
+        calculator.addons_subtotal,
         payout_ctx.host_exchange_rate,
     );
     let (host_platform_fee_amount, proposed_net_payout) =
@@ -275,6 +319,9 @@ async fn compute_reservation_change_quote(
         cleaning_net: calculator.cleaning_net,
         promo_retained: promo_outcome.is_kept(),
         promo_lost_reason: promo_outcome.lost_reason(),
+        addons_subtotal: calculator.addons_subtotal,
+        taxable_addons_subtotal: calculator.taxable_addons_subtotal,
+        addons: calculator.addons,
         damage_deposit: dmg_deposit,
         platform_fee: plat_fee,
         tax_rate,
@@ -307,11 +354,13 @@ async fn compute_reservation_change_quote(
         host_payout_delta,
         pricing_snapshot,
         promo_outcome,
+        addons_delta: resolved_addons.normalized_delta,
+        requires_host_quote: resolved_addons.requires_host_quote,
         expires_at_date,
     })
 }
 
-#[tracing::instrument(skip(req, pool))]
+#[tracing::instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/api/v1/bookings/{id}/change-quote",
@@ -321,7 +370,7 @@ async fn compute_reservation_change_quote(
         (status = 200, description = "Reservation change quote computed", body = common::models::ReservationChangeQuoteResponse),
         (status = 400, description = "Validation error"),
         (status = 404, description = "Booking not found or caller unauthorized"),
-        (status = 409, description = "Booking not modifiable or dates unavailable")
+        (status = 409, description = "Booking not modifiable, add-on drifted, or dates unavailable")
     )
 )]
 pub(super) async fn quote_reservation_change(
@@ -344,7 +393,7 @@ pub(super) async fn quote_reservation_change(
     Ok(HttpResponse::Ok().json(quote))
 }
 
-#[tracing::instrument(skip(req, pool))]
+#[tracing::instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/api/v1/bookings/{id}/change-requests",
@@ -354,7 +403,7 @@ pub(super) async fn quote_reservation_change(
         (status = 201, description = "Reservation change request created", body = common::models::ReservationChangeRequestResponse),
         (status = 400, description = "Validation error"),
         (status = 404, description = "Booking not found or caller unauthorized"),
-        (status = 409, description = "Booking not modifiable, dates unavailable, or change request already pending")
+        (status = 409, description = "Booking not modifiable, dates unavailable, add-on drifted, or change request already pending")
     )
 )]
 pub(super) async fn create_reservation_change_request(
@@ -387,6 +436,7 @@ pub(super) async fn create_reservation_change_request(
         num_children: body.num_children,
         num_infants: body.num_infants,
         num_pets: body.num_pets,
+        addons_delta: body.addons_delta.clone(),
     };
     let quote =
         compute_reservation_change_quote(pool.get_ref(), &booking, &quote_req, today_jm).await?;
@@ -422,6 +472,8 @@ pub(super) async fn create_reservation_change_request(
         proposed_net_payout: quote.proposed_net_payout,
         host_payout_delta: quote.host_payout_delta,
         pricing_snapshot: quote.pricing_snapshot,
+        addons_delta: quote.addons_delta,
+        requires_host_quote: quote.requires_host_quote,
         settlement_status,
         reason: body.reason.clone(),
         expires_at_date: quote.expires_at_date,
@@ -679,32 +731,43 @@ pub(super) async fn decline_reservation_change_request(
     let is_guest = user.id == parties.guest_id;
     let is_host = user.id == parties.host_id;
 
-    if !is_admin && req_row.initiated_by_id == user.id {
+    if !is_admin
+        && req_row.initiated_by_id == user.id
+        && req_row.status != common::models::ReservationChangeStatus::QuotedPendingGuest
+    {
         return Err(ApiError::Forbidden(
             "Initiator cannot decline their own request; use cancel to withdraw it".to_string(),
         ));
     }
 
-    match req_row.initiated_by_role {
-        common::models::ChangeInitiatorRole::Guest => {
-            if !is_host && !is_admin {
-                return Err(ApiError::Forbidden(
-                    "Guest-initiated change requests must be declined by the listing host or an administrator".to_string(),
-                ));
-            }
+    if req_row.status == common::models::ReservationChangeStatus::QuotedPendingGuest {
+        if !is_guest && !is_admin {
+            return Err(ApiError::Forbidden(
+                "Quoted reservation change requests must be declined by the booking guest or an administrator".to_string(),
+            ));
         }
-        common::models::ChangeInitiatorRole::Host => {
-            if !is_guest && !is_admin {
-                return Err(ApiError::Forbidden(
-                    "Host-initiated change requests must be declined by the booking guest or an administrator".to_string(),
-                ));
+    } else {
+        match req_row.initiated_by_role {
+            common::models::ChangeInitiatorRole::Guest => {
+                if !is_host && !is_admin {
+                    return Err(ApiError::Forbidden(
+                        "Guest-initiated change requests must be declined by the listing host or an administrator".to_string(),
+                    ));
+                }
             }
-        }
-        common::models::ChangeInitiatorRole::Admin => {
-            if !is_guest && !is_host && !is_admin {
-                return Err(ApiError::Forbidden(
-                    "Not authorized to decline this reservation change request".to_string(),
-                ));
+            common::models::ChangeInitiatorRole::Host => {
+                if !is_guest && !is_admin {
+                    return Err(ApiError::Forbidden(
+                        "Host-initiated change requests must be declined by the booking guest or an administrator".to_string(),
+                    ));
+                }
+            }
+            common::models::ChangeInitiatorRole::Admin => {
+                if !is_guest && !is_host && !is_admin {
+                    return Err(ApiError::Forbidden(
+                        "Not authorized to decline this reservation change request".to_string(),
+                    ));
+                }
             }
         }
     }
@@ -783,5 +846,172 @@ pub(super) async fn cancel_reservation_change_request(
     .map_err(ApiError::Database)?;
 
     let response: common::models::ReservationChangeRequestResponse = cancelled_row.into();
+    Ok(HttpResponse::Ok().json(response))
+}
+
+#[tracing::instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/api/v1/bookings/{id}/change-requests/{request_id}/quote",
+    tag = "bookings",
+    request_body = common::models::QuoteReservationChangeRequest,
+    responses(
+        (status = 200, description = "Host quoted quote_on_request add-ons; awaiting guest acceptance", body = common::models::ReservationChangeRequestResponse),
+        (status = 400, description = "Invalid quote price or missing add-on quote"),
+        (status = 403, description = "Forbidden - only the listing host or an administrator can quote"),
+        (status = 404, description = "Booking or change request not found"),
+        (status = 409, description = "Request not awaiting host quote or expired")
+    )
+)]
+pub(super) async fn quote_reservation_change_request(
+    req: HttpRequest,
+    pool: web::Data<PgPool>,
+    path: web::Path<(Uuid, Uuid)>,
+    body: web::Json<common::models::QuoteReservationChangeRequest>,
+) -> Result<impl Responder, ApiError> {
+    body.validate().map_err(ApiError::ValidationError)?;
+
+    let (booking_id, request_id) = path.into_inner();
+    let (parties, user) = authorize_booking_party(&req, pool.get_ref(), booking_id).await?;
+
+    let is_admin = user.roles.contains(&db_core::models::UserRole::Admin);
+    let is_host = user.id == parties.host_id;
+    if !is_host && !is_admin {
+        return Err(ApiError::Forbidden(
+            "Only the listing host or an administrator can quote reservation change add-ons"
+                .to_string(),
+        ));
+    }
+
+    let req_row = db_core::reservation_change::get_change_request_by_id(pool.get_ref(), request_id)
+        .await
+        .map_err(ApiError::Database)?
+        .filter(|r| r.booking_id == booking_id)
+        .ok_or(ApiError::Database(db_core::error::DbError::Sqlx(
+            sqlx::Error::RowNotFound,
+        )))?;
+
+    let today_jm = common::availability::jamaica_today(Utc::now());
+    let quoted_row = db_core::reservation_change::quote_change_request(
+        pool.get_ref(),
+        &db_core::reservation_change::QuoteChangeRequestParams {
+            id: req_row.id,
+            booking_id,
+            responder_id: user.id,
+            addon_quotes: &body.addon_quotes,
+            response_note: body.response_note.as_deref(),
+            today_jm,
+        },
+    )
+    .await
+    .map_err(ApiError::Database)?;
+
+    let response: common::models::ReservationChangeRequestResponse = quoted_row.into();
+    Ok(HttpResponse::Ok().json(response))
+}
+
+#[tracing::instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/api/v1/bookings/{id}/change-requests/{request_id}/accept",
+    tag = "bookings",
+    request_body = common::models::RespondReservationChangeRequest,
+    responses(
+        (status = 200, description = "Quoted reservation change accepted and settled by guest", body = common::models::ReservationChangeRequestResponse),
+        (status = 403, description = "Forbidden - only the booking guest can accept a quoted change"),
+        (status = 404, description = "Booking or change request not found"),
+        (status = 409, description = "Quote expired, request not awaiting guest acceptance, or dates unavailable"),
+        (status = 422, description = "Payment settlement failed")
+    )
+)]
+pub(super) async fn accept_quoted_reservation_change_request(
+    req: HttpRequest,
+    pool: web::Data<PgPool>,
+    tax_settings: Option<web::Data<TaxSettings>>,
+    gateway: Option<
+        web::Data<std::sync::Arc<dyn crate::payment_gateway::PaymentSettlementGateway>>,
+    >,
+    path: web::Path<(Uuid, Uuid)>,
+    body: Option<web::Json<common::models::RespondReservationChangeRequest>>,
+) -> Result<impl Responder, ApiError> {
+    if let Some(ref b) = body {
+        b.validate().map_err(ApiError::ValidationError)?;
+    }
+
+    let (booking_id, request_id) = path.into_inner();
+    let (parties, user) = authorize_booking_party(&req, pool.get_ref(), booking_id).await?;
+
+    if user.id != parties.guest_id {
+        return Err(ApiError::Forbidden(
+            "Only the booking guest can accept a quoted reservation change request".to_string(),
+        ));
+    }
+
+    let req_row = db_core::reservation_change::get_change_request_by_id(pool.get_ref(), request_id)
+        .await
+        .map_err(ApiError::Database)?
+        .filter(|r| r.booking_id == booking_id)
+        .ok_or(ApiError::Database(db_core::error::DbError::Sqlx(
+            sqlx::Error::RowNotFound,
+        )))?;
+
+    let supplier = tax_settings
+        .as_ref()
+        .map(|s| s.to_supplier_info())
+        .or_else(|| TaxSettings::from_env().ok().map(|s| s.to_supplier_info()))
+        .ok_or_else(|| {
+            tracing::error!("Statutory tax supplier settings are missing or invalid");
+            ApiError::Internal
+        })?;
+
+    let active_gateway: std::sync::Arc<dyn crate::payment_gateway::PaymentSettlementGateway> =
+        gateway
+            .as_ref()
+            .map(|g| g.get_ref().clone())
+            .unwrap_or_else(|| {
+                std::sync::Arc::new(crate::payment_gateway::SimulatedPaymentGateway)
+            });
+
+    let today_jm = common::availability::jamaica_today(Utc::now());
+    let response_note = body.as_ref().and_then(|b| b.response_note.as_deref());
+
+    let (accepted_row, updated_booking) =
+        db_core::reservation_change::accept_quoted_change_request(
+            pool.get_ref(),
+            &db_core::reservation_change::AcceptQuotedChangeRequestParams {
+                id: req_row.id,
+                booking_id,
+                guest_id: user.id,
+                response_note,
+                supplier: &supplier,
+                today_jm,
+            },
+            move |b_id, cr_id, currency, balance_due| {
+                let gw = active_gateway.clone();
+                async move {
+                    gw.settle_balance_delta(b_id, cr_id, &currency, balance_due)
+                        .await
+                }
+            },
+        )
+        .await
+        .map_err(|err| match err {
+            db_core::reservation_change::AcceptQuotedError::Db(db_err) => {
+                ApiError::Database(db_err)
+            }
+            db_core::reservation_change::AcceptQuotedError::SettlementFailed(msg) => {
+                ApiError::PaymentSettlementFailed(msg)
+            }
+        })?;
+
+    dispatch_reservation_change_approved_notification(
+        pool.get_ref(),
+        &updated_booking,
+        &accepted_row,
+        &user,
+    )
+    .await;
+
+    let response: common::models::ReservationChangeRequestResponse = accepted_row.into();
     Ok(HttpResponse::Ok().json(response))
 }

@@ -401,17 +401,8 @@ async fn settle_cancellation(
     supplier: &SupplierInfo,
     history_id: Option<Uuid>,
 ) -> Result<()> {
-    sqlx::query!(
-        r#"
-            UPDATE reservation_change_request
-            SET status = 'cancelled'::reservation_change_status,
-                updated_at = NOW()
-            WHERE booking_id = $1 AND status = 'pending'::reservation_change_status
-            "#,
-        booking.id
-    )
-    .execute(&mut *conn)
-    .await?;
+    crate::reservation_change::cancel_active_change_requests_for_booking(&mut *conn, booking.id)
+        .await?;
 
     if from != BookingStatus::Confirmed {
         crate::payout_ledger::cancel_pending_payout_for_booking(&mut *conn, booking.id).await?;
@@ -466,17 +457,8 @@ async fn complete_stay(
     supplier: &SupplierInfo,
     history_id: Option<Uuid>,
 ) -> Result<()> {
-    sqlx::query!(
-        r#"
-            UPDATE reservation_change_request
-            SET status = 'expired'::reservation_change_status,
-                updated_at = NOW()
-            WHERE booking_id = $1 AND status = 'pending'::reservation_change_status
-            "#,
-        booking.id
-    )
-    .execute(&mut *conn)
-    .await?;
+    crate::reservation_change::expire_active_change_requests_for_booking(&mut *conn, booking.id)
+        .await?;
 
     crate::tax_document::issue_tax_invoice(&mut *conn, booking, supplier, history_id).await?;
     Ok(())

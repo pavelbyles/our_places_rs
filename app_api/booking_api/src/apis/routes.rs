@@ -22,9 +22,10 @@ use super::ledger::{
 };
 use super::messages::{get_booking_messages, mark_booking_messages_read, send_booking_message};
 use super::reservation_changes::{
-    approve_reservation_change_request, cancel_reservation_change_request,
-    create_reservation_change_request, decline_reservation_change_request,
-    list_reservation_change_requests, quote_reservation_change,
+    accept_quoted_reservation_change_request, approve_reservation_change_request,
+    cancel_reservation_change_request, create_reservation_change_request,
+    decline_reservation_change_request, list_reservation_change_requests, quote_reservation_change,
+    quote_reservation_change_request,
 };
 use super::{
     availability, booking_requests, booking_updates, bookings, conversations, cron, documents,
@@ -72,6 +73,8 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             reservation_changes::approve_reservation_change_request,
             reservation_changes::decline_reservation_change_request,
             reservation_changes::cancel_reservation_change_request,
+            reservation_changes::quote_reservation_change_request,
+            reservation_changes::accept_quoted_reservation_change_request,
             documents::get_booking_documents,
             documents::get_booking_document_by_number,
             cron::complete_stays_cron,
@@ -175,6 +178,9 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 common::models::ReservationChangeQuoteRequest,
                 common::models::ReservationChangeQuoteResponse,
                 common::models::CreateReservationChangeRequest,
+                common::models::QuoteReservationChangeRequest,
+                common::models::ReservationChangeAddonDelta,
+                common::models::ReservationChangeAddonQuoteInput,
                 common::models::RespondReservationChangeRequest,
                 common::models::ReservationChangeRequestResponse,
                 common::tax_document::TaxDocumentResponse,
@@ -420,6 +426,18 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 "/{id}/change-requests/{request_id}/cancel",
                 web::post()
                     .to(cancel_reservation_change_request)
+                    .wrap(from_fn(content_negotiation_middleware)),
+            )
+            .route(
+                "/{id}/change-requests/{request_id}/quote",
+                web::post()
+                    .to(quote_reservation_change_request)
+                    .wrap(from_fn(content_negotiation_middleware)),
+            )
+            .route(
+                "/{id}/change-requests/{request_id}/accept",
+                web::post()
+                    .to(accept_quoted_reservation_change_request)
                     .wrap(from_fn(content_negotiation_middleware)),
             )
             .route(

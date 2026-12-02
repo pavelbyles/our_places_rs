@@ -651,6 +651,7 @@ pub async fn propose_change(
         num_infants: None,
         num_pets: None,
         reason: Some("Proposed by the host".to_string()),
+        addons_delta: Vec::new(),
     };
     get_api_client(cx)
         .create_reservation_change_request(booking.id, &request, Some(&token))

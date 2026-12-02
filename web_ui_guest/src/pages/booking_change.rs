@@ -285,6 +285,7 @@ pub async fn change_quote(
                 num_children: form.children,
                 num_infants: form.infants,
                 num_pets: form.pets,
+                addons_delta: Vec::new(),
             };
             match get_api_client(cx)
                 .quote_reservation_change(id, &request, Some(&token))
@@ -329,6 +330,7 @@ pub async fn create_change_request(
                 num_infants: form.infants,
                 num_pets: form.pets,
                 reason: Some(form.reason.trim().to_string()).filter(|r| !r.is_empty()),
+                addons_delta: Vec::new(),
             };
             match get_api_client(cx)
                 .create_reservation_change_request(id, &request, Some(&token))

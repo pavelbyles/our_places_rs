@@ -1508,26 +1508,43 @@ pub struct UnreadMessagesResponse {
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
 #[cfg_attr(
     feature = "sqlx",
-    sqlx(type_name = "reservation_change_status", rename_all = "lowercase")
+    sqlx(type_name = "reservation_change_status", rename_all = "snake_case")
 )]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum ReservationChangeStatus {
     /// Change request is awaiting counterparty approval.
     Pending,
+    /// Change request includes `quote_on_request` add-ons and is awaiting host pricing.
+    PendingHostQuote,
+    /// Host quoted `quote_on_request` add-ons; awaiting guest acceptance and payment settlement.
+    QuotedPendingGuest,
     /// Change request was approved by the counterparty and applied to the booking.
     Approved,
     /// Change request was declined by the counterparty.
     Declined,
     /// Change request was withdrawn by the initiator or cancelled with the booking.
     Cancelled,
-    /// Change request automatically expired because its cutoff date arrived before approval.
+    /// Change request automatically expired because its cutoff date or quote window elapsed.
     Expired,
+}
+
+impl ReservationChangeStatus {
+    /// Returns `true` when the request is still in an active pre-approval state
+    /// (`pending`, `pending_host_quote`, or `quoted_pending_guest`).
+    pub const fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Pending | Self::PendingHostQuote | Self::QuotedPendingGuest
+        )
+    }
 }
 
 impl fmt::Display for ReservationChangeStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pending => write!(f, "pending"),
+            Self::PendingHostQuote => write!(f, "pending_host_quote"),
+            Self::QuotedPendingGuest => write!(f, "quoted_pending_guest"),
             Self::Approved => write!(f, "approved"),
             Self::Declined => write!(f, "declined"),
             Self::Cancelled => write!(f, "cancelled"),
@@ -1542,6 +1559,8 @@ impl std::str::FromStr for ReservationChangeStatus {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_ascii_lowercase().as_str() {
             "pending" => Ok(Self::Pending),
+            "pending_host_quote" => Ok(Self::PendingHostQuote),
+            "quoted_pending_guest" => Ok(Self::QuotedPendingGuest),
             "approved" => Ok(Self::Approved),
             "declined" => Ok(Self::Declined),
             "cancelled" => Ok(Self::Cancelled),
@@ -1643,6 +1662,92 @@ impl std::str::FromStr for ChangeSettlementStatus {
     }
 }
 
+/// An add-on addition, removal, or service-date update inside a reservation change request.
+#[derive(Debug, Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ReservationChangeAddonDelta {
+    /// Attach a new listing add-on (fixed-price or `quote_on_request`) to the booking.
+    Add {
+        /// Listing add-on identifier to attach.
+        listing_addon_id: Uuid,
+        /// Requested quantity (`>= 1`).
+        quantity: i32,
+        /// Optional service date within `[proposed_date_from, proposed_date_to]`.
+        #[serde(default)]
+        service_date: Option<NaiveDate>,
+        /// Optional free-text guest note (at most 500 characters).
+        #[serde(default)]
+        guest_note: Option<String>,
+        /// Quoted unit price expected by the client for drift detection (`409 ADDON_CHANGED`).
+        #[serde(default)]
+        expected_unit_price: Option<Decimal>,
+        /// Quoted taxability expected by the client for drift detection (`409 ADDON_CHANGED`).
+        #[serde(default)]
+        expected_is_taxable: Option<bool>,
+        /// Host-quoted unit price in `listing.base_currency` (set by host `/quote` for `quote_on_request`).
+        #[serde(default)]
+        quoted_unit_price: Option<Decimal>,
+        /// Whether the host declined/omitted this `quote_on_request` add-on.
+        #[serde(default)]
+        declined: bool,
+    },
+    /// Remove an existing `booking_addon` line from the booking.
+    Remove {
+        /// Existing `booking_addon.id` to remove.
+        booking_addon_id: Uuid,
+    },
+    /// Update the `service_date` on an existing `booking_addon` line.
+    UpdateServiceDate {
+        /// Existing `booking_addon.id` whose `service_date` is updated.
+        booking_addon_id: Uuid,
+        /// Updated service date within `[proposed_date_from, proposed_date_to]`.
+        #[serde(default)]
+        service_date: Option<NaiveDate>,
+    },
+}
+
+/// Host's per-line quote decision for a `quote_on_request` add-on in a reservation change request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ReservationChangeAddonQuoteInput {
+    /// Listing add-on identifier being quoted or declined.
+    pub listing_addon_id: Uuid,
+    /// Quoted unit price in `listing.base_currency` (`>= 0`, at most 2 decimal places).
+    /// Required unless `declined` is `true`.
+    #[serde(default)]
+    pub unit_price: Option<Decimal>,
+    /// Whether the host declines/omits this requested add-on.
+    #[serde(default)]
+    pub declined: bool,
+}
+
+impl ReservationChangeAddonQuoteInput {
+    /// Validates this quote entry, returning `Ok(None)` when declined or
+    /// `Ok(Some(price))` when a valid non-negative price was supplied.
+    pub fn validated_unit_price(
+        &self,
+    ) -> Result<Option<Decimal>, crate::addon::AddonValidationError> {
+        if self.declined {
+            return Ok(None);
+        }
+        self.unit_price
+            .ok_or(crate::addon::AddonValidationError::InvalidPrice)
+            .and_then(crate::addon::validate_non_negative_price)
+            .map(Some)
+    }
+}
+
+/// Host or admin payload to quote `quote_on_request` add-on lines on a `pending_host_quote` change request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Validate, ToSchema)]
+pub struct QuoteReservationChangeRequest {
+    /// Per-line quotes (or declines) for each `quote_on_request` add-on in `addons_delta`.
+    #[serde(default)]
+    pub addon_quotes: Vec<ReservationChangeAddonQuoteInput>,
+    /// Optional note from the host or admin to the guest.
+    #[serde(default)]
+    #[validate(length(max = 1000, message = "Response note cannot exceed 1000 characters"))]
+    pub response_note: Option<String>,
+}
+
 /// Immutable pricing snapshot persisted on a reservation change request.
 #[derive(Debug, Serialize, Deserialize, ToSchema, Clone, PartialEq)]
 pub struct ReservationChangePricingSnapshot {
@@ -1679,6 +1784,15 @@ pub struct ReservationChangePricingSnapshot {
     /// Why the booking would lose its promo on these terms, if it would.
     #[serde(default)]
     pub promo_lost_reason: Option<String>,
+    /// Pre-tax subtotal of active add-on services in booking currency.
+    #[serde(default)]
+    pub addons_subtotal: Decimal,
+    /// Pre-tax subtotal of taxable add-on services in booking currency.
+    #[serde(default)]
+    pub taxable_addons_subtotal: Decimal,
+    /// Itemized calculated add-on lines for the proposed reservation state.
+    #[serde(default)]
+    pub addons: Vec<crate::addon::AddonLineCalculation>,
     /// Refundable security damage deposit.
     pub damage_deposit: Decimal,
     /// Guest platform service fee (5% of `discounted_subtotal`).
@@ -1714,6 +1828,9 @@ pub struct ReservationChangeQuoteRequest {
     pub num_infants: Option<u32>,
     /// Proposed number of pets (defaults to current booking `metadata.num_pets` if omitted).
     pub num_pets: Option<u32>,
+    /// Optional add-on additions, removals, or service-date updates.
+    #[serde(default)]
+    pub addons_delta: Vec<ReservationChangeAddonDelta>,
 }
 
 /// Response payload detailing pricing and payout deltas for a proposed reservation change.
@@ -1759,6 +1876,12 @@ pub struct ReservationChangeQuoteResponse {
     pub pricing_snapshot: ReservationChangePricingSnapshot,
     /// What happens to the booking's promo on these terms.
     pub promo_outcome: crate::promo::PromoOutcome,
+    /// Normalized add-on delta operations for this quote.
+    #[serde(default)]
+    pub addons_delta: Vec<ReservationChangeAddonDelta>,
+    /// Whether submitting this change requires host quoting (`quote_on_request` add-on included).
+    #[serde(default)]
+    pub requires_host_quote: bool,
     /// Date on which a pending request for these terms will auto-expire.
     pub expires_at_date: NaiveDate,
 }
@@ -1781,6 +1904,9 @@ pub struct CreateReservationChangeRequest {
     /// Optional note explaining the reason for the requested change.
     #[validate(length(max = 1000, message = "Reason cannot exceed 1000 characters"))]
     pub reason: Option<String>,
+    /// Optional add-on additions, removals, or service-date updates.
+    #[serde(default)]
+    pub addons_delta: Vec<ReservationChangeAddonDelta>,
 }
 
 /// Request payload for approving or declining a pending reservation change request.
@@ -1842,6 +1968,15 @@ pub struct ReservationChangeRequestResponse {
     pub host_payout_delta: Decimal,
     /// Full pricing calculation snapshot.
     pub pricing_snapshot: ReservationChangePricingSnapshot,
+    /// Add-on delta operations attached to this change request.
+    #[serde(default)]
+    pub addons_delta: Vec<ReservationChangeAddonDelta>,
+    /// Whether this change request required a host quote (`quote_on_request` add-ons).
+    #[serde(default)]
+    pub requires_host_quote: bool,
+    /// Expiration timestamp for a host-quoted change awaiting guest acceptance.
+    #[serde(default)]
+    pub quote_expires_at: Option<DateTime<Utc>>,
     /// Payment settlement lifecycle status.
     pub settlement_status: ChangeSettlementStatus,
     /// External payment gateway transaction reference if settled.
@@ -2197,13 +2332,33 @@ mod tests {
     #[test]
     fn test_reservation_change_enums_and_validation() {
         assert_eq!(ReservationChangeStatus::Pending.to_string(), "pending");
+        assert_eq!(
+            ReservationChangeStatus::PendingHostQuote.to_string(),
+            "pending_host_quote"
+        );
+        assert_eq!(
+            ReservationChangeStatus::QuotedPendingGuest.to_string(),
+            "quoted_pending_guest"
+        );
         assert_eq!(ReservationChangeStatus::Approved.to_string(), "approved");
         assert_eq!(ReservationChangeStatus::Declined.to_string(), "declined");
         assert_eq!(ReservationChangeStatus::Cancelled.to_string(), "cancelled");
         assert_eq!(ReservationChangeStatus::Expired.to_string(), "expired");
+        assert!(ReservationChangeStatus::Pending.is_active());
+        assert!(ReservationChangeStatus::PendingHostQuote.is_active());
+        assert!(ReservationChangeStatus::QuotedPendingGuest.is_active());
+        assert!(!ReservationChangeStatus::Approved.is_active());
         assert_eq!(
             ReservationChangeStatus::from_str("APPROVED").unwrap(),
             ReservationChangeStatus::Approved
+        );
+        assert_eq!(
+            ReservationChangeStatus::from_str("PENDING_HOST_QUOTE").unwrap(),
+            ReservationChangeStatus::PendingHostQuote
+        );
+        assert_eq!(
+            ReservationChangeStatus::from_str("quoted_pending_guest").unwrap(),
+            ReservationChangeStatus::QuotedPendingGuest
         );
         assert!(ReservationChangeStatus::from_str("invalid").is_err());
 
