@@ -51,6 +51,9 @@ pub(crate) fn snapshot() -> StayPriceSnapshot {
         total_price: dec!(360.00),
         cancellation_policy: CancellationPolicy::Flexible,
         promo: None,
+        addons_subtotal: dec!(0),
+        taxable_addons_subtotal: dec!(0),
+        addons: vec![],
     }
 }
 

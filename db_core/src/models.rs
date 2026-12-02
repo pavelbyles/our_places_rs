@@ -715,6 +715,7 @@ impl From<TaxDocumentRow> for common::tax_document::TaxDocumentResponse {
             line_items,
             promo_code: r.promo_code,
             promo_discount: r.promo_discount,
+            addons_subtotal: Decimal::ZERO,
             created_at: r.created_at,
         }
     }
@@ -1456,6 +1457,7 @@ impl From<DbPayoutLedgerEntry> for common::payout::PayoutLedgerEntry {
             net_payout_amount: e.net_payout_amount,
             cleaning_fee_amount: e.cleaning_fee_amount,
             promo_discount_amount: e.promo_discount_amount,
+            addons_subtotal: Decimal::ZERO,
             promo_code: e.promo_code,
             status: e.status,
             gateway_reference: e.gateway_reference,
@@ -1992,6 +1994,9 @@ mod request_model_tests {
                 stay_discount: dec!(63.00),
                 cleaning_discount: dec!(0),
             }),
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
+            addons: vec![],
         }
     }
 

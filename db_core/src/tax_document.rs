@@ -430,6 +430,8 @@ pub async fn issue_payment_receipt(
         tax_rate,
         tax_amount: (accommodation_net * tax_rate).round_dp(2),
         total_amount: accommodation_net + (accommodation_net * tax_rate).round_dp(2),
+        kind: common::tax_document::InvoiceLineKind::Stay,
+        listing_addon_id: None,
     });
 
     if cleaning_fee > Decimal::ZERO {
@@ -441,6 +443,8 @@ pub async fn issue_payment_receipt(
             tax_rate,
             tax_amount: (cleaning_fee * tax_rate).round_dp(2),
             total_amount: cleaning_fee + (cleaning_fee * tax_rate).round_dp(2),
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -453,6 +457,8 @@ pub async fn issue_payment_receipt(
             tax_rate: Decimal::ZERO,
             tax_amount: Decimal::ZERO,
             total_amount: platform_fee,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -465,6 +471,8 @@ pub async fn issue_payment_receipt(
             tax_rate: Decimal::ZERO,
             tax_amount: Decimal::ZERO,
             total_amount: damage_deposit,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -593,6 +601,8 @@ pub async fn issue_tax_invoice(
         tax_rate,
         tax_amount: (accommodation_net * tax_rate).round_dp(2),
         total_amount: accommodation_net + (accommodation_net * tax_rate).round_dp(2),
+        kind: common::tax_document::InvoiceLineKind::Stay,
+        listing_addon_id: None,
     });
 
     if cleaning_fee > Decimal::ZERO {
@@ -604,6 +614,8 @@ pub async fn issue_tax_invoice(
             tax_rate,
             tax_amount: (cleaning_fee * tax_rate).round_dp(2),
             total_amount: cleaning_fee + (cleaning_fee * tax_rate).round_dp(2),
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -616,6 +628,8 @@ pub async fn issue_tax_invoice(
             tax_rate: Decimal::ZERO,
             tax_amount: Decimal::ZERO,
             total_amount: platform_fee,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -816,6 +830,8 @@ pub async fn issue_refund_receipt(
             tax_rate: booking.tax_rate,
             tax_amount: acc_tax,
             total_amount: quote.accommodation_refund + acc_tax,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -829,6 +845,8 @@ pub async fn issue_refund_receipt(
             tax_rate: booking.tax_rate,
             tax_amount: clean_tax,
             total_amount: quote.cleaning_refund + clean_tax,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -841,6 +859,8 @@ pub async fn issue_refund_receipt(
             tax_rate: Decimal::ZERO,
             tax_amount: Decimal::ZERO,
             total_amount: quote.deposit_refund,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -853,6 +873,8 @@ pub async fn issue_refund_receipt(
             tax_rate: Decimal::ZERO,
             tax_amount: Decimal::ZERO,
             total_amount: quote.platform_fee_refund,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 

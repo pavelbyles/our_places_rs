@@ -520,6 +520,7 @@ impl HostPayoutTerms {
             net_payout_amount,
             cleaning_fee_amount,
             promo_discount_amount,
+            addons_subtotal: Decimal::ZERO,
         })
     }
 }
