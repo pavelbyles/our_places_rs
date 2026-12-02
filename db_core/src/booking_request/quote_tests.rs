@@ -281,7 +281,7 @@ async fn request_quote_tests_per_line_addons_partial_decline_optimistic_lock_and
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Transfer".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::PerTrip,
             unit_price: Some(dec!(50.00)),
             is_taxable: false,
@@ -300,7 +300,7 @@ async fn request_quote_tests_per_line_addons_partial_decline_optimistic_lock_and
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Private Chef".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,
@@ -319,7 +319,7 @@ async fn request_quote_tests_per_line_addons_partial_decline_optimistic_lock_and
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Yacht Charter".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,

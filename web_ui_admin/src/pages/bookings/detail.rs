@@ -356,7 +356,7 @@ pub async fn dialog_view(
                                                 if a.line_tax > Decimal::ZERO {
                                                     format!(" + {} GCT", item_amount(&cur, a.line_tax))
                                                 } else {
-                                                    String::new()
+                                                    String::default()
                                                 },
                                             ))
                                         </span>
@@ -466,7 +466,7 @@ pub async fn dialog_view(
                                                 ) {
                                                     " · Quote required".to_string()
                                                 } else {
-                                                    String::new()
+                                                    String::default()
                                                 };
                                                 <li data-delta-kind="add">
                                                     <span class="font-medium">
@@ -1276,7 +1276,7 @@ mod tests {
                 listing_id: Uuid::nil(),
                 catalogue_id: None,
                 name: "Private Chef".into(),
-                description: String::new(),
+                description: String::default(),
                 pricing_unit: common::addon::AddonPricingUnit::QuoteOnRequest,
                 unit_price: None,
                 is_taxable: true,
@@ -1294,7 +1294,7 @@ mod tests {
                 listing_id: Uuid::nil(),
                 catalogue_id: None,
                 name: "Butler".into(),
-                description: String::new(),
+                description: String::default(),
                 pricing_unit: common::addon::AddonPricingUnit::QuoteOnRequest,
                 unit_price: None,
                 is_taxable: false,
@@ -1428,7 +1428,7 @@ mod tests {
             listing_id,
             catalogue_id: None,
             name: "Private Chef".into(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: common::addon::AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,

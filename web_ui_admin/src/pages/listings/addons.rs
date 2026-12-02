@@ -361,7 +361,7 @@ pub async fn listing_addons_panel(
                             let is_quote = addon.pricing_unit.is_quote_on_request();
                             let price_label = format_price(&base_currency, &addon);
                             let price_input_value = if is_quote {
-                                String::new()
+                                String::default()
                             } else {
                                 addon
                                     .unit_price
@@ -1141,7 +1141,7 @@ mod tests {
         let missing = to_create_request(&ListingAddonForm {
             name: "Airport Transfer".into(),
             pricing_unit: "per_trip".into(),
-            unit_price: String::new(),
+            unit_price: String::default(),
             ..ListingAddonForm::blank_custom()
         });
         assert!(missing.is_err());
@@ -1186,7 +1186,7 @@ mod tests {
                 id: cat_id,
                 slug: "airport_transfer".into(),
                 name: "Airport Transfer".into(),
-                description: String::new(),
+                description: String::default(),
                 default_pricing_unit: AddonPricingUnit::PerTrip,
                 default_is_taxable: true,
                 is_active: true,

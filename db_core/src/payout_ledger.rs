@@ -706,7 +706,7 @@ mod promo_tests {
             &common::addon::CreateListingAddonRequest {
                 catalogue_id: None,
                 name: "Private Chef".to_string(),
-                description: String::new(),
+                description: String::default(),
                 pricing_unit: common::addon::AddonPricingUnit::PerStay,
                 unit_price: Some(dec!(200.00)),
                 is_taxable: true,

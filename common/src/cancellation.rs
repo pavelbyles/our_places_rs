@@ -477,7 +477,7 @@ pub fn quote_addon_refund_lines(
     refund_pct: Decimal,
     tax_rate: Decimal,
 ) -> Vec<AddonRefundLine> {
-    let (lines, _, _) =
+    let (lines, ..) =
         quote_addon_refund_lines_with_base(addons, refund_pct, tax_rate, Decimal::ZERO);
     lines
 }

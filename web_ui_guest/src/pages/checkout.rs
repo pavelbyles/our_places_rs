@@ -1005,13 +1005,13 @@ async fn build_view(
         first_name,
         last_name,
         email: ctx.guest.email.clone(),
-        phone: String::new(),
+        phone: String::default(),
         arrival_time: ARRIVAL_TIMES
             .first()
             .copied()
             .unwrap_or_default()
             .to_string(),
-        message: String::new(),
+        message: String::default(),
         error: None,
         promo_code,
         promo_refusal,
@@ -1045,7 +1045,7 @@ pub async fn checkout_page(cx: &Cx) -> Result<impl View> {
         currency: &currency,
         selected_addons: &[],
     };
-    let mut view_data = build_view(cx, &ctx, String::new(), &empty_fields).await;
+    let mut view_data = build_view(cx, &ctx, String::default(), &empty_fields).await;
     view_data.enquiry_id = q.enquiry_id;
     Ok(view! { checkout_view(v: view_data) })
 }
@@ -1063,7 +1063,7 @@ pub async fn checkout_quote(
     let currency = if active_currency_codes(cx).await.contains(&form.currency) {
         form.currency.clone()
     } else {
-        String::new()
+        String::default()
     };
     let details = load(
         cx,
@@ -1133,7 +1133,7 @@ pub async fn checkout_submit(
     let currency = if active_currency_codes(cx).await.contains(&form.currency) {
         form.currency.clone()
     } else {
-        String::new()
+        String::default()
     };
     let details = load(
         cx,
@@ -1143,7 +1143,7 @@ pub async fn checkout_submit(
     .await?;
     let stay = valid_stay(Some(form.check_in), Some(form.check_out));
     let promo_code = if form.intent == "remove_promo" {
-        String::new()
+        String::default()
     } else {
         form.promo_code.trim().to_string()
     };
@@ -1731,9 +1731,9 @@ mod checkout_addons_tests {
             first_name: "Ada".to_string(),
             last_name: "Lovelace".to_string(),
             email: "ada@example.com".to_string(),
-            phone: String::new(),
+            phone: String::default(),
             arrival_time: ARRIVAL_TIMES[0].to_string(),
-            message: String::new(),
+            message: String::default(),
             error: None,
             promo_code: "SAVE10".to_string(),
             promo_refusal: None,
@@ -1924,11 +1924,11 @@ mod checkout_addons_tests {
             first_name: "Guest".to_string(),
             last_name: "User".to_string(),
             email: "guest@example.com".to_string(),
-            phone: String::new(),
+            phone: String::default(),
             arrival_time: ARRIVAL_TIMES[0].to_string(),
-            message_to_host: String::new(),
-            promo_code: String::new(),
-            intent: String::new(),
+            message_to_host: String::default(),
+            promo_code: String::default(),
+            intent: String::default(),
             enquiry_id: None,
             fields,
         };

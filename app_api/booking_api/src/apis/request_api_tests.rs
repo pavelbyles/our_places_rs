@@ -682,7 +682,7 @@ async fn request_api_addon_instant_bypass_and_validation() {
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Airport Transfer".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::PerTrip,
             unit_price: Some(dec!(80.00)),
             is_taxable: true,
@@ -702,7 +702,7 @@ async fn request_api_addon_instant_bypass_and_validation() {
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Private Chef".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,
@@ -722,7 +722,7 @@ async fn request_api_addon_instant_bypass_and_validation() {
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Inactive Tour".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,
@@ -747,7 +747,7 @@ async fn request_api_addon_instant_bypass_and_validation() {
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Foreign Chef".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,
@@ -943,7 +943,7 @@ async fn request_api_host_per_line_quoting_partial_decline_and_conversion() {
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Airport Transfer".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::PerTrip,
             unit_price: Some(dec!(50.00)),
             is_taxable: false,
@@ -963,7 +963,7 @@ async fn request_api_host_per_line_quoting_partial_decline_and_conversion() {
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Private Chef".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,
@@ -983,7 +983,7 @@ async fn request_api_host_per_line_quoting_partial_decline_and_conversion() {
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Yacht Charter".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,
@@ -1092,13 +1092,22 @@ async fn request_api_host_per_line_quoting_partial_decline_and_conversion() {
     assert_eq!(quote_status, 201, "{quoted}");
     assert_eq!(quoted["quote"]["price"], preview);
     assert_eq!(quoted["requested_addons"].as_array().map(Vec::len), Some(3));
-    assert_eq!(quoted["requested_addons"][0]["declined"], false);
+    assert_eq!(
+        quoted["requested_addons"][0]["declined"].as_bool(),
+        Some(false)
+    );
     assert_eq!(
         quoted["requested_addons"][1]["unit_price_listing"],
         "200.00"
     );
-    assert_eq!(quoted["requested_addons"][1]["declined"], false);
-    assert_eq!(quoted["requested_addons"][2]["declined"], true);
+    assert_eq!(
+        quoted["requested_addons"][1]["declined"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        quoted["requested_addons"][2]["declined"].as_bool(),
+        Some(true)
+    );
 
     // Admin can also re-quote (e.g. complimentary $0.00 chef, omitting yacht to decline it).
     let (admin_status, admin_quoted) = act(
@@ -1121,7 +1130,10 @@ async fn request_api_host_per_line_quoting_partial_decline_and_conversion() {
         admin_quoted["requested_addons"][1]["unit_price_listing"],
         "0.00"
     );
-    assert_eq!(admin_quoted["requested_addons"][2]["declined"], true);
+    assert_eq!(
+        admin_quoted["requested_addons"][2]["declined"].as_bool(),
+        Some(true)
+    );
 
     // Host sends final quote with chef 200.00, omitting yacht.
     let (final_status, final_quoted) = act(

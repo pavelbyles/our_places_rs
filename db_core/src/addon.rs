@@ -902,7 +902,7 @@ mod tests {
             &CreateAddonCatalogueRequest {
                 slug: "spa_massage".to_string(),
                 name: "Duplicate".to_string(),
-                description: String::new(),
+                description: String::default(),
                 default_pricing_unit: AddonPricingUnit::PerStay,
                 default_is_taxable: true,
                 sort_order: 7,
@@ -1099,7 +1099,7 @@ mod tests {
             &CreateListingAddonRequest {
                 catalogue_id: Some(deactivated_cat.id),
                 name: "Private Chef".to_string(),
-                description: String::new(),
+                description: String::default(),
                 pricing_unit: AddonPricingUnit::QuoteOnRequest,
                 unit_price: None,
                 is_taxable: true,

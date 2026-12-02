@@ -253,7 +253,7 @@ async fn reservation_change_fixed_addon_add_remove_and_history_snapshot() {
             .parse()
             .expect("decimal")
     };
-    assert_eq!(quote["requires_host_quote"], false);
+    assert_eq!(quote["requires_host_quote"].as_bool(), Some(false));
     assert_eq!(
         dec_json(&quote["pricing_snapshot"]["addons_subtotal"]),
         dec!(160.00)

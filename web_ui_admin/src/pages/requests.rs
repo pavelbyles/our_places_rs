@@ -610,7 +610,7 @@ async fn addon_breakdown_lines(
                                 if line.line_tax > Decimal::ZERO {
                                     format!(" + {} GCT", item_amount(&currency, line.line_tax))
                                 } else {
-                                    String::new()
+                                    String::default()
                                 },
                             ))
                         </span>
@@ -1598,7 +1598,7 @@ mod admin_request_pages {
 
         let missing_quote_price = QuoteForm {
             stay_price: "1500.00".into(),
-            terms: String::new(),
+            terms: String::default(),
             rest: HashMap::new(),
         };
         assert!(matches!(

@@ -405,7 +405,7 @@ async fn request_convert_quoted_addons_snapshot_into_booking_addon_and_history()
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Grocery Pre-Stock".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::PerStay,
             unit_price: Some(dec!(60.00)),
             is_taxable: false,
@@ -424,7 +424,7 @@ async fn request_convert_quoted_addons_snapshot_into_booking_addon_and_history()
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Private Chef".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,
@@ -443,7 +443,7 @@ async fn request_convert_quoted_addons_snapshot_into_booking_addon_and_history()
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Spa Day".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,

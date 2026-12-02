@@ -237,7 +237,7 @@ async fn hold_rejects_invalid_drift_duplicate_cross_listing_quote_required_and_m
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Grocery Pre-Stocking".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::PerStay,
             unit_price: Some(dec!(120.00)),
             is_taxable: true,
@@ -257,7 +257,7 @@ async fn hold_rejects_invalid_drift_duplicate_cross_listing_quote_required_and_m
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Private Yacht".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,
@@ -277,7 +277,7 @@ async fn hold_rejects_invalid_drift_duplicate_cross_listing_quote_required_and_m
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Other Villa Transfer".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::PerTrip,
             unit_price: Some(dec!(60.00)),
             is_taxable: false,

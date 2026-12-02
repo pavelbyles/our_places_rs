@@ -501,7 +501,7 @@ mod addon_checkout_quote_and_hold_tests {
             &CreateListingAddonRequest {
                 catalogue_id: None,
                 name: "Airport Transfer".to_string(),
-                description: String::new(),
+                description: String::default(),
                 pricing_unit: AddonPricingUnit::PerTrip,
                 unit_price: Some(dec!(80.00)),
                 is_taxable: true,
@@ -521,7 +521,7 @@ mod addon_checkout_quote_and_hold_tests {
             &CreateListingAddonRequest {
                 catalogue_id: None,
                 name: "Grocery Pre-Stocking".to_string(),
-                description: String::new(),
+                description: String::default(),
                 pricing_unit: AddonPricingUnit::PerStay,
                 unit_price: Some(dec!(60.00)),
                 is_taxable: false,
@@ -541,7 +541,7 @@ mod addon_checkout_quote_and_hold_tests {
             &CreateListingAddonRequest {
                 catalogue_id: None,
                 name: "Private Chef".to_string(),
-                description: String::new(),
+                description: String::default(),
                 pricing_unit: AddonPricingUnit::QuoteOnRequest,
                 unit_price: None,
                 is_taxable: true,
@@ -561,7 +561,7 @@ mod addon_checkout_quote_and_hold_tests {
             &CreateListingAddonRequest {
                 catalogue_id: None,
                 name: "Other Villa Chef".to_string(),
-                description: String::new(),
+                description: String::default(),
                 pricing_unit: AddonPricingUnit::PerStay,
                 unit_price: Some(dec!(120.00)),
                 is_taxable: true,

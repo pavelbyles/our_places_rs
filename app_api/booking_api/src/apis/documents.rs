@@ -474,7 +474,7 @@ mod addon_cancellation_tests {
     async fn host_cancellation_refunds_100_percent_including_addons_and_cancels_payout() {
         let test_db = test_db();
         let pool = test_db.get_pool().await;
-        let (booking_id, host, guest, _, _, _) =
+        let (booking_id, host, guest, ..) =
             seed_confirmed_booking_with_addons(&pool, "Strict", 3).await;
 
         let app = test::init_service(

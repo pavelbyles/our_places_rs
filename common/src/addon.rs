@@ -1688,7 +1688,7 @@ mod tests {
         let bad_slug = CreateAddonCatalogueRequest {
             slug: "a".repeat(MAX_ADDON_SLUG_LEN + 1),
             name: "Valid".to_string(),
-            description: String::new(),
+            description: String::default(),
             default_pricing_unit: AddonPricingUnit::PerStay,
             default_is_taxable: true,
             sort_order: 0,
@@ -1699,7 +1699,7 @@ mod tests {
         let upper_slug = CreateAddonCatalogueRequest {
             slug: "Airport_Transfer".to_string(),
             name: "Valid".to_string(),
-            description: String::new(),
+            description: String::default(),
             default_pricing_unit: AddonPricingUnit::PerStay,
             default_is_taxable: true,
             sort_order: 0,
@@ -1711,7 +1711,7 @@ mod tests {
         let long_name = CreateListingAddonRequest {
             catalogue_id: None,
             name: "n".repeat(MAX_ADDON_NAME_LEN + 1),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::PerStay,
             unit_price: Some(dec!(10.00)),
             is_taxable: true,
@@ -1746,7 +1746,7 @@ mod tests {
         let long_prompt = CreateListingAddonRequest {
             catalogue_id: None,
             name: "Chef".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::PerStay,
             unit_price: Some(dec!(10.00)),
             is_taxable: true,
@@ -1766,7 +1766,7 @@ mod tests {
         let quote_with_price = CreateListingAddonRequest {
             catalogue_id: None,
             name: "Custom Tour".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: Some(dec!(50.00)),
             is_taxable: true,
@@ -1782,7 +1782,7 @@ mod tests {
         let fixed_without_price = CreateListingAddonRequest {
             catalogue_id: None,
             name: "Transfer".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::PerTrip,
             unit_price: None,
             is_taxable: true,

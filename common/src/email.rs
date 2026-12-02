@@ -302,7 +302,7 @@ impl From<&AddonRefundLine> for EmailAddonRefundLine {
 /// Returns an empty string when `addons` is empty.
 pub fn render_addon_lines_html(addons: &[EmailAddonLine], currency: &str) -> String {
     if addons.is_empty() {
-        return String::new();
+        return String::default();
     }
     let cur = escape_html(currency);
     let mut out = String::from("<ul>");
@@ -338,7 +338,7 @@ pub fn render_addon_lines_html(addons: &[EmailAddonLine], currency: &str) -> Str
 /// Returns an empty string when `refunds` is empty.
 pub fn render_addon_refunds_html(refunds: &[EmailAddonRefundLine], currency: &str) -> String {
     if refunds.is_empty() {
-        return String::new();
+        return String::default();
     }
     let cur = escape_html(currency);
     let mut out = String::from("<ul>");

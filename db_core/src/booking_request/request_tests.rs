@@ -269,7 +269,7 @@ async fn instant_listing_bypass_requires_active_quote_on_request_addon_on_listin
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Airport Transfer".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::PerTrip,
             unit_price: Some(dec!(80.00)),
             is_taxable: true,
@@ -289,7 +289,7 @@ async fn instant_listing_bypass_requires_active_quote_on_request_addon_on_listin
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Private Chef".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,
@@ -309,7 +309,7 @@ async fn instant_listing_bypass_requires_active_quote_on_request_addon_on_listin
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Inactive Chef".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,
@@ -334,7 +334,7 @@ async fn instant_listing_bypass_requires_active_quote_on_request_addon_on_listin
         &CreateListingAddonRequest {
             catalogue_id: None,
             name: "Other Villa Chef".to_string(),
-            description: String::new(),
+            description: String::default(),
             pricing_unit: AddonPricingUnit::QuoteOnRequest,
             unit_price: None,
             is_taxable: true,
