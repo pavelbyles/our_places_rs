@@ -61,6 +61,7 @@ Since the database is important, always update sqlx files after database changes
    - [ ] Ensure side effects are isolated within monadic contexts (`Result`, async tasks).
    - [ ] Return pure monadic types rather than panicking (`unwrap()`, `expect()`) or returning sentinel values.
    - [ ] Prefer `String::default()` over `String::new()` in all non-`const` code, use `..` instead of repeated `_` wildcards in `let` tuple patterns (`RS-W1213`), and use `assert!`/`assert!(!...)` or `.as_bool()` with `Some(...)` rather than `assert_eq!(..., true|false)` (`RS-W1024`).
+   - [ ] Use `.map_or_else(g, f)` over `.map(f).unwrap_or_else(g)` on `Option` (`RS-W1072`), `if`/`else` over `match <bool>` (`RS-C1011`), and guarded `.clamp(min, max)` over `.max(min).min(max)` (`RS-W1069`).
 7. **Static Analysis Hygiene**: Document all public items/fields/variants (`///`), declare static constants for `env::var` keys, use `std::env::temp_dir()`, maintain zero-unwrap error handling, and enforce all rules in `<static_analysis_rules>` below (alongside `sonarqube-guard`).
 </monadic_guidelines>
 
