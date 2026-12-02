@@ -2,9 +2,13 @@
 //! expiry sweeps and transfer of a hold to a promoted guest account.
 
 use super::history::record_booking_history;
-use crate::error::Result;
+use crate::error::{DbError, Result};
 use crate::models::{Booking, BookingStatus, CancellationPolicy, FeeItem, NewBooking};
 use chrono::Utc;
+use common::addon::{
+    AddonLineInput, AddonValidationError, calculate_addon_line, validate_selected_addons,
+};
+use common::pricing::{BookingCalculator, fits_booking_columns};
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use sqlx::types::Json;
@@ -48,7 +52,7 @@ pub async fn create_booking_superseding(
 
     // The gap is read under the lock, so it can't change before this hold commits.
     let listing = sqlx::query!(
-        r#"SELECT is_active, booking_mode AS "booking_mode: common::booking_request::BookingMode",
+        r#"SELECT is_active, base_currency, booking_mode AS "booking_mode: common::booking_request::BookingMode",
             LEAST(GREATEST(days_between_bookings, 0), 365) as "gap!"
         FROM listing WHERE id = $1 FOR UPDATE"#,
         new_booking.listing_id
@@ -65,6 +69,107 @@ pub async fn create_booking_superseding(
             common::booking_request::RequestRefusal::BookingModeNotAllowed,
         ));
     }
+
+    // Re-validate and price selected add-ons under the listing lock so host edits,
+    // deactivations, cross-listing substitutions, or drift are caught atomically.
+    let resolved_booking = if new_booking.selected_addons.is_empty() {
+        None
+    } else {
+        let available =
+            crate::addon::list_listing_addons(&mut *tx, new_booking.listing_id, false).await?;
+        let validated = validate_selected_addons(
+            &new_booking.selected_addons,
+            &available,
+            new_booking.date_from,
+            new_booking.date_to,
+            false,
+        )?;
+        let locked_rate = if new_booking.exchange_rate > Decimal::ZERO {
+            new_booking.exchange_rate
+        } else {
+            crate::exchange_rate::get_rate(
+                &mut tx,
+                &listing.base_currency,
+                &new_booking.currency,
+                Utc::now(),
+                crate::exchange_rate::RateUse::NewQuote,
+            )
+            .await?
+        };
+        let mut calculated_addons = Vec::with_capacity(validated.len());
+        for sel in &validated {
+            let line = calculate_addon_line(&AddonLineInput::from_validated(
+                sel,
+                new_booking.total_days,
+                new_booking.number_of_persons,
+                locked_rate,
+                new_booking.tax_rate,
+                None,
+            ))?;
+            calculated_addons.push(line);
+        }
+
+        let promo_stay_discount = new_booking
+            .promo
+            .as_ref()
+            .map_or(Decimal::ZERO, |p| p.stay_discount);
+        let promo_cleaning_discount = new_booking
+            .promo
+            .as_ref()
+            .map_or(Decimal::ZERO, |p| p.cleaning_discount);
+        let accommodation_net = new_booking.sub_total_price
+            - new_booking.discount_value.unwrap_or(Decimal::ZERO)
+            - promo_stay_discount;
+        let cleaning_net = new_booking.cleaning_fee - promo_cleaning_discount;
+
+        let calculator = BookingCalculator::with_subtotal(
+            new_booking.daily_rate,
+            new_booking.total_days,
+            accommodation_net,
+        )
+        .apply_discounts(None, None)
+        .with_fees(Some(cleaning_net), Some(new_booking.damage_deposit))
+        .apply_promo(None)
+        .apply_taxes_with_addons(new_booking.tax_rate, calculated_addons)
+        .finalize();
+
+        if !fits_booking_columns(&calculator) {
+            return Err(DbError::AddonValidation(
+                AddonValidationError::AmountOverflow,
+            ));
+        }
+
+        Some(NewBooking {
+            confirmation_code: new_booking.confirmation_code.clone(),
+            guest_id: new_booking.guest_id,
+            listing_id: new_booking.listing_id,
+            date_from: new_booking.date_from,
+            date_to: new_booking.date_to,
+            currency: new_booking.currency.clone(),
+            daily_rate: new_booking.daily_rate,
+            number_of_persons: new_booking.number_of_persons,
+            total_days: new_booking.total_days,
+            sub_total_price: new_booking.sub_total_price,
+            discount_value: new_booking.discount_value,
+            tax_value: calculator.tax_value,
+            fee_breakdown: new_booking.fee_breakdown.clone(),
+            total_price: calculator.total_price,
+            cancellation_policy: new_booking.cancellation_policy,
+            metadata: new_booking.metadata.clone(),
+            door_access_code: new_booking.door_access_code.clone(),
+            cleaning_fee: new_booking.cleaning_fee,
+            damage_deposit: new_booking.damage_deposit,
+            platform_fee: calculator.platform_fee,
+            tax_rate: new_booking.tax_rate,
+            exchange_rate: locked_rate,
+            promo: new_booking.promo.clone(),
+            addons_subtotal: calculator.addons_subtotal,
+            taxable_addons_subtotal: calculator.taxable_addons_subtotal,
+            addons: calculator.addons,
+            selected_addons: Vec::new(),
+        })
+    };
+    let effective_booking = resolved_booking.as_ref().unwrap_or(new_booking);
 
     // Another guest's live request on these dates blocks like a live hold.
     let requested = sqlx::query_scalar!(
@@ -149,7 +254,7 @@ pub async fn create_booking_superseding(
             .map_err(crate::error::DbError::PromoRefused)?;
     }
 
-    let booking = insert_hold(&mut tx, new_booking, hold_minutes, "Booking created").await?;
+    let booking = insert_hold(&mut tx, effective_booking, hold_minutes, "Booking created").await?;
 
     tx.commit().await?;
 
@@ -178,6 +283,7 @@ pub(crate) async fn cancel_guest_holds(
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             promo_stay_discount, promo_cleaning_discount,
+            addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,
         guest_id,
@@ -219,10 +325,11 @@ pub(crate) async fn insert_hold(
             total_price, cancellation_policy, metadata, door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             created_at, updated_at, expires_at,
-            promo_code_id, promo_terms, promo_stay_discount, promo_cleaning_discount
+            promo_code_id, promo_terms, promo_stay_discount, promo_cleaning_discount,
+            addons_subtotal, taxable_addons_subtotal
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-            NOW() + make_interval(mins => $27), $28, $29, $30, $31)
+            NOW() + make_interval(mins => $27), $28, $29, $30, $31, $32, $33)
         RETURNING id, confirmation_code, guest_id, listing_id, status as "status: BookingStatus", 
             date_from, date_to, currency, daily_rate, number_of_persons, total_days,
             sub_total_price, discount_value, tax_value, fee_breakdown as "fee_breakdown: Json<Vec<FeeItem>>",
@@ -232,6 +339,7 @@ pub(crate) async fn insert_hold(
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             promo_stay_discount, promo_cleaning_discount,
+            addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,
         Uuid::now_v7(),
@@ -264,7 +372,9 @@ pub(crate) async fn insert_hold(
         promo.map(|p| p.promo_code_id),
         promo.map(|p| Json(&p.terms)) as _,
         promo.map_or(Decimal::ZERO, |p| p.stay_discount),
-        promo.map_or(Decimal::ZERO, |p| p.cleaning_discount)
+        promo.map_or(Decimal::ZERO, |p| p.cleaning_discount),
+        new_booking.addons_subtotal,
+        new_booking.taxable_addons_subtotal
     )
     .fetch_one(&mut **tx)
     .await?;
@@ -279,7 +389,11 @@ pub(crate) async fn insert_hold(
         .await?;
     }
 
-    // Record initial history
+    if !new_booking.addons.is_empty() {
+        crate::addon::insert_booking_addons(tx, booking.id, &new_booking.addons).await?;
+    }
+
+    // Record initial history after inserting add-ons so addons_snapshot captures them.
     record_booking_history(tx, &booking, reason, None).await?;
 
     Ok(booking)
@@ -316,6 +430,7 @@ pub async fn expire_stale_holds(pool: &PgPool) -> Result<Vec<Booking>> {
             b.cleaning_fee, b.damage_deposit, b.platform_fee, b.tax_rate, b.exchange_rate,
             b.promo_code_id, b.promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             b.promo_stay_discount, b.promo_cleaning_discount,
+            b.addons_subtotal, b.taxable_addons_subtotal,
             b.created_at, b.updated_at
         "#
     )
@@ -356,6 +471,7 @@ pub async fn transfer_booking_guest(
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             promo_stay_discount, promo_cleaning_discount,
+            addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,
         new_guest_id,

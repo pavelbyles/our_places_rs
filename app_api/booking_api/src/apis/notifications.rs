@@ -848,6 +848,8 @@ mod tests {
             promo_terms: terms,
             promo_stay_discount: stay,
             promo_cleaning_discount: cleaning,
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }

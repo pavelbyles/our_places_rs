@@ -104,6 +104,7 @@ mod db {
                 today: NaiveDate::from_ymd_opt(2030, 1, 1).expect("today"),
                 locked_rate,
                 stay_override: Some(stay_price),
+                addons: &[],
             },
         )
         .await
@@ -242,6 +243,7 @@ mod db {
                 today: NaiveDate::from_ymd_opt(2030, 1, 1).expect("today"),
                 locked_rate: None,
                 stay_override: None,
+                addons: &[],
             },
         )
         .await

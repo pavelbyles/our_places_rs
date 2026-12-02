@@ -394,6 +394,15 @@ pub struct BookingResponse {
     /// The whole promo discount.
     #[serde(default)]
     pub promo_discount: Decimal,
+    /// Pre-tax subtotal of snapshotted add-on services in `currency`.
+    #[serde(default)]
+    pub addons_subtotal: Decimal,
+    /// Pre-tax subtotal of taxable add-on services in `currency`.
+    #[serde(default)]
+    pub taxable_addons_subtotal: Decimal,
+    /// Itemized add-on service snapshots attached to this booking.
+    #[serde(default)]
+    pub addons: Vec<crate::addon::BookingAddonSnapshot>,
     /// The listing's stored point. Set only by the booking reads
     /// (`GET /bookings/booking/{id}`, `GET /bookings/user/{id}`) for a
     /// confirmed or completed booking (spec 103 §1.5); `None` everywhere else.
@@ -652,6 +661,10 @@ pub struct NewBookingRequest {
     #[serde(default)]
     #[validate(length(max = 256))]
     pub promo_code: Option<String>,
+
+    /// Optional add-on services selected by the guest for this checkout hold.
+    #[serde(default)]
+    pub addons: Vec<crate::addon::SelectedAddonInput>,
 }
 
 /// Request to price a stay for a signed-in guest.
@@ -672,6 +685,9 @@ pub struct StayQuoteRequest {
     #[serde(default)]
     #[validate(length(max = 256))]
     pub promo_code: Option<String>,
+    /// Optional add-on services selected by the guest for pricing.
+    #[serde(default)]
+    pub addons: Vec<crate::addon::SelectedAddonInput>,
 }
 
 /// A promo code's effect on a quote.
@@ -693,7 +709,7 @@ pub struct StayQuoteRefusal {
 }
 
 /// A stay's price. `subtotal - stay_discount - promo.discount + cleaning_fee +
-/// tax_amount + platform_fee + damage_deposit` equals `total_amount`.
+/// addons_subtotal + tax_amount + platform_fee + damage_deposit` equals `total_amount`.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, ToSchema)]
 pub struct StayQuoteResponse {
     /// Number of nights.
@@ -712,6 +728,12 @@ pub struct StayQuoteResponse {
     pub promo_refusal: Option<StayQuoteRefusal>,
     /// Cleaning fee before any promo.
     pub cleaning_fee: Decimal,
+    /// Pre-tax subtotal across selected add-on services in `currency`.
+    #[serde(default)]
+    pub addons_subtotal: Decimal,
+    /// Itemized add-on lines included in this quote.
+    #[serde(default)]
+    pub addons: Vec<crate::addon::AddonLineCalculation>,
     /// GCT.
     pub tax_amount: Decimal,
     /// Guest platform fee.

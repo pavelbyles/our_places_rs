@@ -73,6 +73,7 @@ async fn host_estimate(
             today: stay_today(),
             locked_rate: Some(Decimal::ONE),
             stay_override: None,
+            addons: &[],
         },
     )
     .await;

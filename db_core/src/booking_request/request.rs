@@ -243,6 +243,7 @@ pub(super) async fn cancel_own_holds_on_listing(
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             promo_stay_discount, promo_cleaning_discount,
+            addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,
         guest_id,

@@ -206,6 +206,7 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             schemas(
                 NewUserRequest, UpdateUserRequest, VerifyRequest, ResendVerificationRequest,
                 UserResponse, ListingResponse, BookingResponse, pagination::Pagination,
+                common::addon::BookingAddonSnapshot, common::addon::AddonPricingUnit,
                 UserFilter, UsersWrapper, PasswordChangeRequest,
                 PasswordChangeConfirm, PasswordResetRequest, PasswordTokenRedeemRequest,
                 StaffListQuery, StaffListResponse, StaffMemberSummary, StaffListingAssignment,

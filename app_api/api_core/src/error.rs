@@ -39,6 +39,10 @@ pub enum ApiError {
     #[error("Stay refused: {0}")]
     StayPricing(common::pricing::PricingError),
 
+    /// Add-on selection, configuration, or pricing validation failed.
+    #[error("Add-on refused: {0}")]
+    AddonValidation(#[from] common::addon::AddonValidationError),
+
     /// Reservation is in a terminal status or dates cannot be modified.
     #[error("Booking not modifiable: {0}")]
     BookingNotModifiable(String),
@@ -117,6 +121,9 @@ impl ResponseError for ApiError {
             ApiError::Database(DbError::RequestRefused(refusal)) => {
                 StatusCode::from_u16(refusal.http_status()).unwrap_or(StatusCode::CONFLICT)
             }
+            ApiError::AddonValidation(err) | ApiError::Database(DbError::AddonValidation(err)) => {
+                StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::BAD_REQUEST)
+            }
             ApiError::Database(DbError::PromoCodeExists | DbError::PromoAlreadyDeactivated) => {
                 StatusCode::CONFLICT
             }
@@ -165,6 +172,13 @@ impl ResponseError for ApiError {
                 HttpResponse::build(self.status_code()).json(serde_json::json!({
                     "code": refusal.code(),
                     "message": refusal.message(),
+                }))
+            }
+            ApiError::AddonValidation(err) | ApiError::Database(DbError::AddonValidation(err)) => {
+                tracing::warn!(code = err.code(), "add-on request refused");
+                HttpResponse::build(self.status_code()).json(serde_json::json!({
+                    "code": err.code(),
+                    "message": err.to_string(),
                 }))
             }
             ApiError::Database(DbError::HoldExpired) => {
@@ -614,6 +628,60 @@ mod error_mapping_tests {
                 ApiError::Database(DbError::RateVersionExists),
                 StatusCode::CONFLICT,
                 "RATE_VERSION_EXISTS",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::QuoteRequired(
+                    uuid::Uuid::nil(),
+                )),
+                StatusCode::BAD_REQUEST,
+                "ADDON_QUOTE_REQUIRED",
+            ),
+            (
+                ApiError::Database(DbError::AddonValidation(
+                    common::addon::AddonValidationError::AddonChanged(uuid::Uuid::nil()),
+                )),
+                StatusCode::CONFLICT,
+                "ADDON_CHANGED",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::DuplicateAddon(
+                    uuid::Uuid::nil(),
+                )),
+                StatusCode::BAD_REQUEST,
+                "DUPLICATE_ADDON",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::InvalidQuantity {
+                    quantity: 0,
+                    min: 1,
+                    max: 5,
+                }),
+                StatusCode::BAD_REQUEST,
+                "INVALID_ADDON_QUANTITY",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::InvalidServiceDate(
+                    "bad date",
+                )),
+                StatusCode::BAD_REQUEST,
+                "INVALID_ADDON_SERVICE_DATE",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::InvalidNote),
+                StatusCode::BAD_REQUEST,
+                "INVALID_ADDON_NOTE",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::Unavailable(
+                    uuid::Uuid::nil(),
+                )),
+                StatusCode::BAD_REQUEST,
+                "ADDON_UNAVAILABLE",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::AmountOverflow),
+                StatusCode::BAD_REQUEST,
+                "ADDON_AMOUNT_OVERFLOW",
             ),
         ];
 

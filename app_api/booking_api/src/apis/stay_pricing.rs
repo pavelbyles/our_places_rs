@@ -75,6 +75,8 @@ pub(super) struct StayRequest<'a> {
     /// A host's custom stay price in the listing's base currency. It replaces
     /// the accommodation subtotal, and drops any promo code.
     pub(super) stay_override: Option<Decimal>,
+    /// Selected add-on services to validate and price into the stay breakdown.
+    pub(super) addons: &'a [common::addon::SelectedAddonInput],
 }
 
 /// Today's date for a stay being priced now.
@@ -206,11 +208,12 @@ pub(super) async fn price_stay(
         ApiError::Database(DbError::StayInput(refused))
     })?;
     // `max_stay_nights` has no upper bound, and the calculator counts in `i32`.
-    i32::try_from((request.check_out - request.check_in).num_days()).map_err(|_| {
-        ApiError::Database(DbError::StayInput(StayInputError::TooLong {
-            max_nights: request.max_stay_nights,
-        }))
-    })?;
+    let nights =
+        i32::try_from((request.check_out - request.check_in).num_days()).map_err(|_| {
+            ApiError::Database(DbError::StayInput(StayInputError::TooLong {
+                max_nights: request.max_stay_nights,
+            }))
+        })?;
 
     let currency = request.currency.trim().to_ascii_uppercase();
     CurrencyCode::try_from(currency.as_str()).map_err(|e| {
@@ -321,11 +324,42 @@ pub(super) async fn price_stay(
         }
     }
 
+    let tax_rate = common::reference::SupportedCountry::tax_rate_for(&listing.country);
+    let calculated_addons = if request.addons.is_empty() {
+        Vec::new()
+    } else {
+        let available_addons = db_core::addon::list_listing_addons(pool, listing.id, false)
+            .await
+            .map_err(ApiError::Database)?;
+        let validated = common::addon::validate_selected_addons(
+            request.addons,
+            &available_addons,
+            request.check_in,
+            request.check_out,
+            false,
+        )
+        .map_err(ApiError::AddonValidation)?;
+        let mut lines = Vec::with_capacity(validated.len());
+        for sel in &validated {
+            let line = common::addon::calculate_addon_line(
+                &common::addon::AddonLineInput::from_validated(
+                    sel,
+                    nights,
+                    request.number_of_persons,
+                    conversion_rate,
+                    tax_rate,
+                    None,
+                ),
+            )
+            .map_err(ApiError::AddonValidation)?;
+            lines.push(line);
+        }
+        lines
+    };
+
     let calculator = discounted
         .apply_promo(resolved.as_ref().map(|(_, terms)| terms))
-        .apply_taxes(common::reference::SupportedCountry::tax_rate_for(
-            &listing.country,
-        ))
+        .apply_taxes_with_addons(tax_rate, calculated_addons)
         .finalize();
     if request.stay_override.is_some() && !fits_booking_columns(&calculator) {
         return Err(ApiError::Database(DbError::RequestRefused(
@@ -399,6 +433,8 @@ fn quote_response(priced: PricedStay) -> StayQuoteResponse {
             message: refusal.message(),
         }),
         cleaning_fee: c.cleaning_fee,
+        addons_subtotal: c.addons_subtotal,
+        addons: c.addons.clone(),
         tax_amount: c.tax_value.unwrap_or(Decimal::ZERO),
         platform_fee: c.platform_fee,
         damage_deposit: c.damage_deposit,
@@ -444,6 +480,7 @@ async fn quote_stay_for_listing(
             today: stay_today(),
             locked_rate: None,
             stay_override: None,
+            addons: &[],
         },
     )
     .await?;
@@ -577,6 +614,7 @@ pub(super) async fn signed_in_quote(
             today: stay_today(),
             locked_rate: None,
             stay_override: None,
+            addons: &body.addons,
         },
     )
     .await?;

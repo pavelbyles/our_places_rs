@@ -240,8 +240,11 @@ pub struct BookingsWrapper<T> {
     pub booking: Vec<T>,
 }
 
-/// Helper to map database booking model to API response DTO.
-pub fn map_booking_to_response(booking: Booking) -> BookingResponse {
+/// Helper to map database booking model and snapshotted add-ons to API response DTO.
+pub fn map_booking_with_addons_to_response(
+    booking: Booking,
+    addons: Vec<common::addon::BookingAddonSnapshot>,
+) -> BookingResponse {
     BookingResponse {
         id: booking.id,
         confirmation_code: booking.confirmation_code,
@@ -282,11 +285,19 @@ pub fn map_booking_to_response(booking: Booking) -> BookingResponse {
             .as_ref()
             .map(|terms| terms.0.code.clone()),
         promo_discount: booking.promo_stay_discount + booking.promo_cleaning_discount,
+        addons_subtotal: booking.addons_subtotal,
+        taxable_addons_subtotal: booking.taxable_addons_subtotal,
+        addons,
         // Only the booking reads fill this, after their own check (spec 103 §1.5).
         listing_location: None,
         created_at: booking.created_at,
         updated_at: booking.updated_at,
     }
+}
+
+/// Helper to map database booking model to API response DTO.
+pub fn map_booking_to_response(booking: Booking) -> BookingResponse {
+    map_booking_with_addons_to_response(booking, Vec::new())
 }
 
 #[cfg(test)]

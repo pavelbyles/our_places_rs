@@ -30,6 +30,7 @@ where
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             promo_stay_discount, promo_cleaning_discount,
+            addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking
         ORDER BY created_at DESC
@@ -70,6 +71,7 @@ where
             b.cleaning_fee, b.damage_deposit, b.platform_fee, b.tax_rate, b.exchange_rate,
             b.promo_code_id, b.promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             b.promo_stay_discount, b.promo_cleaning_discount,
+            b.addons_subtotal, b.taxable_addons_subtotal,
             b.created_at, b.updated_at
         FROM booking b
         JOIN listing l ON l.id = b.listing_id
@@ -105,6 +107,7 @@ where
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             promo_stay_discount, promo_cleaning_discount,
+            addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking
         WHERE id = $1
@@ -138,6 +141,7 @@ where
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             promo_stay_discount, promo_cleaning_discount,
+            addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking
         WHERE status = 'confirmed'::booking_status
@@ -203,7 +207,8 @@ where
             b.door_access_code,
             b.cleaning_fee, b.damage_deposit, b.platform_fee, b.tax_rate, b.exchange_rate,
             b.promo_code_id, b.promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            b.promo_stay_discount, b.promo_cleaning_discount
+            b.promo_stay_discount, b.promo_cleaning_discount,
+            b.addons_subtotal, b.taxable_addons_subtotal
         FROM booking b
         LEFT JOIN review r ON r.booking_id = b.id
         LEFT JOIN LATERAL (
@@ -253,6 +258,8 @@ where
             promo_terms: r.promo_terms,
             promo_stay_discount: r.promo_stay_discount,
             promo_cleaning_discount: r.promo_cleaning_discount,
+            addons_subtotal: r.addons_subtotal,
+            taxable_addons_subtotal: r.taxable_addons_subtotal,
             created_at: r.created_at,
             updated_at: r.updated_at,
         };
@@ -297,6 +304,7 @@ where
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             promo_stay_discount, promo_cleaning_discount,
+            addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking
         WHERE listing_id = $1

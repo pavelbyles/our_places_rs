@@ -540,6 +540,7 @@ async fn build_view(
                 guests: guests.clamp(1, max_guests),
                 currency: Some(currency.clone()).filter(|c| !c.is_empty()),
                 promo_code: Some(promo_code.clone()).filter(|code| !code.trim().is_empty()),
+                addons: Vec::new(),
             };
             let quote = match service_token(cx, guest) {
                 Ok(token) => signed_in_quote(cx, &token, &request).await,
@@ -750,6 +751,7 @@ async fn place_booking(
         },
         agreed_cancellation_policy: "Flexible".to_string(),
         promo_code: Some(form.promo_code.trim().to_string()).filter(|code| !code.is_empty()),
+        addons: Vec::new(),
     };
     let token = service_token(cx, guest).map_err(|_| {
         tracing::error!(guest_id = %guest.user_id, "booking not placed: could not mint the guest's API token");

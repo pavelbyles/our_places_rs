@@ -251,6 +251,10 @@ pub struct Booking {
     pub promo_stay_discount: Decimal,
     /// Promo discount taken from the cleaning fee.
     pub promo_cleaning_discount: Decimal,
+    /// Pre-tax subtotal of snapshotted add-on services in `currency`.
+    pub addons_subtotal: Decimal,
+    /// Pre-tax subtotal of taxable add-on services in `currency`.
+    pub taxable_addons_subtotal: Decimal,
 
     /// Creation timestamp.
     pub created_at: DateTime<Utc>,
@@ -362,6 +366,18 @@ pub struct NewBooking {
     /// The promo code this booking redeems, if any.
     #[serde(default)]
     pub promo: Option<NewBookingPromo>,
+    /// Pre-tax subtotal of add-on services in `currency`.
+    #[serde(default)]
+    pub addons_subtotal: Decimal,
+    /// Pre-tax subtotal of taxable add-on services in `currency`.
+    #[serde(default)]
+    pub taxable_addons_subtotal: Decimal,
+    /// Pre-calculated add-on lines (used for request-to-book offer conversion or pre-priced holds).
+    #[serde(default)]
+    pub addons: Vec<common::addon::AddonLineCalculation>,
+    /// Guest-selected add-on inputs to re-validate and price under the listing lock.
+    #[serde(default)]
+    pub selected_addons: Vec<common::addon::SelectedAddonInput>,
 }
 
 /// A promo code being redeemed by a new booking.
@@ -471,6 +487,10 @@ pub struct BookingHistory {
     pub metadata: Json<BookingMetadata>,
     /// Smart door access code.
     pub door_access_code: Option<String>,
+    /// Snapshotted booking add-on rows at the time of this transition.
+    pub addons_snapshot: Json<Vec<common::addon::BookingAddonSnapshot>>,
+    /// Pre-tax add-on services subtotal at the time of this transition.
+    pub addons_subtotal: Decimal,
 
     /// User who performed the change.
     pub changed_by_id: Option<Uuid>,
@@ -1850,6 +1870,10 @@ impl DbBookingRequest {
                 stay_discount: p.stay_discount,
                 cleaning_discount: p.cleaning_discount,
             }),
+            addons_subtotal: snapshot.addons_subtotal,
+            taxable_addons_subtotal: snapshot.taxable_addons_subtotal,
+            addons: snapshot.addons.clone(),
+            selected_addons: Vec::new(),
         }
     }
 }
@@ -1913,6 +1937,8 @@ mod tests {
             promo_terms: None,
             promo_stay_discount: Decimal::ZERO,
             promo_cleaning_discount: Decimal::ZERO,
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };

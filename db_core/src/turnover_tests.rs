@@ -750,6 +750,10 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
             tax_rate: dec!(0.1500),
             exchange_rate: Decimal::ONE,
             promo: None,
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
+            addons: Vec::new(),
+            selected_addons: Vec::new(),
         },
         120,
     )
@@ -919,6 +923,10 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
             tax_rate: dec!(0.1500),
             exchange_rate: Decimal::ONE,
             promo: None,
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
+            addons: Vec::new(),
+            selected_addons: Vec::new(),
         },
         120,
     )

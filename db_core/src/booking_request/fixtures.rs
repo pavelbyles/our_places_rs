@@ -171,6 +171,10 @@ pub(crate) fn new_hold(listing: Uuid, guest: Uuid, from: NaiveDate, to: NaiveDat
         tax_rate: dec!(0.15),
         exchange_rate: dec!(1),
         promo: None,
+        addons_subtotal: dec!(0),
+        taxable_addons_subtotal: dec!(0),
+        addons: Vec::new(),
+        selected_addons: Vec::new(),
     }
 }
 

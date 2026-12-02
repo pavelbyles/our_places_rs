@@ -718,6 +718,7 @@ pub async fn approve_change_request(
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             promo_stay_discount, promo_cleaning_discount,
+            addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking
         WHERE id = $1
@@ -885,6 +886,7 @@ pub async fn approve_change_request(
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             promo_stay_discount, promo_cleaning_discount,
+            addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,
         req_row.proposed_date_from,
@@ -1173,6 +1175,10 @@ mod tests {
                 tax_rate: dec!(0.1500),
                 exchange_rate: Decimal::ONE,
                 promo: None,
+                addons_subtotal: Decimal::ZERO,
+                taxable_addons_subtotal: Decimal::ZERO,
+                addons: Vec::new(),
+                selected_addons: Vec::new(),
             },
             120,
         )

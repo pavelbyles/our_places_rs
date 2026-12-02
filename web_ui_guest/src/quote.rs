@@ -65,6 +65,8 @@ mod tests {
             }),
             promo_refusal: None,
             cleaning_fee: dec!(100),
+            addons_subtotal: Decimal::ZERO,
+            addons: Vec::new(),
             tax_amount: dec!(135),
             platform_fee: dec!(40.50),
             damage_deposit: dec!(200),

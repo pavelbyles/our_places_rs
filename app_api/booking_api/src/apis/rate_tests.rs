@@ -684,6 +684,10 @@ mod currency_inactive_tests {
             tax_rate: dec!(0.1500),
             exchange_rate: dec!(160),
             promo: None,
+            addons_subtotal: rust_decimal::Decimal::ZERO,
+            taxable_addons_subtotal: rust_decimal::Decimal::ZERO,
+            addons: Vec::new(),
+            selected_addons: Vec::new(),
         };
         let r = db_core::booking::create_booking(&f.pool, &booking, 120).await;
         assert!(

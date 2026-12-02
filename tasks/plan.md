@@ -75,7 +75,7 @@
   - **Verification Command:** `cargo test -p listing_api && cargo clippy -p listing_api --all-targets -- -D warnings -D missing_docs`
   - **Dependencies:** Task 4
 
-- [ ] **Task 6: Checkout Quote & Instant Hold with Add-ons (`db_core` + `booking_api`)**
+- [x] **Task 6: Checkout Quote & Instant Hold with Add-ons (`db_core` + `booking_api`)**
   - **Scope:** M
   - **Description:** Update `stay_pricing.rs`, `db_core/src/booking/hold.rs`, `db_core/src/booking/history.rs`, and `app_api/booking_api/src/apis/bookings.rs` to accept `addons: Vec<SelectedAddonInput>`, validate `listing_id` & `is_active`, reject `quote_on_request` (`400 ADDON_QUOTE_REQUIRED`) and price/tax drift (`409 ADDON_CHANGED`) and missing FX (`422 FX_RATE_UNAVAILABLE`), insert `booking_addon` *before* `record_booking_history`, and use `#[instrument(skip_all)]` on `guest_note`-accepting handlers.
   - **Files Touched:**

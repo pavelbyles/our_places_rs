@@ -126,6 +126,7 @@ pub(super) fn request_response(
         decline_reason: request.decline_reason,
         decline_note: request.decline_note.clone(),
         booking_id: request.booking_id,
+        requested_addons: Vec::new(),
         created_at: request.created_at,
     }
 }
@@ -216,6 +217,7 @@ pub(super) async fn create_booking_request(
             today: stay_today(),
             locked_rate: None,
             stay_override: None,
+            addons: &[],
         },
     )
     .await?;
@@ -616,6 +618,7 @@ pub(super) async fn price_quote(
             today: stay_today(),
             locked_rate: stay.locked_rate,
             stay_override: Some(body.stay_price),
+            addons: &[],
         },
     )
     .await?;
