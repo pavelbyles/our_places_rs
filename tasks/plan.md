@@ -13,7 +13,7 @@
 
 ## Tasks
 
-- [ ] **Task 1: Database Migrations for Add-on Catalogue, Listing Add-ons & Snapshots (`db_core`)**
+- [x] **Task 1: Database Migrations for Add-on Catalogue, Listing Add-ons & Snapshots (`db_core`)**
   - **Scope:** S
   - **Description:** Add timestamped migration(s) in `db_core/migrations/` extending `reservation_change_status` with `'pending_host_quote'` and `'quoted_pending_guest'` (separate enum migration so PostgreSQL allows referencing new values in the partial unique index), creating `addon_pricing_unit` and `addon_date_mode` enums, `addon_catalogue` (with 5 seeded types), `listing_addon` (with `CHECK` constraints and `UNIQUE (listing_id, catalogue_id) WHERE catalogue_id IS NOT NULL`), `booking_addon` (`ON DELETE RESTRICT` on `listing_addon_id` and `catalogue_id`), and adding snapshot/status columns to `booking`, `booking_history`, `booking_request`, and `reservation_change_request` (updating the active change-request partial unique index).
   - **Files Touched:**
@@ -25,7 +25,7 @@
   - **Verification Command:** `sqlx migrate run && cargo test -p db_core --lib`
   - **Dependencies:** None
 
-- [ ] **Task 2: Add-on Domain Models & Pure Line Pricing (`common`)**
+- [x] **Task 2: Add-on Domain Models & Pure Line Pricing (`common`)**
   - **Scope:** S
   - **Description:** Create `common/src/addon.rs` defining `AddonPricingUnit` (6 variants), `AddonDateMode`, `AddonCatalogueDto`, `ListingAddonDto`, `SelectedAddonInput` (with `expected_unit_price` and `expected_is_taxable`), `BookingAddonSnapshot`, `AddonLineCalculation`, and pure `Decimal` `calculate_addon_line(...)` with overflow checks and validation helpers (`quantity`, `service_date` in `[check_in, check_out]`, `guest_note <= 500`, `unit_price >= 0`, duplicate `listing_addon_id` rejection). Export from `common/src/lib.rs`.
   - **Files Touched:**
