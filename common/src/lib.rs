@@ -1,6 +1,8 @@
 //! Domain types, pricing and clients shared by the services and portals.
 #![deny(missing_docs)]
 
+/// Add-on service domain models, pricing, and validation.
+pub mod addon;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod app_client;
 /// User permission attributes.

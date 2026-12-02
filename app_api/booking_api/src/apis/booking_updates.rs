@@ -10,7 +10,7 @@ use api_core::response::{Payload, respond};
 use api_core::settings::Settings;
 use api_core::{
     error::ApiError,
-    models::{BookingResponse, map_booking_to_response},
+    models::{BookingResponse, map_booking_with_addons_to_response},
 };
 use chrono::{NaiveDate, Utc};
 use common::pricing::BookingCalculator;
@@ -39,6 +39,10 @@ pub struct UpdatedBookingRequest {
     pub date_to: Option<NaiveDate>,
     /// Optional updated total guest count (Admin override only).
     pub number_of_persons: Option<i32>,
+    /// Optional cancellation initiator (`"guest"` or `"host"`). Hosts default to
+    /// `"host"` (100% refund); guests may not specify `"host"`.
+    #[serde(default)]
+    pub cancelled_by: Option<String>,
 }
 
 #[tracing::instrument(skip_all)]
@@ -74,6 +78,28 @@ pub(super) async fn update_booking(
         ApiError::Forbidden(reason.to_string())
     })?;
 
+    let host_cancellation = match body.cancelled_by.as_deref().map(str::trim) {
+        None | Some("") => {
+            role == BookingRole::Host && body.status == Some(BookingStatus::Cancelled)
+        }
+        Some(raw) if raw.eq_ignore_ascii_case("host") => {
+            if role == BookingRole::Guest {
+                return Err(ApiError::Forbidden(
+                    "Only the host or an administrator can perform a host cancellation".to_string(),
+                ));
+            }
+            body.status == Some(BookingStatus::Cancelled)
+        }
+        Some(raw) if raw.eq_ignore_ascii_case("guest") => false,
+        Some(other) => {
+            return Err(ApiError::Database(
+                db_core::error::DbError::ValidationError(format!(
+                    "Invalid cancelled_by value '{other}'; expected 'guest' or 'host'"
+                )),
+            ));
+        }
+    };
+
     let old_booking = db_booking::get_booking_by_id(pool.get_ref(), *id)
         .await
         .map_err(ApiError::Database)?;
@@ -92,6 +118,7 @@ pub(super) async fn update_booking(
         date_from: body.date_from,
         date_to: body.date_to,
         number_of_persons: body.number_of_persons,
+        host_cancellation,
         ..repriced
     };
 
@@ -110,9 +137,13 @@ pub(super) async fn update_booking(
 
     dispatch_booking_status_notifications(pool.get_ref(), old_booking, booking.clone()).await;
 
+    let addons = db_core::addon::get_booking_addons(pool.get_ref(), booking.id)
+        .await
+        .map_err(ApiError::Database)?;
+
     Ok(respond(
         &req,
-        Payload::Item(map_booking_to_response(booking)),
+        Payload::Item(map_booking_with_addons_to_response(booking, addons)),
         |_| (),
         actix_web::http::StatusCode::OK,
     ))
@@ -271,9 +302,35 @@ async fn reprice(
         discounted.discounted_subtotal,
         discounted.cleaning_fee,
     );
+    let existing_addons = if old_booking.addons_subtotal > Decimal::ZERO {
+        db_core::addon::get_booking_addons(pool, old_booking.id)
+            .await
+            .map_err(ApiError::Database)?
+            .into_iter()
+            .map(|a| common::addon::AddonLineCalculation {
+                listing_addon_id: a.listing_addon_id.unwrap_or_else(Uuid::nil),
+                catalogue_id: a.catalogue_id,
+                name: a.name,
+                pricing_unit: a.pricing_unit,
+                unit_price_listing: a.unit_price_listing,
+                unit_price_payment: a.unit_price_payment,
+                quantity: a.quantity,
+                nights: a.nights,
+                guests: a.guests,
+                service_date: a.service_date,
+                guest_note: a.guest_note,
+                is_taxable: a.is_taxable,
+                line_subtotal: a.line_subtotal,
+                line_tax: a.line_tax,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let calculator = discounted
         .apply_promo(promo_terms.filter(|_| promo_outcome.is_kept()))
-        .apply_taxes(tax_rate)
+        .apply_taxes_with_addons(tax_rate, existing_addons)
         .finalize();
 
     let plat_fee = calculator
@@ -370,10 +427,13 @@ pub(super) async fn transfer_booking(
     let booking = db_booking::transfer_booking_guest(pool.get_ref(), *id, body.guest_id)
         .await
         .map_err(ApiError::Database)?;
+    let addons = db_core::addon::get_booking_addons(pool.get_ref(), booking.id)
+        .await
+        .map_err(ApiError::Database)?;
 
     Ok(respond(
         &req,
-        Payload::Item(map_booking_to_response(booking)),
+        Payload::Item(map_booking_with_addons_to_response(booking, addons)),
         |_| (),
         actix_web::http::StatusCode::OK,
     ))

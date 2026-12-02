@@ -152,6 +152,10 @@ pub(crate) fn new_booking(
         tax_rate: dec!(0.1000),
         exchange_rate: Decimal::ONE,
         promo: None,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
+        addons: Vec::new(),
+        selected_addons: Vec::new(),
     }
 }
 

@@ -3,6 +3,8 @@
 
 /// Hashed single-use account action tokens for staff invites and password resets.
 pub mod action_token;
+/// Add-on catalogue, listing add-on, and booking add-on repository.
+pub mod addon;
 /// Booking domain entities and operations.
 pub mod booking;
 /// Guest-to-host booking messaging operations.

@@ -450,6 +450,8 @@ async fn get_listing_by_id(
     let stored = api_core::models::StoredLocation::from(&listing_details.listing);
     let mut response = api_core::models::map_listing_details_to_response(listing_details);
     crate::public_location::public_location(&mut response.listing, stored, &location_key);
+    response.addons =
+        db_core::addon::list_listing_addons(pool.get_ref(), response.listing.id, false).await?;
 
     if let Some(target) = requested_currency(query.currency.as_deref())? {
         let rate = db_core::exchange_rate::get_rate_pool(
@@ -1059,6 +1061,12 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             crate::calendar::acknowledge_conflict,
             crate::calendar::overview,
             crate::calendar::export_calendar,
+            crate::addons::list_addon_catalogue,
+            crate::addons::create_addon_catalogue,
+            crate::addons::update_addon_catalogue,
+            crate::addons::list_listing_addons,
+            crate::addons::create_listing_addon,
+            crate::addons::update_listing_addon,
         ),
         components(
             schemas(
@@ -1066,6 +1074,14 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 UpdatedListingRequest,
                 ListingResponse,
                 common::models::ListingDetails,
+                common::addon::AddonPricingUnit,
+                common::addon::AddonDateMode,
+                common::addon::AddonCatalogueDto,
+                common::addon::CreateAddonCatalogueRequest,
+                common::addon::UpdateAddonCatalogueRequest,
+                common::addon::ListingAddonDto,
+                common::addon::CreateListingAddonRequest,
+                common::addon::UpdateListingAddonRequest,
                 common::location::ListingLocationResponse,
                 common::location::LocationPrivacy,
                 common::location::LocationPrecision,
@@ -1100,7 +1116,8 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
         tags(
             (name = "listings", description = "Listing management endpoints"),
             (name = "reviews", description = "Review and rating endpoints"),
-            (name = "calendar", description = "iCal calendar sync: feeds, blocks, conflicts and export")
+            (name = "calendar", description = "iCal calendar sync: feeds, blocks, conflicts and export"),
+            (name = "addons", description = "Add-on catalogue and listing add-on management endpoints")
         ),
     )]
     struct ApiDoc;
@@ -1197,11 +1214,13 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                     .to(delete_price_override)
                     .wrap(from_fn(content_negotiation_middleware)),
             )
-            .configure(crate::calendar::configure_listing_routes),
+            .configure(crate::calendar::configure_listing_routes)
+            .configure(crate::addons::configure_listing_routes),
     );
 
     crate::reviews::configure_routes(cfg);
     crate::calendar::configure_routes(cfg);
+    crate::addons::configure_routes(cfg);
 }
 
 #[tracing::instrument(skip_all)]

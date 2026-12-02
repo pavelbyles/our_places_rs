@@ -27,6 +27,8 @@ mod gap_calendar_tests;
 #[cfg(test)]
 mod gap_tests;
 #[cfg(test)]
+mod hold_addon_tests;
+#[cfg(test)]
 mod hold_expiry_tests;
 #[cfg(test)]
 mod hold_gap_tests;

@@ -15,7 +15,7 @@ use topcoat::{
         response::Response,
         route,
     },
-    view::{View, view},
+    view::{View, component, view},
 };
 use uuid::Uuid;
 use web_client::{
@@ -89,6 +89,131 @@ async fn ledger(cx: &Cx, user: &AdminSession) -> topcoat::Result<Vec<PayoutLedge
     })
 }
 
+/// Renders the payout ledger table (including `addons_subtotal` per entry).
+#[component]
+pub async fn payouts_table(
+    cx: &Cx,
+    /// Payout ledger entries to render.
+    entries: Vec<PayoutLedgerEntry>,
+    /// Whether the viewer is an admin (shows status override controls).
+    is_admin: bool,
+) -> Result<impl View> {
+    let label = "block text-xs text-muted-foreground";
+    let input = "mt-1 block h-9 rounded-lg border border-border bg-card px-2 text-sm";
+    Ok(view! {
+        <div class="overflow-x-auto rounded-xl border border-border">
+            <table id="payouts-ledger-table" class="w-full text-sm">
+                <thead
+                    class="bg-card text-left text-xs text-muted-foreground uppercase"
+                >
+                    <tr>
+                        <th scope="col" class="p-3">"Reservation"</th>
+                        <th scope="col" class="p-3">"Listing"</th>
+                        <th scope="col" class="p-3">"Host"</th>
+                        <th scope="col" class="p-3 text-right">"Gross"</th>
+                        <th scope="col" class="p-3 text-right">"Cleaning fee"</th>
+                        <th scope="col" class="p-3 text-right">"Add-ons"</th>
+                        <th scope="col" class="p-3">"Promo"</th>
+                        <th scope="col" class="p-3 text-right">"Net"</th>
+                        <th scope="col" class="p-3">"Status"</th>
+                        if is_admin {
+                            <th scope="col" class="p-3">"Override"</th>
+                        }
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-border">
+                    if entries.is_empty() {
+                        <tr>
+                            <td
+                                colspan="10"
+                                class="p-6 text-center text-muted-foreground"
+                            >
+                                "No payouts yet."
+                            </td>
+                        </tr>
+                    }
+                    for e in entries {
+                        let status = e.status.to_string();
+                        <tr id=(format!("payout-{}", e.id))>
+                            <td class="p-3 font-mono">
+                                (e.booking_confirmation_code.clone().unwrap_or_default())
+                            </td>
+                            <td class="p-3">
+                                (e.listing_name.clone().unwrap_or_default())
+                            </td>
+                            <td class="p-3">
+                                (e.host_name.clone().unwrap_or_default())
+                            </td>
+                            <td class="p-3 text-right tabular-nums">
+                                (money(&e.currency, e.gross_amount))
+                            </td>
+                            <td class="p-3 text-right tabular-nums">
+                                (money(&e.currency, e.cleaning_fee_amount))
+                            </td>
+                            <td
+                                class="p-3 text-right tabular-nums"
+                                data-payout-addons=""
+                            >
+                                (money(&e.currency, e.addons_subtotal))
+                            </td>
+                            <td class="p-3" data-payout-promo="">
+                                (e
+                                    .promo_code
+                                    .clone()
+                                    .map(
+                                        |code| {
+                                            format!(
+                                                "{code}: -{}",
+                                                money(&e.currency, e.promo_discount_amount),
+                                            )
+                                        },
+                                    )
+                                    .unwrap_or_default())
+                            </td>
+                            <td class="p-3 text-right tabular-nums">
+                                (money(&e.currency, e.net_payout_amount))
+                            </td>
+                            <td class="p-3 capitalize">(status.clone())</td>
+                            if is_admin {
+                                <td class="p-3">
+                                    <form
+                                        method="post"
+                                        action=(format!("/admin/payouts/{}/status", e.id))
+                                        class="flex flex-wrap items-end gap-2"
+                                    >
+                                        <label class=(label)>
+                                            "Status"
+                                            <select name="status" class=(input)>
+                                                for s in PAYOUT_STATUSES {
+                                                    <option value=(s) selected=(status == s)>(s)</option>
+                                                }
+                                            </select>
+                                        </label>
+                                        <label class=(label)>
+                                            "Gateway ref"
+                                            <input name="gateway_reference" class=(input) />
+                                        </label>
+                                        <label class=(label)>
+                                            "Reason"
+                                            <input name="reason" required=(true) class=(input) />
+                                        </label>
+                                        <button
+                                            type="submit"
+                                            class="h-9 rounded-lg border border-border px-3 text-sm"
+                                        >
+                                            "Override"
+                                        </button>
+                                    </form>
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    })
+}
+
 /// The payout ledger.
 #[page("/admin/payouts")]
 pub async fn payouts_page(cx: &Cx) -> Result<impl View> {
@@ -110,8 +235,6 @@ pub async fn payouts_page(cx: &Cx) -> Result<impl View> {
         .first()
         .map(|e| e.currency.clone())
         .unwrap_or_else(|| "USD".to_string());
-    let label = "block text-xs text-muted-foreground";
-    let input = "mt-1 block h-9 rounded-lg border border-border bg-card px-2 text-sm";
     Ok(view! {
         <div class="space-y-6">
             <div class="flex flex-wrap items-end justify-between gap-4">
@@ -138,107 +261,7 @@ pub async fn payouts_page(cx: &Cx) -> Result<impl View> {
                 stat_tile(label: "Platform Fee".into(), value: money(&cur, fee))
                 stat_tile(label: "Net Host Payouts".into(), value: money(&cur, net))
             </div>
-            <div class="overflow-x-auto rounded-xl border border-border">
-                <table id="payouts-ledger-table" class="w-full text-sm">
-                    <thead
-                        class="bg-card text-left text-xs text-muted-foreground uppercase"
-                    >
-                        <tr>
-                            <th scope="col" class="p-3">"Reservation"</th>
-                            <th scope="col" class="p-3">"Listing"</th>
-                            <th scope="col" class="p-3">"Host"</th>
-                            <th scope="col" class="p-3 text-right">"Gross"</th>
-                            <th scope="col" class="p-3 text-right">"Cleaning fee"</th>
-                            <th scope="col" class="p-3">"Promo"</th>
-                            <th scope="col" class="p-3 text-right">"Net"</th>
-                            <th scope="col" class="p-3">"Status"</th>
-                            if is_admin {
-                                <th scope="col" class="p-3">"Override"</th>
-                            }
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-border">
-                        if entries.is_empty() {
-                            <tr>
-                                <td
-                                    colspan="9"
-                                    class="p-6 text-center text-muted-foreground"
-                                >
-                                    "No payouts yet."
-                                </td>
-                            </tr>
-                        }
-                        for e in entries {
-                            let status = e.status.to_string();
-                            <tr id=(format!("payout-{}", e.id))>
-                                <td class="p-3 font-mono">
-                                    (e.booking_confirmation_code.clone().unwrap_or_default())
-                                </td>
-                                <td class="p-3">
-                                    (e.listing_name.clone().unwrap_or_default())
-                                </td>
-                                <td class="p-3">
-                                    (e.host_name.clone().unwrap_or_default())
-                                </td>
-                                <td class="p-3 text-right tabular-nums">
-                                    (money(&e.currency, e.gross_amount))
-                                </td>
-                                <td class="p-3 text-right tabular-nums">
-                                    (money(&e.currency, e.cleaning_fee_amount))
-                                </td>
-                                <td class="p-3" data-payout-promo="">
-                                    (e
-                                        .promo_code
-                                        .clone()
-                                        .map(
-                                            |code| format!(
-                                                    "{code}: -{}",
-                                                    money(&e.currency, e.promo_discount_amount),
-                                                ),
-                                        )
-                                        .unwrap_or_default())
-                                </td>
-                                <td class="p-3 text-right tabular-nums">
-                                    (money(&e.currency, e.net_payout_amount))
-                                </td>
-                                <td class="p-3 capitalize">(status.clone())</td>
-                                if is_admin {
-                                    <td class="p-3">
-                                        <form
-                                            method="post"
-                                            action=(format!("/admin/payouts/{}/status", e.id))
-                                            class="flex flex-wrap items-end gap-2"
-                                        >
-                                            <label class=(label)>
-                                                "Status"
-                                                <select name="status" class=(input)>
-                                                    for s in PAYOUT_STATUSES {
-                                                        <option value=(s) selected=(status == s)>(s)</option>
-                                                    }
-                                                </select>
-                                            </label>
-                                            <label class=(label)>
-                                                "Gateway ref"
-                                                <input name="gateway_reference" class=(input) />
-                                            </label>
-                                            <label class=(label)>
-                                                "Reason"
-                                                <input name="reason" required=(true) class=(input) />
-                                            </label>
-                                            <button
-                                                type="submit"
-                                                class="h-9 rounded-lg border border-border px-3 text-sm"
-                                            >
-                                                "Override"
-                                            </button>
-                                        </form>
-                                    </td>
-                                }
-                            </tr>
-                        }
-                    </tbody>
-                </table>
-            </div>
+            payouts_table(entries: entries, is_admin: is_admin)
         </div>
     })
 }
@@ -279,7 +302,7 @@ pub async fn override_status(
 pub async fn export_payouts(cx: &Cx) -> Result<Response> {
     let user = host_or_admin(cx).await?;
     let mut csv = String::from(
-        "reservation,listing,host,currency,gross,platform_fee,tax_withheld,net,status,cleaning_fee,promo_code,promo_discount\r\n",
+        "reservation,listing,host,currency,gross,platform_fee,tax_withheld,net,status,cleaning_fee,addons_subtotal,promo_code,promo_discount\r\n",
     );
     for e in ledger(cx, &user).await? {
         let row = [
@@ -293,6 +316,7 @@ pub async fn export_payouts(cx: &Cx) -> Result<Response> {
             format!("{:.2}", e.net_payout_amount),
             e.status.to_string(),
             format!("{:.2}", e.cleaning_fee_amount),
+            format!("{:.2}", e.addons_subtotal),
             e.promo_code.clone().unwrap_or_default(),
             format!("{:.2}", e.promo_discount_amount),
         ];
@@ -316,7 +340,7 @@ pub async fn export_payouts(cx: &Cx) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PAYOUT_STATUSES, parse_status};
+    use super::*;
 
     #[test]
     fn every_offered_status_round_trips() {
@@ -324,5 +348,59 @@ mod tests {
             assert_eq!(parse_status(s).map(|p| p.to_string()), Some(s.to_string()));
         }
         assert!(parse_status("bogus").is_none());
+    }
+
+    #[tokio::test]
+    async fn payouts_table_shows_addons_subtotal_and_escapes_names() {
+        use chrono::Utc;
+        use rust_decimal::Decimal;
+        use topcoat::view::{ViewExt, view};
+
+        let cx = &Cx::default();
+        let now = Utc::now();
+        let entry = PayoutLedgerEntry {
+            id: Uuid::nil(),
+            booking_id: Uuid::nil(),
+            booking_confirmation_code: Some("OP999".into()),
+            listing_id: Uuid::nil(),
+            listing_name: Some("Villa <script>alert(1)</script>".into()),
+            host_id: Uuid::nil(),
+            host_name: Some("Host <b>Name</b>".into()),
+            check_in_date: None,
+            check_out_date: None,
+            currency: "USD".into(),
+            gross_amount: Decimal::new(50000, 2),
+            platform_fee_pct: Decimal::new(10, 2),
+            platform_fee_amount: Decimal::new(5000, 2),
+            tax_withheld_amount: Decimal::ZERO,
+            exchange_rate: Decimal::ONE,
+            net_payout_amount: Decimal::new(45000, 2),
+            cleaning_fee_amount: Decimal::new(5000, 2),
+            addons_subtotal: Decimal::new(12550, 2),
+            promo_discount_amount: Decimal::ZERO,
+            promo_code: None,
+            status: PayoutStatus::Pending,
+            gateway_reference: None,
+            failure_reason: None,
+            payout_date: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let out = match view! { payouts_table(entries: vec![entry], is_admin: false) }
+            .first()
+            .await
+        {
+            Ok(h) => h.render(cx),
+            Err(e) => panic!("render failed: {e}"),
+        };
+        assert!(out.contains("Add-ons"), "{out}");
+        assert!(out.contains("data-payout-addons"), "{out}");
+        assert!(out.contains("125.50"), "{out}");
+        assert!(!out.contains("<script>alert(1)</script>"), "{out}");
+        assert!(
+            out.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+            "{out}"
+        );
+        assert!(!out.contains("<b>Name</b>"), "{out}");
     }
 }

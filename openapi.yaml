@@ -1763,6 +1763,276 @@ paths:
           description: "Hosts and admins only"
         "401":
           description: "Missing or invalid token"
+  /api/v1/addon-catalogue:
+    get:
+      summary: "List global add-on catalogue entries (hosts/admins)"
+      operationId: listAddonCatalogue
+      tags:
+        - addons
+      x-google-backend: listing-backend
+      parameters:
+        - in: query
+          name: include_inactive
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: "Add-on catalogue entries"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+        "401":
+          description: "Missing or invalid token"
+        "403":
+          description: "Hosts and admins only"
+  /api/v1/admin/addon-catalogue:
+    post:
+      summary: "Create a global add-on catalogue entry (admin only)"
+      operationId: createAddonCatalogue
+      tags:
+        - addons
+      x-google-backend: listing-backend
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "201":
+          description: "Created add-on catalogue entry"
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: "Invalid catalogue entry"
+        "401":
+          description: "Missing or invalid token"
+        "403":
+          description: "Admins only"
+  /api/v1/admin/addon-catalogue/{id}:
+    patch:
+      summary: "Update or deactivate a global add-on catalogue entry (admin only)"
+      operationId: updateAddonCatalogue
+      tags:
+        - addons
+      x-google-backend: listing-backend
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: string
+            format: uuid
+          required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: "Updated add-on catalogue entry"
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: "Invalid catalogue entry"
+        "401":
+          description: "Missing or invalid token"
+        "403":
+          description: "Admins only"
+        "404":
+          description: "Catalogue entry not found"
+  /api/v1/listings/{id}/addons:
+    get:
+      summary: "List add-on services configured for a listing"
+      operationId: listListingAddons
+      tags:
+        - addons
+      x-google-backend: listing-backend
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: string
+            format: uuid
+          required: true
+        - in: query
+          name: include_inactive
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: "Listing add-ons"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+        "404":
+          description: "Listing not found"
+    post:
+      summary: "Create or enable an add-on service on a listing (owner or admin)"
+      operationId: createListingAddon
+      tags:
+        - addons
+      x-google-backend: listing-backend
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: string
+            format: uuid
+          required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "201":
+          description: "Created listing add-on"
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: "Invalid add-on definition"
+        "401":
+          description: "Missing or invalid token"
+        "403":
+          description: "Not listing owner or admin"
+        "404":
+          description: "Listing not found"
+  /api/v1/listings/{id}/addons/{addon_id}:
+    patch:
+      summary: "Update or deactivate a listing add-on (owner or admin)"
+      operationId: updateListingAddon
+      tags:
+        - addons
+      x-google-backend: listing-backend
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: string
+            format: uuid
+          required: true
+        - in: path
+          name: addon_id
+          schema:
+            type: string
+            format: uuid
+          required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: "Updated listing add-on"
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: "Invalid add-on update"
+        "401":
+          description: "Missing or invalid token"
+        "403":
+          description: "Not listing owner or admin"
+        "404":
+          description: "Listing or add-on not found"
+  /api/v1/bookings/{id}/change-requests/{request_id}/quote:
+    post:
+      summary: "Host quotes quote-on-request add-ons on a pending reservation change"
+      operationId: quoteReservationChangeRequest
+      tags:
+        - bookings
+      x-google-backend: booking-backend
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: string
+            format: uuid
+          required: true
+        - in: path
+          name: request_id
+          schema:
+            type: string
+            format: uuid
+          required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: "Quoted reservation change request"
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: "INVALID_ADDON_PRICE"
+        "401":
+          description: "Missing or invalid token"
+        "403":
+          description: "Hosts and admins only"
+        "404":
+          description: "Booking or change request not found"
+        "409":
+          description: "Change request is not awaiting a host quote"
+  /api/v1/bookings/{id}/change-requests/{request_id}/accept:
+    post:
+      summary: "Guest accepts and settles a host-quoted reservation change request"
+      operationId: acceptQuotedReservationChangeRequest
+      tags:
+        - bookings
+      x-google-backend: booking-backend
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: string
+            format: uuid
+          required: true
+        - in: path
+          name: request_id
+          schema:
+            type: string
+            format: uuid
+          required: true
+      responses:
+        "200":
+          description: "Approved and settled reservation change request"
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          description: "Missing or invalid token"
+        "403":
+          description: "Guest party only"
+        "404":
+          description: "Booking or change request not found"
+        "409":
+          description: "Quote expired or already settled"
 components:
   securitySchemes:
     api_key:

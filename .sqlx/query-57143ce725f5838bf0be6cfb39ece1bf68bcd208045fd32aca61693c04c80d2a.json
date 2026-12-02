@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            l.currency,\n            l.net_payout_amount,\n            l.promo_discount_amount,\n            l.exchange_rate,\n            COALESCE(\n                ROUND(\n                    CASE\n                        WHEN l.status = 'cancelled'::payout_status THEN 0\n                        WHEN b.status = 'cancelled'::booking_status THEN\n                            GREATEST(\n                                0,\n                                COALESCE(b.addons_subtotal, 0) - COALESCE((\n                                    SELECT SUM((item->>'total_amount')::numeric - (item->>'tax_amount')::numeric)\n                                    FROM tax_document td,\n                                         LATERAL jsonb_array_elements(td.line_items) AS item\n                                    WHERE td.booking_id = b.id\n                                      AND td.document_type = 'refund_receipt'::tax_document_type\n                                      AND td.status = 'issued'::tax_document_status\n                                      AND item->>'kind' = 'addon'\n                                ), 0)\n                            )\n                        ELSE COALESCE(b.addons_subtotal, 0)\n                    END * l.exchange_rate,\n                    2\n                ),\n                0\n            ) AS \"addons_subtotal!\",\n            l.status = 'pending'::payout_status AS \"pending!\"\n        FROM host_payout_ledger l\n        LEFT JOIN booking b ON b.id = l.booking_id\n        WHERE l.booking_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "currency",
+        "type_info": "Bpchar"
+      },
+      {
+        "ordinal": 1,
+        "name": "net_payout_amount",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 2,
+        "name": "promo_discount_amount",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 3,
+        "name": "exchange_rate",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 4,
+        "name": "addons_subtotal!",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 5,
+        "name": "pending!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "57143ce725f5838bf0be6cfb39ece1bf68bcd208045fd32aca61693c04c80d2a"
+}

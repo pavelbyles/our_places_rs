@@ -8,9 +8,16 @@ use crate::models::{
     DbMessageSenderRole, FeeItem,
 };
 use chrono::{DateTime, NaiveDate, Utc};
-use common::booking_request::{
-    BookingMode, DeclineReason, RequestOrigin, RequestRefusal, RequestStatus, StayPriceSnapshot,
+use common::addon::{
+    AddonLineCalculation, AddonLineInput, AddonValidationError, SelectedAddonInput,
+    calculate_addon_line, validate_selected_addons,
 };
+use common::booking_request::{
+    BookingMode, DeclineReason, RequestOrigin, RequestRefusal, RequestStatus,
+    RequestedAddonSnapshot, StayPriceSnapshot,
+};
+use common::pricing::{BookingCalculator, fits_booking_columns};
+use rust_decimal::Decimal;
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -36,6 +43,8 @@ pub struct NewRequest {
     pub metadata: BookingMetadata,
     /// End of the host's response window (already capped at check-in).
     pub expires_at: DateTime<Utc>,
+    /// Optional add-on services selected by the guest for transactional validation and snapshotting.
+    pub selected_addons: Vec<SelectedAddonInput>,
 }
 
 /// A stored request and what its creation changed.
@@ -72,6 +81,7 @@ pub async fn create_request(pool: &PgPool, new: &NewRequest) -> Result<CreatedRe
 /// The listing facts a request needs, read under its row lock.
 pub(super) struct LockedListing {
     pub(super) gap: i32,
+    pub(super) booking_mode: BookingMode,
 }
 
 /// Locks the listing row and checks it is active, takes requests, and isn't
@@ -102,7 +112,137 @@ pub(super) async fn lock_listing_for_request(
             RequestRefusal::BookingModeNotAllowed,
         ));
     }
-    Ok(LockedListing { gap: listing.gap })
+    Ok(LockedListing {
+        gap: listing.gap,
+        booking_mode: listing.booking_mode,
+    })
+}
+
+/// Recomputes `addons_subtotal`, `taxable_addons_subtotal`, `addons`,
+/// `tax_value`, `platform_fee`, and `total_price` on a [`StayPriceSnapshot`]
+/// from `calculated_addons` via [`BookingCalculator::apply_taxes_with_addons`].
+pub(super) fn recompute_snapshot_with_addons(
+    snapshot: &StayPriceSnapshot,
+    calculated_addons: Vec<AddonLineCalculation>,
+) -> Result<StayPriceSnapshot> {
+    let cleaning_net = snapshot.cleaning_fee
+        - snapshot
+            .promo
+            .as_ref()
+            .map_or(Decimal::ZERO, |p| p.cleaning_discount);
+    let calculator = BookingCalculator::with_subtotal(
+        snapshot.daily_rate,
+        snapshot.total_days,
+        snapshot.discounted_subtotal,
+    )
+    .apply_discounts(None, None)
+    .with_fees(Some(cleaning_net), Some(snapshot.damage_deposit))
+    .apply_promo(None)
+    .apply_taxes_with_addons(snapshot.tax_rate, calculated_addons)
+    .finalize();
+    if !fits_booking_columns(&calculator) {
+        return Err(DbError::AddonValidation(
+            AddonValidationError::AmountOverflow,
+        ));
+    }
+    Ok(StayPriceSnapshot {
+        addons_subtotal: calculator.addons_subtotal,
+        taxable_addons_subtotal: calculator.taxable_addons_subtotal,
+        addons: calculator.addons,
+        tax_value: calculator.tax_value,
+        platform_fee: calculator.platform_fee,
+        total_price: calculator.total_price,
+        ..snapshot.clone()
+    })
+}
+
+struct ResolveRequestAddons<'a> {
+    listing_id: Uuid,
+    booking_mode: BookingMode,
+    date_from: NaiveDate,
+    date_to: NaiveDate,
+    number_of_persons: i32,
+    snapshot: &'a StayPriceSnapshot,
+    selected_addons: &'a [SelectedAddonInput],
+}
+
+/// Validates guest-selected add-ons under the listing lock, enforces
+/// `BookingMode::allows_request()` (bypassing it only when at least one active
+/// `QuoteOnRequest` add-on belonging to `listing_id` is included), and
+/// snapshots requested add-ons plus fixed-price line calculations.
+async fn resolve_request_addons(
+    conn: &mut PgConnection,
+    input: ResolveRequestAddons<'_>,
+) -> Result<(StayPriceSnapshot, Vec<RequestedAddonSnapshot>)> {
+    let ResolveRequestAddons {
+        listing_id,
+        booking_mode,
+        date_from,
+        date_to,
+        number_of_persons,
+        snapshot,
+        selected_addons,
+    } = input;
+    if selected_addons.is_empty() {
+        if !booking_mode.allows_request() {
+            return Err(DbError::RequestRefused(
+                RequestRefusal::BookingModeNotAllowed,
+            ));
+        }
+        return Ok((snapshot.clone(), Vec::new()));
+    }
+
+    let available = crate::addon::list_listing_addons(&mut *conn, listing_id, false).await?;
+    let validated =
+        validate_selected_addons(selected_addons, &available, date_from, date_to, true)?;
+    let has_quote_on_request = validated
+        .iter()
+        .any(|sel| sel.addon.pricing_unit.is_quote_on_request());
+    if !booking_mode.allows_request() && !has_quote_on_request {
+        return Err(DbError::RequestRefused(
+            RequestRefusal::BookingModeNotAllowed,
+        ));
+    }
+
+    let requested_addons: Vec<RequestedAddonSnapshot> = validated
+        .iter()
+        .map(|sel| RequestedAddonSnapshot {
+            listing_addon_id: sel.addon.id,
+            catalogue_id: sel.addon.catalogue_id,
+            name: sel.addon.name.clone(),
+            pricing_unit: sel.addon.pricing_unit,
+            unit_price_listing: sel.addon.unit_price,
+            is_taxable: sel.addon.is_taxable,
+            quantity: sel.quantity,
+            service_date: sel.service_date,
+            guest_note: sel.guest_note.clone(),
+            declined: false,
+        })
+        .collect();
+
+    let nights = i32::try_from((date_to - date_from).num_days().max(0)).unwrap_or(i32::MAX);
+    let mut calculated_addons = Vec::new();
+    for sel in &validated {
+        if sel.addon.pricing_unit.is_quote_on_request() {
+            continue;
+        }
+        let line = calculate_addon_line(&AddonLineInput::from_validated(
+            sel,
+            nights,
+            number_of_persons,
+            snapshot.exchange_rate,
+            snapshot.tax_rate,
+            None,
+        ))?;
+        calculated_addons.push(line);
+    }
+
+    let effective_snapshot = if calculated_addons.is_empty() {
+        snapshot.clone()
+    } else {
+        recompute_snapshot_with_addons(snapshot, calculated_addons)?
+    };
+    Ok((effective_snapshot, requested_addons))
 }
 
 /// Expires this guest's live requests on the listing whose window has
@@ -243,6 +383,7 @@ pub(super) async fn cancel_own_holds_on_listing(
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             promo_stay_discount, promo_cleaning_discount,
+            addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,
         guest_id,
@@ -281,19 +422,21 @@ pub(crate) async fn upsert_conversation(
 pub(super) async fn insert_row(
     conn: &mut PgConnection,
     new: &NewRequest,
+    snapshot: &StayPriceSnapshot,
+    requested_addons: &[RequestedAddonSnapshot],
     conversation_id: Uuid,
     origin: RequestOrigin,
 ) -> Result<DbBookingRequest> {
-    let promo_code_id = new.snapshot.promo.as_ref().map(|p| p.promo_code_id);
+    let promo_code_id = snapshot.promo.as_ref().map(|p| p.promo_code_id);
     let request = sqlx::query_as!(
         DbBookingRequest,
         r#"
         INSERT INTO booking_request (
             conversation_id, listing_id, guest_id, enquiry_id, origin, status,
             date_from, date_to, number_of_persons, currency, price_snapshot, metadata,
-            promo_code_id, expires_at
+            promo_code_id, expires_at, requested_addons
         )
-        VALUES ($1, $2, $3, $4, $5, 'open', $6, $7, $8, $9, $10, $11, $12, $13)
+        VALUES ($1, $2, $3, $4, $5, 'open', $6, $7, $8, $9, $10, $11, $12, $13, $14)
         RETURNING id, conversation_id, listing_id, guest_id, enquiry_id,
             origin AS "origin: RequestOrigin", status AS "status: RequestStatus",
             date_from, date_to, number_of_persons, currency,
@@ -301,6 +444,7 @@ pub(super) async fn insert_row(
             metadata AS "metadata: Json<BookingMetadata>",
             promo_code_id, current_quote_id, expires_at, first_response_at,
             decline_reason AS "decline_reason: DeclineReason", decline_note, booking_id,
+            requested_addons AS "requested_addons: Json<Vec<RequestedAddonSnapshot>>",
             created_at, updated_at
         "#,
         conversation_id,
@@ -311,11 +455,12 @@ pub(super) async fn insert_row(
         new.date_from,
         new.date_to,
         new.number_of_persons,
-        new.snapshot.currency,
-        Json(&new.snapshot) as _,
+        snapshot.currency,
+        Json(snapshot) as _,
         Json(&new.metadata) as _,
         promo_code_id,
-        new.expires_at
+        new.expires_at,
+        Json(requested_addons) as _
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -387,10 +532,23 @@ async fn insert_request(
     new: &NewRequest,
     origin: RequestOrigin,
 ) -> Result<CreatedRequest> {
-    let listing = lock_listing_for_request(tx, new.listing_id, new.guest_id, true).await?;
+    let listing = lock_listing_for_request(tx, new.listing_id, new.guest_id, false).await?;
+    let (effective_snapshot, requested_addons) = resolve_request_addons(
+        tx,
+        ResolveRequestAddons {
+            listing_id: new.listing_id,
+            booking_mode: listing.booking_mode,
+            date_from: new.date_from,
+            date_to: new.date_to,
+            number_of_persons: new.number_of_persons,
+            snapshot: &new.snapshot,
+            selected_addons: &new.selected_addons,
+        },
+    )
+    .await?;
     expire_lapsed_for_guest(tx, new.listing_id, new.guest_id).await?;
     refuse_if_live(tx, new.listing_id, new.guest_id).await?;
-    crate::currency::ensure_active(tx, &new.snapshot.currency).await?;
+    crate::currency::ensure_active(tx, &effective_snapshot.currency).await?;
     check_dates_free(
         tx,
         new.listing_id,
@@ -411,7 +569,7 @@ async fn insert_request(
 
     // Last in the lock order. The guest's own holds here are already
     // cancelled, so they don't count against them.
-    if let Some(promo) = &new.snapshot.promo {
+    if let Some(promo) = &effective_snapshot.promo {
         let (code, usage) =
             crate::promo::lock_and_count(tx, promo.promo_code_id, new.guest_id).await?;
         common::promo::check_status(code.status(), Utc::now())
@@ -420,12 +578,19 @@ async fn insert_request(
     }
 
     let conversation_id = upsert_conversation(tx, new.listing_id, new.guest_id).await?;
-    let request = insert_row(tx, new, conversation_id, origin)
-        .await
-        .map_err(|e| match e {
-            DbError::Sqlx(e) => map_live_violation(e),
-            other => other,
-        })?;
+    let request = insert_row(
+        tx,
+        new,
+        &effective_snapshot,
+        &requested_addons,
+        conversation_id,
+        origin,
+    )
+    .await
+    .map_err(|e| match e {
+        DbError::Sqlx(e) => map_live_violation(e),
+        other => other,
+    })?;
     let guest = Some(Actor {
         id: new.guest_id,
         role: DbMessageSenderRole::Guest,

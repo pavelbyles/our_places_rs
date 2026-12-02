@@ -152,6 +152,8 @@ fn test_user_bookings_response_mapping() {
         promo_terms: None,
         promo_stay_discount: Decimal::ZERO,
         promo_cleaning_discount: Decimal::ZERO,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
         created_at: Utc::now(),
         updated_at: Utc::now(),
     };
@@ -217,6 +219,8 @@ fn test_listing_bookings_response_mapping_all_statuses() {
             promo_terms: None,
             promo_stay_discount: Decimal::ZERO,
             promo_cleaning_discount: Decimal::ZERO,
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
@@ -494,6 +498,7 @@ async fn test_get_booking_documents_and_authorization() {
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
                 promo_stay_discount, promo_cleaning_discount,
+                addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
             booking_id,
@@ -859,6 +864,7 @@ async fn test_booking_date_change_api() {
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
                 promo_stay_discount, promo_cleaning_discount,
+                addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
             booking_id,
@@ -918,6 +924,7 @@ async fn test_booking_date_change_api() {
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
                 promo_stay_discount, promo_cleaning_discount,
+                addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
             b2_id,
@@ -1485,6 +1492,7 @@ async fn test_complete_stays_cron() {
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
                 promo_stay_discount, promo_cleaning_discount,
+                addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
             booking_id,
@@ -1709,6 +1717,8 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
         promo_terms: None,
         promo_stay_discount: Decimal::ZERO,
         promo_cleaning_discount: Decimal::ZERO,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
     };
@@ -1732,6 +1742,9 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
         receipt_url: Some("http://localhost:8080/bookings/doc/1".to_string()),
         promo_code: None,
         promo_discount: None,
+        addons_subtotal: None,
+        addons: Vec::new(),
+        addons_html: None,
     };
 
     assert_eq!(
@@ -1760,6 +1773,9 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
         receipt_url: Some("http://localhost:8080/bookings/doc/1".to_string()),
         promo_code: None,
         promo_discount: None,
+        addons_subtotal: None,
+        addons: Vec::new(),
+        addons_html: None,
     };
 
     assert_eq!(
@@ -1895,6 +1911,10 @@ async fn test_unavailable_ranges_endpoint() {
                 tax_rate: dec!(0.1000),
                 exchange_rate: Decimal::ONE,
                 promo: None,
+                addons_subtotal: Decimal::ZERO,
+                taxable_addons_subtotal: Decimal::ZERO,
+                addons: Vec::new(),
+                selected_addons: Vec::new(),
             },
             api_core::settings::DEFAULT_PENDING_HOLD_MINUTES,
         )
@@ -2365,6 +2385,10 @@ async fn test_confirmation_code_collision_is_detected() {
         tax_rate: dec!(0.1500),
         exchange_rate: Decimal::ONE,
         promo: None,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
+        addons: Vec::new(),
+        selected_addons: Vec::new(),
     };
     let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
     for id in [first, second] {

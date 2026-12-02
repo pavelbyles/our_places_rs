@@ -203,3 +203,72 @@ pub async fn cancel_reservation_change_request(
         .await
         .context("Failed to parse cancelled reservation change response")
 }
+
+/// Quotes `quote_on_request` add-ons on a `pending_host_quote` reservation change request.
+pub async fn quote_reservation_change_request(
+    booking_id: Uuid,
+    request_id: Uuid,
+    body: &crate::models::QuoteReservationChangeRequest,
+    user_jwt: Option<&str>,
+) -> Result<crate::models::ReservationChangeRequestResponse> {
+    let api_url = booking_api_url();
+    let url = format!(
+        "{}/api/v1/bookings/{}/change-requests/{}/quote",
+        api_url, booking_id, request_id
+    );
+    let req = get_client()
+        .user_request(
+            reqwest::Method::POST,
+            &url,
+            &booking_api_audience(),
+            user_jwt,
+        )
+        .await?
+        .json(body);
+    let res = req
+        .send()
+        .await
+        .context("Failed to connect to booking service")?;
+    if !res.status().is_success() {
+        let err_text = res.text().await.unwrap_or_default();
+        bail!("{}", extract_api_error_message(&err_text));
+    }
+    res.json::<crate::models::ReservationChangeRequestResponse>()
+        .await
+        .context("Failed to parse quoted reservation change response")
+}
+
+/// Accepts and settles a `quoted_pending_guest` reservation change request as the guest.
+pub async fn accept_quoted_reservation_change_request(
+    booking_id: Uuid,
+    request_id: Uuid,
+    body: Option<&crate::models::RespondReservationChangeRequest>,
+    user_jwt: Option<&str>,
+) -> Result<crate::models::ReservationChangeRequestResponse> {
+    let api_url = booking_api_url();
+    let url = format!(
+        "{}/api/v1/bookings/{}/change-requests/{}/accept",
+        api_url, booking_id, request_id
+    );
+    let default_body = crate::models::RespondReservationChangeRequest::default();
+    let req = get_client()
+        .user_request(
+            reqwest::Method::POST,
+            &url,
+            &booking_api_audience(),
+            user_jwt,
+        )
+        .await?
+        .json(body.unwrap_or(&default_body));
+    let res = req
+        .send()
+        .await
+        .context("Failed to connect to booking service")?;
+    if !res.status().is_success() {
+        let err_text = res.text().await.unwrap_or_default();
+        bail!("{}", extract_api_error_message(&err_text));
+    }
+    res.json::<crate::models::ReservationChangeRequestResponse>()
+        .await
+        .context("Failed to parse accepted reservation change response")
+}

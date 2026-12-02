@@ -1,6 +1,10 @@
 //! Listing API: listings, search, images, price overrides and reviews.
 #![deny(missing_docs)]
 
+/// Add-on catalogue and listing add-on routes.
+pub mod addons;
+#[cfg(test)]
+mod addons_tests;
 /// Listing, search, image and price override routes.
 pub mod apis;
 /// Who may change a listing.

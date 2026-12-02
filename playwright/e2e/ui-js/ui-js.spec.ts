@@ -176,3 +176,40 @@ test.describe('ui.js photo viewer and counters', () => {
     await expect(page.locator('#desc-count')).toHaveText('20 / 20');
   });
 });
+
+const ADDON_PRICING_FORM = `
+<html><body>
+  <form id="addon-form">
+    <select id="pricing-unit" name="pricing_unit" data-addon-pricing-unit>
+      <option value="per_stay">Per stay</option>
+      <option value="per_night">Per night</option>
+      <option value="quote_on_request" selected>Quote on request</option>
+    </select>
+    <input id="unit-price" name="unit_price" data-addon-unit-price placeholder="0.00" />
+  </form>
+</body></html>`;
+
+test.describe('ui.js add-on pricing unit toggle', () => {
+  test('enables unit price when switching away from quote_on_request and disables/clears when switching back', async ({ page }) => {
+    await page.goto('about:blank');
+    await page.setContent(ADDON_PRICING_FORM);
+    await page.addScriptTag({ path: UI_JS });
+
+    const pricingUnit = page.locator('#pricing-unit');
+    const unitPrice = page.locator('#unit-price');
+
+    await expect(unitPrice).toBeDisabled();
+    await expect(unitPrice).toHaveAttribute('placeholder', 'Quote on request (cleared)');
+
+    await pricingUnit.selectOption('per_stay');
+    await expect(unitPrice).toBeEnabled();
+    await expect(unitPrice).toHaveAttribute('placeholder', '0.00');
+    await unitPrice.fill('250.00');
+    await expect(unitPrice).toHaveValue('250.00');
+
+    await pricingUnit.selectOption('quote_on_request');
+    await expect(unitPrice).toBeDisabled();
+    await expect(unitPrice).toHaveValue('');
+    await expect(unitPrice).toHaveAttribute('placeholder', 'Quote on request (cleared)');
+  });
+});

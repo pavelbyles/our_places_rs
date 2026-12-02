@@ -51,6 +51,9 @@ pub(crate) fn snapshot() -> StayPriceSnapshot {
         total_price: dec!(360.00),
         cancellation_policy: CancellationPolicy::Flexible,
         promo: None,
+        addons_subtotal: dec!(0),
+        taxable_addons_subtotal: dec!(0),
+        addons: vec![],
     }
 }
 
@@ -74,6 +77,7 @@ pub(crate) fn new_request(
             ..BookingMetadata::default()
         },
         expires_at: Utc::now() + Duration::hours(24),
+        selected_addons: Vec::new(),
     }
 }
 
@@ -168,6 +172,10 @@ pub(crate) fn new_hold(listing: Uuid, guest: Uuid, from: NaiveDate, to: NaiveDat
         tax_rate: dec!(0.15),
         exchange_rate: dec!(1),
         promo: None,
+        addons_subtotal: dec!(0),
+        taxable_addons_subtotal: dec!(0),
+        addons: Vec::new(),
+        selected_addons: Vec::new(),
     }
 }
 

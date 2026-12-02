@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM booking_addon\n            WHERE booking_id = $1 AND id = ANY($2)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2cf5b6a32471e5d77e49864c55795b58a34e20313ff0514003d13088b2d0f5ba"
+}

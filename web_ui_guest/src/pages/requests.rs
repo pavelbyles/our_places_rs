@@ -3,14 +3,16 @@
 //! actions on it (proceed to checkout, accept a quote, withdraw).
 
 use chrono::{DateTime, Utc};
+use common::addon::AddonLineCalculation;
 use common::app_client::booking_requests::{
     api_error_code, checkout_booking_request, get_booking_request, my_booking_requests,
     withdraw_booking_request,
 };
 use common::booking_request::{
     BookingRequestList, BookingRequestResponse, EnquiryResponse, EnquiryStatus, PriceBreakdown,
-    RequestRefusal, RequestStatus,
+    RequestRefusal, RequestStatus, RequestedAddonSnapshot,
 };
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use topcoat::{
     Result,
@@ -24,13 +26,13 @@ use topcoat::{
 };
 use uuid::Uuid;
 use web_client::{get_api_client, session::GuestSession};
-use web_ui_common::components::domain::price_breakdown::{
-    PriceBreakdown as BreakdownView, price_breakdown,
-};
+use web_ui_common::components::domain::price_breakdown::{PriceBreakdown as BreakdownView, money};
 
 use super::enquiries::{
     ReplyForm, conversation_panel, friendly_error, load_thread, post_reply, reply_result,
 };
+use crate::addons::pricing_unit_label;
+use crate::quote::{GuestStayQuote, guest_price_breakdown};
 use crate::support::{guest, service_token};
 
 path_param!(id);
@@ -97,6 +99,146 @@ pub fn breakdown_view(price: &PriceBreakdown) -> BreakdownView {
 /// The price the guest would pay now: the live quote's, else as requested.
 fn current_price(r: &BookingRequestResponse) -> &PriceBreakdown {
     r.quote.as_ref().map_or(&r.requested_price, |q| &q.price)
+}
+
+#[derive(Clone)]
+struct RequestedAddonDisplay {
+    id: String,
+    name: String,
+    meta: String,
+    status_label: &'static str,
+    price_label: String,
+    service_date: Option<String>,
+    guest_note: Option<String>,
+}
+
+fn build_requested_addon_displays(
+    requested_addons: &[RequestedAddonSnapshot],
+    priced_addons: &[AddonLineCalculation],
+    currency: &str,
+    has_host_quote: bool,
+) -> Vec<RequestedAddonDisplay> {
+    requested_addons
+        .iter()
+        .map(|req| {
+            let priced = priced_addons
+                .iter()
+                .find(|line| line.listing_addon_id == req.listing_addon_id);
+            let (status_label, price_label) = if req.declined {
+                ("Declined / omitted", "Omitted by host".to_string())
+            } else if let Some(line) = priced {
+                let status = if has_host_quote && req.pricing_unit.is_quote_on_request() {
+                    "Quoted"
+                } else {
+                    "Included"
+                };
+                let mut amount = money(currency, line.line_subtotal);
+                if line.line_tax > Decimal::ZERO {
+                    amount.push_str(&format!(" (+ {} GCT)", money(currency, line.line_tax)));
+                }
+                (status, amount)
+            } else if req.pricing_unit.is_quote_on_request() {
+                ("Requested", "Quote on request".to_string())
+            } else {
+                ("Requested", "Pending host review".to_string())
+            };
+            RequestedAddonDisplay {
+                id: req.listing_addon_id.to_string(),
+                name: req.name.clone(),
+                meta: format!(
+                    "Qty {} · {}",
+                    req.quantity,
+                    pricing_unit_label(req.pricing_unit)
+                ),
+                status_label,
+                price_label,
+                service_date: req.service_date.map(|d| d.to_string()),
+                guest_note: req
+                    .guest_note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string),
+            }
+        })
+        .collect()
+}
+
+/// Renders the requested add-on services section on a guest Request-to-Book detail page.
+#[component]
+pub async fn requested_addons_section(
+    cx: &Cx,
+    /// Requested add-ons attached to the booking request.
+    requested_addons: Vec<RequestedAddonSnapshot>,
+    /// Priced add-on lines from the active price breakdown or host quote.
+    priced_addons: Vec<AddonLineCalculation>,
+    /// Payment currency code.
+    currency: String,
+    /// Whether the host has sent a custom quote.
+    has_host_quote: bool,
+) -> Result<impl View> {
+    let _ = cx;
+    let rows = build_requested_addon_displays(
+        &requested_addons,
+        &priced_addons,
+        &currency,
+        has_host_quote,
+    );
+    Ok(view! {
+        if !rows.is_empty() {
+            <section
+                id="request-addons"
+                aria-labelledby="request-addons-heading"
+                class="space-y-3 rounded-[var(--radius-surface,16px)] border border-border bg-card p-6"
+            >
+                <h2 id="request-addons-heading" class="font-serif text-xl">
+                    "Requested Add-on Services"
+                </h2>
+                <ul class="divide-y divide-border text-sm">
+                    for row in rows {
+                        <li
+                            id=(format!("request-addon-{}", row.id))
+                            class="space-y-1 py-3 first:pt-0 last:pb-0"
+                        >
+                            <div
+                                class="flex flex-wrap items-baseline justify-between gap-2"
+                            >
+                                <div>
+                                    <span class="font-medium">(row.name)</span>
+                                    <span class="ml-2 text-xs text-muted-foreground">
+                                        (row.meta)
+                                    </span>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <span
+                                        data-request-addon-status=""
+                                        class="inline-flex rounded-full border border-border px-2.5 py-0.5 text-xs font-medium"
+                                    >
+                                        (row.status_label)
+                                    </span>
+                                    <span class="font-medium tabular-nums">
+                                        (row.price_label)
+                                    </span>
+                                </div>
+                            </div>
+                            if let Some(date) = row.service_date {
+                                <p class="text-xs text-muted-foreground">
+                                    "Service date: "
+                                    (date)
+                                </p>
+                            }
+                            if let Some(note) = row.guest_note {
+                                <p class="text-xs text-muted-foreground">
+                                    "Note: "
+                                    (note)
+                                </p>
+                            }
+                        </li>
+                    }
+                </ul>
+            </section>
+        }
+    })
 }
 
 #[component]
@@ -332,7 +474,10 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
         .and_then(|q| q.notice)
         .map(|code| notice_message(&code));
     let actions = guest_actions(request.status);
-    let price = breakdown_view(current_price(&request));
+    let active_price = current_price(&request).clone();
+    let guest_quote = GuestStayQuote::from(&active_price);
+    let requested_addons = request.requested_addons.clone();
+    let has_host_quote = request.quote.is_some();
     let promo_dropped = request.promo_applied && request.quote.is_some();
     let id = request.id;
     let reply_action = format!("/requests/{id}/messages");
@@ -427,11 +572,13 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
                     }
                 </section>
             }
-            <div
-                class="rounded-[var(--radius-surface,16px)] border border-border bg-card p-6"
-            >
-                price_breakdown(quote: price)
-            </div>
+            requested_addons_section(
+                requested_addons: requested_addons,
+                priced_addons: active_price.addons,
+                currency: active_price.currency,
+                has_host_quote: has_host_quote
+            )
+            guest_price_breakdown(quote: guest_quote)
             <div class="flex flex-wrap gap-3">
                 for action in actions {
                     match action {
@@ -665,6 +812,8 @@ mod request_pages {
             stay_discount: Decimal::ZERO,
             promo_discount: Decimal::ZERO,
             cleaning_fee: Decimal::ZERO,
+            addons_subtotal: Decimal::ZERO,
+            addons: Vec::new(),
             tax: Decimal::new(9000, 2),
             platform_fee: Decimal::new(3000, 2),
             damage_deposit: Decimal::ZERO,
@@ -675,5 +824,97 @@ mod request_pages {
         assert_eq!(view.discount_amount, None);
         assert_eq!(view.platform_fee, Some(Decimal::new(3000, 2)));
         assert_eq!(view.total_amount, Decimal::new(72000, 2));
+    }
+
+    #[tokio::test]
+    async fn requested_addons_section_renders_requested_quoted_and_declined_statuses()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use chrono::NaiveDate;
+        use common::addon::AddonPricingUnit;
+        use rust_decimal_macros::dec;
+        use topcoat::view::ViewExt;
+
+        let id_quoted = Uuid::now_v7();
+        let id_declined = Uuid::now_v7();
+        let id_open = Uuid::now_v7();
+
+        let requested = vec![
+            RequestedAddonSnapshot {
+                listing_addon_id: id_quoted,
+                catalogue_id: None,
+                name: "Private Chef".to_string(),
+                pricing_unit: AddonPricingUnit::QuoteOnRequest,
+                unit_price_listing: Some(dec!(350.00)),
+                is_taxable: true,
+                quantity: 1,
+                service_date: NaiveDate::from_ymd_opt(2030, 8, 2),
+                guest_note: Some("Vegan <menu>".to_string()),
+                declined: false,
+            },
+            RequestedAddonSnapshot {
+                listing_addon_id: id_declined,
+                catalogue_id: None,
+                name: "Boat Excursion".to_string(),
+                pricing_unit: AddonPricingUnit::QuoteOnRequest,
+                unit_price_listing: None,
+                is_taxable: false,
+                quantity: 2,
+                service_date: None,
+                guest_note: None,
+                declined: true,
+            },
+            RequestedAddonSnapshot {
+                listing_addon_id: id_open,
+                catalogue_id: None,
+                name: "Airport Transfer".to_string(),
+                pricing_unit: AddonPricingUnit::QuoteOnRequest,
+                unit_price_listing: None,
+                is_taxable: false,
+                quantity: 1,
+                service_date: None,
+                guest_note: None,
+                declined: false,
+            },
+        ];
+        let priced = vec![AddonLineCalculation {
+            listing_addon_id: id_quoted,
+            catalogue_id: None,
+            name: "Private Chef".to_string(),
+            pricing_unit: AddonPricingUnit::QuoteOnRequest,
+            unit_price_listing: dec!(350.00),
+            unit_price_payment: dec!(350.00),
+            quantity: 1,
+            nights: 3,
+            guests: 2,
+            service_date: NaiveDate::from_ymd_opt(2030, 8, 2),
+            guest_note: Some("Vegan <menu>".to_string()),
+            is_taxable: true,
+            line_subtotal: dec!(350.00),
+            line_tax: dec!(52.50),
+        }];
+
+        let cx = &Cx::default();
+        let html = view! {
+            requested_addons_section(
+                requested_addons: requested,
+                priced_addons: priced,
+                currency: "USD".to_string(),
+                has_host_quote: true
+            )
+        }
+        .first()
+        .await
+        .map_err(|e| format!("render failed: {e}"))?
+        .render(cx);
+
+        assert!(html.contains("Requested Add-on Services"), "{html}");
+        assert!(html.contains("Quoted"), "{html}");
+        assert!(html.contains("USD $350.00"), "{html}");
+        assert!(html.contains("Declined / omitted"), "{html}");
+        assert!(html.contains("Omitted by host"), "{html}");
+        assert!(html.contains("Quote on request"), "{html}");
+        assert!(html.contains("Vegan &lt;menu&gt;"), "{html}");
+        assert!(!html.contains("Vegan <menu>"), "{html}");
+        Ok(())
     }
 }

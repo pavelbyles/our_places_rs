@@ -166,14 +166,112 @@ pub(super) fn promo_summary(booking: &Booking) -> (Option<String>, Option<Decima
     (code, discount)
 }
 
+/// Loads snapshotted add-on lines for a booking, logging and returning empty on failure
+/// so transactional notifications still proceed.
+async fn booking_addons(
+    pool: &PgPool,
+    booking_id: uuid::Uuid,
+) -> Vec<common::addon::BookingAddonSnapshot> {
+    match db_core::addon::get_booking_addons(pool, booking_id).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::error!(%booking_id, error = ?e, "failed to load booking_addon rows for email");
+            Vec::new()
+        }
+    }
+}
+
+fn guest_email_addons(
+    addons: &[common::addon::BookingAddonSnapshot],
+    currency: &str,
+) -> (Vec<common::email::EmailAddonLine>, Option<String>) {
+    let lines: Vec<common::email::EmailAddonLine> = addons
+        .iter()
+        .map(common::email::EmailAddonLine::from)
+        .collect();
+    let html = common::email::render_addon_lines_html(&lines, currency);
+    let addons_html = if html.is_empty() { None } else { Some(html) };
+    (lines, addons_html)
+}
+
+fn host_email_addons(
+    addons: &[common::addon::BookingAddonSnapshot],
+    exchange_rate: Decimal,
+    currency: &str,
+) -> (Vec<common::email::EmailAddonLine>, Option<String>) {
+    let lines: Vec<common::email::EmailAddonLine> = addons
+        .iter()
+        .map(|a| common::email::EmailAddonLine::converted(a, exchange_rate))
+        .collect();
+    let html = common::email::render_addon_lines_html(&lines, currency);
+    let addons_html = if html.is_empty() { None } else { Some(html) };
+    (lines, addons_html)
+}
+
+fn addon_refund_lines_from_doc(
+    addons: &[common::addon::BookingAddonSnapshot],
+    doc: Option<&db_core::models::TaxDocumentRow>,
+) -> (Option<Decimal>, Vec<common::email::EmailAddonRefundLine>) {
+    let Some(doc) = doc else {
+        return (None, Vec::new());
+    };
+    let resp: common::tax_document::TaxDocumentResponse = doc.clone().into();
+    let doc_addon_items: Vec<&common::tax_document::InvoiceLineItem> = resp
+        .line_items
+        .iter()
+        .filter(|item| item.kind == common::tax_document::InvoiceLineKind::Addon)
+        .collect();
+
+    let mut refunds = Vec::with_capacity(addons.len());
+    let mut doc_idx = 0usize;
+    for addon in addons {
+        let matched = doc_addon_items.get(doc_idx).copied().filter(|item| {
+            item.listing_addon_id == addon.listing_addon_id
+                || item.description.starts_with(&addon.name)
+        });
+        let (refund_amount, refund_tax) = match matched {
+            Some(item) => {
+                doc_idx += 1;
+                (item.total_amount - item.tax_amount, item.tax_amount)
+            }
+            None => (Decimal::ZERO, Decimal::ZERO),
+        };
+        refunds.push(common::email::EmailAddonRefundLine {
+            name: addon.name.clone(),
+            line_subtotal: addon.line_subtotal,
+            refund_amount,
+            refund_tax,
+        });
+    }
+    (Some(resp.addons_subtotal), refunds)
+}
+
 /// What the guest's confirmation email shows. All amounts are after any promo.
+#[allow(dead_code)]
 pub(super) fn guest_confirmation_payload(
     new_b: &Booking,
     listing_name: String,
     guest_name: String,
     receipt_url: String,
 ) -> common::email::BookingConfirmationGuestPayload {
+    guest_confirmation_payload_with_addons(new_b, listing_name, guest_name, receipt_url, &[])
+}
+
+/// What the guest's confirmation email shows, including itemized add-on lines.
+pub(super) fn guest_confirmation_payload_with_addons(
+    new_b: &Booking,
+    listing_name: String,
+    guest_name: String,
+    receipt_url: String,
+    addons: &[common::addon::BookingAddonSnapshot],
+) -> common::email::BookingConfirmationGuestPayload {
     let (promo_code, promo_discount) = promo_summary(new_b);
+    let (addon_lines, addons_html) = guest_email_addons(addons, &new_b.currency);
+    let addons_subtotal = if addon_lines.is_empty() && new_b.addons_subtotal == Decimal::ZERO {
+        None
+    } else {
+        Some(new_b.addons_subtotal)
+    };
     common::email::BookingConfirmationGuestPayload {
         booking_id: new_b.id,
         confirmation_code: new_b.confirmation_code.clone(),
@@ -192,6 +290,9 @@ pub(super) fn guest_confirmation_payload(
         receipt_url: Some(receipt_url),
         promo_code,
         promo_discount,
+        addons_subtotal,
+        addons: addon_lines,
+        addons_html,
     }
 }
 
@@ -200,10 +301,12 @@ pub(super) fn guest_confirmation_payload(
 fn completion_amounts(new_b: &Booking) -> (Decimal, Decimal, Decimal, Decimal) {
     let accommodation_net = new_b.accommodation_net();
     let cleaning_fee = new_b.cleaning_net();
-    let tax_amount = new_b
-        .tax_value
-        .unwrap_or_else(|| ((accommodation_net + cleaning_fee) * new_b.tax_rate).round_dp(2));
-    let total_price = accommodation_net + cleaning_fee + tax_amount + new_b.platform_fee;
+    let tax_amount = new_b.tax_value.unwrap_or_else(|| {
+        ((accommodation_net + cleaning_fee + new_b.taxable_addons_subtotal) * new_b.tax_rate)
+            .round_dp(2)
+    });
+    let total_price =
+        accommodation_net + cleaning_fee + new_b.addons_subtotal + tax_amount + new_b.platform_fee;
     (accommodation_net, cleaning_fee, tax_amount, total_price)
 }
 
@@ -232,6 +335,8 @@ struct HostFigures {
     currency: String,
     promo_code: Option<String>,
     promo_discount: Option<Decimal>,
+    addons_subtotal: Option<Decimal>,
+    exchange_rate: Decimal,
 }
 
 /// The ledger's figures in the ledger's currency, with no figure at all when
@@ -247,12 +352,18 @@ fn host_figures(
             promo_discount: promo_code.as_ref().map(|_| payout.promo_discount_amount),
             promo_code,
             currency: payout.currency,
+            addons_subtotal: (payout.addons_subtotal > Decimal::ZERO
+                || booking.addons_subtotal > Decimal::ZERO)
+                .then_some(payout.addons_subtotal),
+            exchange_rate: payout.exchange_rate,
         },
         None => HostFigures {
             total_payout: None,
             promo_discount: None,
             promo_code,
             currency: booking.currency.clone(),
+            addons_subtotal: None,
+            exchange_rate: Decimal::ONE,
         },
     }
 }
@@ -274,12 +385,14 @@ async fn send_confirmation_emails(pool: &PgPool, recipients: &Recipients, new_b:
         &new_b.confirmation_code,
         1,
     );
+    let addons = booking_addons(pool, new_b.id).await;
 
-    let guest_payload = guest_confirmation_payload(
+    let guest_payload = guest_confirmation_payload_with_addons(
         new_b,
         recipients.listing_name.clone(),
         recipients.guest_name(),
         document_url(new_b, &doc_number),
+        &addons,
     );
     enqueue_email(
         pool,
@@ -291,6 +404,8 @@ async fn send_confirmation_emails(pool: &PgPool, recipients: &Recipients, new_b:
     .await;
 
     let host = host_figures(new_b, booking_payout(pool, new_b).await);
+    let (host_addons, host_addons_html) =
+        host_email_addons(&addons, host.exchange_rate, &host.currency);
     let host_payload = common::email::BookingConfirmationHostPayload {
         booking_id: new_b.id,
         confirmation_code: new_b.confirmation_code.clone(),
@@ -303,6 +418,9 @@ async fn send_confirmation_emails(pool: &PgPool, recipients: &Recipients, new_b:
         host_name: recipients.host_name(),
         promo_code: host.promo_code,
         promo_discount: host.promo_discount,
+        addons_subtotal: host.addons_subtotal,
+        addons: host_addons,
+        addons_html: host_addons_html,
     };
     enqueue_email(
         pool,
@@ -372,6 +490,13 @@ async fn send_cancellation_emails(pool: &PgPool, recipients: &Recipients, new_b:
         }
     };
 
+    let addons = booking_addons(pool, new_b.id).await;
+    let (addons_refund, addon_refunds) = addon_refund_lines_from_doc(&addons, ref_doc.as_ref());
+    let guest_addons_html = {
+        let html = common::email::render_addon_refunds_html(&addon_refunds, &new_b.currency);
+        if html.is_empty() { None } else { Some(html) }
+    };
+
     let (refund_amount, refund_pct, retained_amount) = match ref_doc {
         Some(doc) => (doc.total_amount, doc.refund_pct, doc.retained_amount),
         None => (Decimal::ZERO, Some(Decimal::ZERO), Some(Decimal::ZERO)),
@@ -388,6 +513,9 @@ async fn send_cancellation_emails(pool: &PgPool, recipients: &Recipients, new_b:
         cancellation_policy: format!("{:?}", new_b.cancellation_policy),
         refund_pct,
         retained_amount,
+        addons_refund,
+        addon_refunds,
+        addons_html: guest_addons_html,
     };
     enqueue_email(
         pool,
@@ -399,6 +527,12 @@ async fn send_cancellation_emails(pool: &PgPool, recipients: &Recipients, new_b:
     .await;
 
     let host = cancelled_host_figures(new_b, booking_payout(pool, new_b).await);
+    let (host_addons, host_addons_html) = if host.total_payout.is_some() {
+        host_email_addons(&addons, host.exchange_rate, &host.currency)
+    } else {
+        (Vec::new(), None)
+    };
+    let retained_addons_subtotal = host.total_payout.and(host.addons_subtotal);
     let host_payload = common::email::BookingCancelledHostPayload {
         booking_id: new_b.id,
         confirmation_code: new_b.confirmation_code.clone(),
@@ -408,6 +542,9 @@ async fn send_cancellation_emails(pool: &PgPool, recipients: &Recipients, new_b:
         guest_name: recipients.guest_name(),
         payout_impact: host.total_payout,
         currency: host.currency,
+        retained_addons_subtotal,
+        addons: host_addons,
+        addons_html: host_addons_html,
     };
     enqueue_email(
         pool,
@@ -446,6 +583,15 @@ async fn send_update_emails(
         None => (None, None),
     };
 
+    let addons = booking_addons(pool, new_b.id).await;
+    let (guest_addons, guest_addons_html) = guest_email_addons(&addons, &new_b.currency);
+    let guest_addons_subtotal = if guest_addons.is_empty() && new_b.addons_subtotal == Decimal::ZERO
+    {
+        None
+    } else {
+        Some(new_b.addons_subtotal)
+    };
+
     let guest_payload = common::email::BookingUpdatedGuestPayload {
         booking_id: new_b.id,
         confirmation_code: new_b.confirmation_code.clone(),
@@ -457,6 +603,9 @@ async fn send_update_emails(
         changes_summary: changes_summary.clone(),
         receipt_url,
         balance_due,
+        addons_subtotal: guest_addons_subtotal,
+        addons: guest_addons,
+        addons_html: guest_addons_html,
     };
     enqueue_email(
         pool,
@@ -468,6 +617,8 @@ async fn send_update_emails(
     .await;
 
     let host = host_figures(new_b, booking_payout(pool, new_b).await);
+    let (host_addons, host_addons_html) =
+        host_email_addons(&addons, host.exchange_rate, &host.currency);
     let host_payload = common::email::BookingUpdatedHostPayload {
         booking_id: new_b.id,
         confirmation_code: new_b.confirmation_code.clone(),
@@ -480,6 +631,9 @@ async fn send_update_emails(
         changes_summary,
         promo_code: host.promo_code,
         promo_discount: host.promo_discount,
+        addons_subtotal: host.addons_subtotal,
+        addons: host_addons,
+        addons_html: host_addons_html,
     };
     enqueue_email(
         pool,
@@ -507,6 +661,8 @@ async fn send_completion_email(pool: &PgPool, recipients: &Recipients, new_b: &B
     let invoice_url = document_url(new_b, &invoice_number);
 
     let (accommodation_net, cleaning_fee, tax_amount, total_price) = completion_amounts(new_b);
+    let addons = booking_addons(pool, new_b.id).await;
+    let (guest_addons, guest_addons_html) = guest_email_addons(&addons, &new_b.currency);
 
     let guest_payload = common::email::BookingCompletedGuestPayload {
         booking_id: new_b.id,
@@ -521,6 +677,9 @@ async fn send_completion_email(pool: &PgPool, recipients: &Recipients, new_b: &B
         accommodation_net,
         cleaning_fee,
         tax_amount,
+        addons_subtotal: new_b.addons_subtotal,
+        addons: guest_addons,
+        addons_html: guest_addons_html,
     };
     enqueue_email(
         pool,
@@ -592,6 +751,15 @@ pub(super) async fn dispatch_reservation_change_requested_notification(
         ],
     };
 
+    let addons = booking_addons(pool, booking.id).await;
+    let change_currency = change_req.currency.trim().to_string();
+    let (addon_lines, addons_html) = guest_email_addons(&addons, &change_currency);
+    let addons_subtotal = if addon_lines.is_empty() && booking.addons_subtotal == Decimal::ZERO {
+        None
+    } else {
+        Some(booking.addons_subtotal)
+    };
+
     for (recipient_email, recipient_name, initiator_name, action_url) in targets {
         let payload = common::email::ReservationChangeRequestedPayload {
             booking_id: booking.id,
@@ -610,9 +778,12 @@ pub(super) async fn dispatch_reservation_change_requested_notification(
             previous_total_price: change_req.previous_total_price,
             proposed_total_price: change_req.proposed_total_price,
             balance_due: change_req.balance_due,
-            currency: change_req.currency.trim().to_string(),
+            currency: change_currency.clone(),
             reason: change_req.reason.clone(),
             action_url,
+            addons_subtotal,
+            addons: addon_lines.clone(),
+            addons_html: addons_html.clone(),
         };
         enqueue_email(
             pool,
@@ -687,6 +858,15 @@ pub(super) async fn dispatch_reservation_change_approved_notification(
         ),
     ];
 
+    let addons = booking_addons(pool, booking.id).await;
+    let change_currency = change_req.currency.trim().to_string();
+    let (addon_lines, addons_html) = guest_email_addons(&addons, &change_currency);
+    let addons_subtotal = if addon_lines.is_empty() && booking.addons_subtotal == Decimal::ZERO {
+        None
+    } else {
+        Some(booking.addons_subtotal)
+    };
+
     for (recipient_email, recipient_name) in recipients {
         let payload = common::email::ReservationChangeApprovedPayload {
             booking_id: booking.id,
@@ -700,10 +880,13 @@ pub(super) async fn dispatch_reservation_change_approved_notification(
             number_of_persons: booking.number_of_persons,
             total_price: booking.total_price,
             balance_due: change_req.balance_due,
-            currency: change_req.currency.trim().to_string(),
+            currency: change_currency.clone(),
             settlement_status: change_req.settlement_status.to_string(),
             response_note: change_req.response_note.clone(),
             receipt_url: receipt_url.clone(),
+            addons_subtotal,
+            addons: addon_lines.clone(),
+            addons_html: addons_html.clone(),
         };
         enqueue_email(
             pool,
@@ -848,6 +1031,8 @@ mod tests {
             promo_terms: terms,
             promo_stay_discount: stay,
             promo_cleaning_discount: cleaning,
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -858,6 +1043,8 @@ mod tests {
             currency: "JMD".to_string(),
             net_payout_amount: dec!(129600.00),
             promo_discount_amount: dec!(16000.00),
+            addons_subtotal: Decimal::ZERO,
+            exchange_rate: dec!(160.00),
             pending,
         }
     }
@@ -928,5 +1115,178 @@ mod tests {
             completion_amounts(&booking(true)),
             (dec!(810), dec!(90), dec!(135), dec!(1075.50))
         );
+    }
+
+    #[tokio::test]
+    async fn email_outbox_payloads_itemize_addons_and_html_escape_guest_note() {
+        use crate::apis::authz_tests::{listing, tax_settings, user};
+        use crate::apis::stay_pricing_pin_tests::test_db;
+        use common::addon::{
+            AddonDateMode, AddonLineInput, AddonPricingUnit, CreateListingAddonRequest,
+            calculate_addon_line,
+        };
+        use db_core::models::{BookingStatus, UpdatedBooking, UserRole};
+
+        let test_db = test_db();
+        let pool = test_db.get_pool().await;
+
+        let host_id = user(&pool, UserRole::Host).await;
+        let guest_id = user(&pool, UserRole::Booker).await;
+        let villa_id = listing(&pool, host_id).await;
+
+        sqlx::query(
+            "INSERT INTO currency_exchange_rates (base_currency, target_currency, rate, effective_at)
+             VALUES ('USD', 'JMD', 160.000000, NOW())
+             ON CONFLICT (base_currency, target_currency, effective_at) DO NOTHING",
+        )
+        .execute(&pool)
+        .await
+        .expect("ensure JMD rate");
+
+        let chef = db_core::addon::create_listing_addon(
+            &pool,
+            villa_id,
+            &CreateListingAddonRequest {
+                catalogue_id: None,
+                name: "<b>Private Chef</b>".to_string(),
+                description: "Dinner".to_string(),
+                pricing_unit: AddonPricingUnit::PerStay,
+                unit_price: Some(dec!(200.00)),
+                is_taxable: true,
+                min_quantity: 1,
+                max_quantity: 5,
+                date_mode: AddonDateMode::None,
+                note_prompt: None,
+                sort_order: 1,
+            },
+        )
+        .await
+        .expect("create addon");
+
+        let booking_id = Uuid::now_v7();
+        let code = format!("EM{}", &booking_id.simple().to_string()[26..32]).to_uppercase();
+        sqlx::query(
+            "INSERT INTO booking (
+                id, confirmation_code, guest_id, listing_id, status,
+                date_from, date_to, currency, daily_rate, number_of_persons, total_days,
+                sub_total_price, discount_value, tax_value, fee_breakdown,
+                total_price, cancellation_policy, metadata,
+                cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
+                addons_subtotal, taxable_addons_subtotal, expires_at
+             ) VALUES (
+                $1, $2, $3, $4, 'pending'::booking_status,
+                CURRENT_DATE + 3, CURRENT_DATE + 5, 'USD', 200.00, 2, 2,
+                400.00, 0.00, 97.50, '[]'::jsonb,
+                867.50, 'moderate'::cancellation_policy, '{\"num_adults\": 2}'::jsonb,
+                50.00, 100.00, 20.00, 0.1500, 1.000000,
+                200.00, 200.00, NOW() + INTERVAL '1 hour'
+             )",
+        )
+        .bind(booking_id)
+        .bind(code)
+        .bind(guest_id)
+        .bind(villa_id)
+        .execute(&pool)
+        .await
+        .expect("insert booking");
+
+        let chef_line = calculate_addon_line(&AddonLineInput {
+            listing_addon_id: chef.id,
+            catalogue_id: None,
+            name: chef.name.clone(),
+            pricing_unit: chef.pricing_unit,
+            unit_price_listing: chef.unit_price,
+            quantity: 1,
+            nights: 2,
+            guests: 2,
+            service_date: None,
+            guest_note: Some("<script>alert('xss')</script> Gluten free".to_string()),
+            is_taxable: true,
+            exchange_rate: Decimal::ONE,
+            tax_rate: dec!(0.15),
+        })
+        .expect("calc line");
+
+        let mut tx = pool.begin().await.expect("tx");
+        db_core::addon::insert_booking_addons(&mut tx, booking_id, &[chef_line])
+            .await
+            .expect("insert booking_addon");
+        tx.commit().await.expect("commit");
+
+        let supplier = tax_settings().to_supplier_info();
+        let confirmed = db_core::booking::update_booking(
+            &pool,
+            booking_id,
+            &UpdatedBooking {
+                status: Some(BookingStatus::Confirmed),
+                ..Default::default()
+            },
+            &supplier,
+        )
+        .await
+        .expect("confirm");
+
+        let recipients = Recipients::load(&pool, &confirmed)
+            .await
+            .expect("recipients");
+        send_confirmation_emails(&pool, &recipients, &confirmed).await;
+
+        let cancelled = db_core::booking::update_booking(
+            &pool,
+            booking_id,
+            &UpdatedBooking {
+                status: Some(BookingStatus::Cancelled),
+                ..Default::default()
+            },
+            &supplier,
+        )
+        .await
+        .expect("cancel");
+        send_cancellation_emails(&pool, &recipients, &cancelled).await;
+
+        let rows: Vec<(String, serde_json::Value)> = sqlx::query_as(
+            "SELECT template_id, payload FROM email_outbox
+             WHERE payload->>'booking_id' = $1
+             ORDER BY created_at ASC",
+        )
+        .bind(booking_id.to_string())
+        .fetch_all(&pool)
+        .await
+        .expect("query outbox");
+
+        let (_, gc_payload) = rows
+            .iter()
+            .find(|(t, _)| t == "booking_confirmation_guest")
+            .expect("booking_confirmation_guest");
+        assert_eq!(gc_payload["addons_subtotal"], "200.00");
+        assert_eq!(gc_payload["addons"].as_array().map(Vec::len), Some(1));
+        let addons_html = gc_payload["addons_html"]
+            .as_str()
+            .expect("addons_html present");
+        assert!(!addons_html.contains("<script>"));
+        assert!(!addons_html.contains("<b>Private Chef</b>"));
+        assert!(
+            addons_html.contains("&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt; Gluten free")
+        );
+        assert!(addons_html.contains("&lt;b&gt;Private Chef&lt;/b&gt;"));
+
+        let (_, gcan_payload) = rows
+            .iter()
+            .find(|(t, _)| t == "booking_cancelled_guest")
+            .expect("booking_cancelled_guest");
+        assert_eq!(gcan_payload["addons_refund"], "100.00");
+        assert_eq!(
+            gcan_payload["addon_refunds"].as_array().map(Vec::len),
+            Some(1)
+        );
+        let cancel_html = gcan_payload["addons_html"].as_str().expect("cancel html");
+        assert!(!cancel_html.contains("<b>Private Chef</b>"));
+        assert!(cancel_html.contains("&lt;b&gt;Private Chef&lt;/b&gt;"));
+
+        let (_, hcan_payload) = rows
+            .iter()
+            .find(|(t, _)| t == "booking_cancelled_host")
+            .expect("booking_cancelled_host");
+        assert_eq!(hcan_payload["retained_addons_subtotal"], "100.00");
     }
 }

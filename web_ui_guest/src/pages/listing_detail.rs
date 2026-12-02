@@ -6,6 +6,7 @@ use common::listing_details::{CuratedTestimonial, ServiceAddon, SuiteItem};
 #[cfg(test)]
 use common::models::ListingImageResponse;
 use common::models::{ListingDetails, ListingResponse, ReviewResponse};
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use topcoat::{
     Result,
@@ -126,6 +127,52 @@ struct Loaded {
     currency: Option<String>,
     /// The display currency that had no exchange rate, for the notice.
     no_rate_for: Option<String>,
+    /// Currency code used to render `details.addons` prices.
+    addon_currency: String,
+    /// FX multiplier converting `listing.base_currency` -> `addon_currency`.
+    addon_fx_rate: Option<Decimal>,
+}
+
+/// Resolves the currency and FX rate for `details.addons` when a guest display
+/// currency is active.
+async fn resolve_addon_fx(
+    cx: &Cx,
+    slug: &str,
+    details: &ListingDetails,
+    currency: Option<&str>,
+) -> (String, Option<Decimal>) {
+    let listing_currency = details.listing.base_currency.clone();
+    let Some(target) = currency else {
+        return (listing_currency, Some(Decimal::ONE));
+    };
+    let has_fixed_addons = details
+        .addons
+        .iter()
+        .any(|a| a.is_active && !a.pricing_unit.is_quote_on_request() && a.unit_price.is_some());
+    if !has_fixed_addons {
+        return (target.to_string(), Some(Decimal::ONE));
+    }
+    let Ok(base_details) = get_api_client(cx).get_listing_by_id(slug, None).await else {
+        return (listing_currency, None);
+    };
+    if base_details
+        .listing
+        .base_currency
+        .eq_ignore_ascii_case(target)
+    {
+        return (target.to_string(), Some(Decimal::ONE));
+    }
+    match (
+        base_details.listing.price_per_night,
+        details.listing.price_per_night,
+    ) {
+        (Some(base_ppn), Some(conv_ppn))
+            if base_ppn > Decimal::ZERO && conv_ppn > Decimal::ZERO =>
+        {
+            (target.to_string(), Some(conv_ppn / base_ppn))
+        }
+        _ => (base_details.listing.base_currency, Some(Decimal::ONE)),
+    }
 }
 
 /// The active listing in the guest's display currency. With no exchange rate
@@ -139,31 +186,44 @@ struct Loaded {
 async fn load(cx: &Cx, slug: &str) -> Result<Loaded> {
     let currency = display_currency(cx).await;
     let api = get_api_client(cx);
-    let loaded = match api.get_listing_by_id(slug, currency.as_deref()).await {
-        Ok(details) => Loaded {
-            details,
-            currency,
-            no_rate_for: None,
-        },
+    let mut loaded = match api.get_listing_by_id(slug, currency.as_deref()).await {
+        Ok(details) => {
+            let addon_currency = details.listing.base_currency.clone();
+            Loaded {
+                details,
+                currency,
+                no_rate_for: None,
+                addon_currency,
+                addon_fx_rate: Some(Decimal::ONE),
+            }
+        }
         Err(e) if api_error_code(&e) == Some("FX_RATE_UNAVAILABLE") => {
             tracing::warn!(slug, currency = ?currency, error = %e, "no exchange rate for the display currency; showing the listing's own currency");
             let details = api
                 .get_listing_by_id(slug, None)
                 .await
                 .map_err(|e| listing_error(slug, None, e))?;
+            let addon_currency = details.listing.base_currency.clone();
             Loaded {
                 details,
                 currency: None,
                 no_rate_for: currency,
+                addon_currency,
+                addon_fx_rate: Some(Decimal::ONE),
             }
         }
         Err(e) => return Err(listing_error(slug, currency.as_deref(), e)),
     };
-    if loaded.details.listing.is_active {
-        Ok(loaded)
-    } else {
-        Err(not_found().into())
+    if !loaded.details.listing.is_active {
+        return Err(not_found().into());
     }
+    if loaded.currency.is_some() {
+        let (addon_currency, addon_fx_rate) =
+            resolve_addon_fx(cx, slug, &loaded.details, loaded.currency.as_deref()).await;
+        loaded.addon_currency = addon_currency;
+        loaded.addon_fx_rate = addon_fx_rate;
+    }
+    Ok(loaded)
 }
 
 /// The listing's canonical URL, from its slug: a listing also answers at
@@ -245,6 +305,8 @@ pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
         details,
         currency,
         no_rate_for,
+        addon_currency,
+        addon_fx_rate,
     } = load(cx, slug).await?.clone();
     let structured_data = listing_structured_data(cx, &details);
     let q = stay_query(cx);
@@ -266,12 +328,11 @@ pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
             calendar: calendar,
             quote: breakdown,
             quote_url: quote_url,
-            cta_mode: CtaMode::Live {
-                checkout_href: checkout,
-                enquire_href: enquire,
-            },
+            cta_mode: CtaMode::Live { checkout_href: checkout, enquire_href: enquire },
             no_rate_for: no_rate_for,
             currency: currency,
+            addon_currency: addon_currency,
+            addon_fx_rate: addon_fx_rate,
             default_guests: default_guests
         )
         if let Some(structured_data) = structured_data {
@@ -323,10 +384,7 @@ pub async fn listing_quote(cx: &Cx) -> Result<impl View> {
             slug: slug,
             quote: breakdown,
             mode: mode,
-            cta_mode: CtaMode::Live {
-                checkout_href: href,
-                enquire_href: enquire,
-            },
+            cta_mode: CtaMode::Live { checkout_href: href, enquire_href: enquire },
             rate_unset: rate_unset
         )
     })

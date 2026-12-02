@@ -39,6 +39,10 @@ pub enum ApiError {
     #[error("Stay refused: {0}")]
     StayPricing(common::pricing::PricingError),
 
+    /// Add-on selection, configuration, or pricing validation failed.
+    #[error("Add-on refused: {0}")]
+    AddonValidation(#[from] common::addon::AddonValidationError),
+
     /// Reservation is in a terminal status or dates cannot be modified.
     #[error("Booking not modifiable: {0}")]
     BookingNotModifiable(String),
@@ -72,75 +76,86 @@ impl Debug for ApiError {
     }
 }
 
+fn db_currency_or_promo_status_code(err: &DbError) -> Option<StatusCode> {
+    match err {
+        DbError::CurrencyNotFound(_) => Some(StatusCode::NOT_FOUND),
+        DbError::FxRateUnavailable { .. }
+        | DbError::PromoRefused(_)
+        | DbError::CurrencyUnknown(_)
+        | DbError::CurrencyInactive(_)
+        | DbError::EffectiveAtInPast
+        | DbError::EffectiveAtTooFar
+        | DbError::RateChangeConfirmationRequired { .. } => Some(StatusCode::UNPROCESSABLE_ENTITY),
+        DbError::CurrencyInUse(_)
+        | DbError::CurrencyExists(_)
+        | DbError::RateAlreadyEffective
+        | DbError::RateVersionExists
+        | DbError::PromoCodeExists
+        | DbError::PromoAlreadyDeactivated => Some(StatusCode::CONFLICT),
+        _ => None,
+    }
+}
+
+fn is_db_domain_conflict(err: &DbError) -> bool {
+    matches!(
+        err,
+        DbError::DateUnavailable
+            | DbError::ListingUnavailable
+            | DbError::ListingSlugExists
+            | DbError::BookingNotModifiable(_)
+            | DbError::ChangeRequestAlreadyPending
+            | DbError::HoldExpired
+            | DbError::CalendarFeedLimit
+            | DbError::CalendarFeedDuplicate
+            | DbError::CalendarBlockManagedByFeed
+            | DbError::CalendarBlockDuplicate
+            | DbError::TurnoverStatusConflict { .. }
+    )
+}
+
+fn db_error_status_code(err: &DbError) -> StatusCode {
+    if let Some(status) = db_currency_or_promo_status_code(err) {
+        return status;
+    }
+    if is_db_domain_conflict(err) {
+        return StatusCode::CONFLICT;
+    }
+    match err {
+        DbError::Sqlx(sqlx::Error::RowNotFound) => StatusCode::NOT_FOUND,
+        DbError::ValidationError(_) | DbError::StayInput(_) => StatusCode::BAD_REQUEST,
+        DbError::LockContention(_) => StatusCode::SERVICE_UNAVAILABLE,
+        DbError::CalendarSyncRateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
+        DbError::Forbidden(_) | DbError::TurnoverTransitionForbidden(_) => StatusCode::FORBIDDEN,
+        DbError::RequestRefused(refusal) => {
+            StatusCode::from_u16(refusal.http_status()).unwrap_or(StatusCode::CONFLICT)
+        }
+        DbError::AddonValidation(addon_err) => {
+            StatusCode::from_u16(addon_err.http_status()).unwrap_or(StatusCode::BAD_REQUEST)
+        }
+        // All other database errors are treated as internal server errors.
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 // This is the key implementation that allows Actix Web to convert our errors.
 impl ResponseError for ApiError {
     fn status_code(&self) -> StatusCode {
         match self {
-            ApiError::Database(DbError::Sqlx(sqlx::Error::RowNotFound)) => StatusCode::NOT_FOUND,
-            ApiError::Database(DbError::ValidationError(_) | DbError::StayInput(_)) => {
-                StatusCode::BAD_REQUEST
+            ApiError::Database(err) => db_error_status_code(err),
+            ApiError::ValidationError(_) | ApiError::StayPricing(_) => StatusCode::BAD_REQUEST,
+            ApiError::AddonValidation(err) => {
+                StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::BAD_REQUEST)
             }
-            ApiError::Database(DbError::FxRateUnavailable { .. }) => {
+            ApiError::DateUnavailable
+            | ApiError::BookingNotModifiable(_)
+            | ApiError::ChangeRequestAlreadyPending => StatusCode::CONFLICT,
+            ApiError::PaymentSettlementFailed(_) | ApiError::Unprocessable { .. } => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
-            // Validation errors are always 400 Bad Request
-            ApiError::ValidationError(_) | ApiError::StayPricing(_) => StatusCode::BAD_REQUEST,
-            ApiError::Database(DbError::DateUnavailable) | ApiError::DateUnavailable => {
-                StatusCode::CONFLICT
-            }
-            ApiError::Database(DbError::ListingUnavailable | DbError::ListingSlugExists) => {
-                StatusCode::CONFLICT
-            }
-            ApiError::Database(DbError::BookingNotModifiable(_))
-            | ApiError::BookingNotModifiable(_) => StatusCode::CONFLICT,
-            ApiError::Database(DbError::ChangeRequestAlreadyPending)
-            | ApiError::ChangeRequestAlreadyPending => StatusCode::CONFLICT,
-            ApiError::PaymentSettlementFailed(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            ApiError::Database(DbError::HoldExpired) => StatusCode::CONFLICT,
             ApiError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-            ApiError::Database(DbError::CurrencyNotFound(_)) => StatusCode::NOT_FOUND,
-            ApiError::Database(
-                DbError::CurrencyUnknown(_)
-                | DbError::CurrencyInactive(_)
-                | DbError::EffectiveAtInPast
-                | DbError::EffectiveAtTooFar
-                | DbError::RateChangeConfirmationRequired { .. },
-            ) => StatusCode::UNPROCESSABLE_ENTITY,
-            ApiError::Database(
-                DbError::CurrencyInUse(_)
-                | DbError::CurrencyExists(_)
-                | DbError::RateAlreadyEffective
-                | DbError::RateVersionExists,
-            ) => StatusCode::CONFLICT,
-            ApiError::Database(DbError::LockContention(_)) => StatusCode::SERVICE_UNAVAILABLE,
-            ApiError::Database(DbError::PromoRefused(_)) => StatusCode::UNPROCESSABLE_ENTITY,
-            ApiError::Database(DbError::RequestRefused(refusal)) => {
-                StatusCode::from_u16(refusal.http_status()).unwrap_or(StatusCode::CONFLICT)
-            }
-            ApiError::Database(DbError::PromoCodeExists | DbError::PromoAlreadyDeactivated) => {
-                StatusCode::CONFLICT
-            }
-            ApiError::Database(
-                DbError::CalendarFeedLimit
-                | DbError::CalendarFeedDuplicate
-                | DbError::CalendarBlockManagedByFeed
-                | DbError::CalendarBlockDuplicate,
-            ) => StatusCode::CONFLICT,
-            ApiError::Database(DbError::CalendarSyncRateLimited { .. }) => {
-                StatusCode::TOO_MANY_REQUESTS
-            }
-            ApiError::Database(DbError::Forbidden(_))
-            | ApiError::Database(DbError::TurnoverTransitionForbidden(_)) => StatusCode::FORBIDDEN,
-            ApiError::Database(DbError::TurnoverStatusConflict { .. }) => StatusCode::CONFLICT,
-            // All other database errors are likely internal server errors.
-            ApiError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            // A generic internal error.
-            ApiError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
-            // Feature disabled error is 403 Forbidden
-            ApiError::FeatureDisabled(_) => StatusCode::FORBIDDEN,
             ApiError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
-            ApiError::Unprocessable { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            ApiError::FeatureDisabled(_) | ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
+            ApiError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -165,6 +180,13 @@ impl ResponseError for ApiError {
                 HttpResponse::build(self.status_code()).json(serde_json::json!({
                     "code": refusal.code(),
                     "message": refusal.message(),
+                }))
+            }
+            ApiError::AddonValidation(err) | ApiError::Database(DbError::AddonValidation(err)) => {
+                tracing::warn!(code = err.code(), "add-on request refused");
+                HttpResponse::build(self.status_code()).json(serde_json::json!({
+                    "code": err.code(),
+                    "message": err.to_string(),
                 }))
             }
             ApiError::Database(DbError::HoldExpired) => {
@@ -614,6 +636,60 @@ mod error_mapping_tests {
                 ApiError::Database(DbError::RateVersionExists),
                 StatusCode::CONFLICT,
                 "RATE_VERSION_EXISTS",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::QuoteRequired(
+                    uuid::Uuid::nil(),
+                )),
+                StatusCode::BAD_REQUEST,
+                "ADDON_QUOTE_REQUIRED",
+            ),
+            (
+                ApiError::Database(DbError::AddonValidation(
+                    common::addon::AddonValidationError::AddonChanged(uuid::Uuid::nil()),
+                )),
+                StatusCode::CONFLICT,
+                "ADDON_CHANGED",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::DuplicateAddon(
+                    uuid::Uuid::nil(),
+                )),
+                StatusCode::BAD_REQUEST,
+                "DUPLICATE_ADDON",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::InvalidQuantity {
+                    quantity: 0,
+                    min: 1,
+                    max: 5,
+                }),
+                StatusCode::BAD_REQUEST,
+                "INVALID_ADDON_QUANTITY",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::InvalidServiceDate(
+                    "bad date",
+                )),
+                StatusCode::BAD_REQUEST,
+                "INVALID_ADDON_SERVICE_DATE",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::InvalidNote),
+                StatusCode::BAD_REQUEST,
+                "INVALID_ADDON_NOTE",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::Unavailable(
+                    uuid::Uuid::nil(),
+                )),
+                StatusCode::BAD_REQUEST,
+                "ADDON_UNAVAILABLE",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::AmountOverflow),
+                StatusCode::BAD_REQUEST,
+                "ADDON_AMOUNT_OVERFLOW",
             ),
         ];
 

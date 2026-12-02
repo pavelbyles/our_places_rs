@@ -87,6 +87,9 @@ pub enum DbError {
     /// An enquiry or request action was refused (#105).
     #[error("Request refused: {0}")]
     RequestRefused(common::booking_request::RequestRefusal),
+    /// An add-on selection, configuration, or pricing check failed validation.
+    #[error("Add-on validation error: {0}")]
+    AddonValidation(#[from] common::addon::AddonValidationError),
     /// The listing already has the maximum number of calendar feeds.
     #[error("This listing already has the maximum number of calendars")]
     CalendarFeedLimit,

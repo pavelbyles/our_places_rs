@@ -1,6 +1,6 @@
 # Architecture — Our Places (`our_places_rs`)
 
-Last updated: 2026-10-31
+Last updated: 2026-12-02
 
 ## 1. Summary & Architectural Goals
 
@@ -83,7 +83,7 @@ Dependency rules:
 | **`common/`** | lib | Domain DTOs, `rust_decimal` pricing and cancellation math, availability rules, tax documents, reference data (`reference.rs`), exchange-rate and GCS/geocode helpers, a typed HTTP client (`app_client/`, one module per API area) used by `web_client`. | — |
 | **`db_core/`** | lib + bins | SQLx entities and compile-time checked queries, migrations (`db_core/migrations/`), seeds, connection pool. | `common` |
 | **`app_api/api_core/`** | lib | Shared Actix pieces: `ApiError`, JWT extractors (HS256), server startup, `/actuator` health and Prometheus metrics, tracing, the email outbox publisher, settings loader. `calendar/`: the SSRF-guarded feed fetcher and the sync orchestration shared by listing_api and the calendar job. | `common`, `db_core` |
-| **`app_api/listing_api/`** | bin | Listings, search, price overrides, Nominatim geocoding, V4 signed upload URLs, images. Server-side listing ownership checks (`authz`). Calendar sync routes: feeds, "Sync now", blocks, conflicts, overview and the `.ics` export. | `api_core`, `common`, `db_core` |
+| **`app_api/listing_api/`** | bin | Listings, search, price overrides, add-on catalogue and listing add-ons, Nominatim geocoding, V4 signed upload URLs, images. Server-side listing ownership checks (`authz`). Calendar sync routes: feeds, "Sync now", blocks, conflicts, overview and the `.ics` export. | `api_core`, `common`, `db_core` |
 | **`app_api/calendar_sync_job/`** | bin | Cloud Run Job: syncs every due imported calendar, releases unstarted claims at its 9-minute deadline, republishes stuck calendar emails. | `api_core`, `common`, `db_core` |
 | **`app_api/booking_api/`** | bin | Holds and bookings, availability, change requests, cancellation quotes, messaging, host ledger and payouts, tax documents, internal cron sweeps. | `api_core`, `common`, `db_core` |
 | **`app_api/user_api/`** | bin | Registration, login, email verification, profiles, user slugs, admin user management. | `api_core`, `common`, `db_core` |
@@ -92,7 +92,7 @@ Dependency rules:
 | **`web_client/`** | lib | UI-free API client, typed sessions, route guards, short-lived HS256 user JWTs. Adds the service account's Google ID token to every API call. | `common` |
 | **`web_ui_common/`** | lib | Shared Topcoat components (DaisyUI v5 / Tailwind v4), theme tokens, guest and admin shells, security headers (CSP), asset bundler used by the Docker builds. | `web_client`, `common` |
 | **`web_ui_guest/`** | bin | Guest portal: home, search, listing detail, checkout, bookings, change requests, messages, documents, reviews, profile, policy pages. | `web_ui_common`, `web_client`, `common` |
-| **`web_ui_admin/`** | bin | Admin and host portal: dashboard, listings and photos, pricing, bookings, users, payouts, promo codes, exchange rates. | `web_ui_common`, `web_client`, `common` |
+| **`web_ui_admin/`** | bin | Admin and host portal: dashboard, listings and photos, add-on catalogue and listing add-ons, pricing, bookings, users, payouts, promo codes, exchange rates. | `web_ui_common`, `web_client`, `common` |
 
 ### 3.1. Module layout of the largest modules
 
@@ -230,7 +230,7 @@ Base currency (listing price) --exchange rate--> Payment currency (guest) --GCT-
 ```
 
 1. **Base nightly rate**: comes from `listing.price_per_night`, or a matching `listing_price_overrides` row. Overlapping override date ranges are rejected by a GiST `EXCLUDE` constraint.
-2. **Price the stay**: `BookingCalculator` builds the total in typed steps: seasonal nights plus extra-guest fees → weekly/monthly discount → cleaning fee and deposit → promo code → tax → platform fee → total. The type-state makes the promo step impossible to skip. Tax is charged on the stay and cleaning fee after the promo. The guest platform fee is 5% of the stay after the promo. Neither the platform fee, the refundable deposit nor GCT is discounted. Quotes and holds share `stay_pricing::price_stay`, so they can't disagree, and the listing page and checkout show its total. Its promo-free steps are `common::pricing::price_before_promo`, which listing search also uses for card totals, and `common/testdata/stay_pricing_golden.json` holds both services to the same figures. Dates in the past (by the Jamaica date) and stays over `application.max_stay_nights` are refused with a 400 `INVALID_STAY_DATES`, and stays too large for the booking's money columns with a 400.
+2. **Price the stay**: `BookingCalculator` builds the total in typed steps: seasonal nights plus extra-guest fees → weekly/monthly discount → cleaning fee and deposit → promo code → add-ons → tax → platform fee → total. The type-state makes the promo step impossible to skip. Fixed-price add-on services (`listing_addon`, priced in `listing.base_currency` across `per_stay`, `per_night`, `per_person`, `per_person_per_night`, `per_trip`, or host-quoted `quote_on_request`) are converted using the booking's single locked `exchange_rate` and split into `taxable_addons_subtotal` and `non_taxable_addons_subtotal`. Tax (GCT) is charged on the stay, cleaning fee after the promo, and taxable add-ons (`line_tax` reconciles deterministically to the last taxable add-on line). The guest platform fee is 5% of the stay after the promo (add-ons excluded). Neither the platform fee, the refundable deposit, add-ons, nor GCT is discounted by promo codes. Quotes and holds share `stay_pricing::price_stay`, so they can't disagree, and the listing page and checkout show its total. Its promo-free steps are `common::pricing::price_before_promo`, which listing search also uses for card totals, and `common/testdata/stay_pricing_golden.json` holds both services to the same figures. Dates in the past (by the Jamaica date) and stays over `application.max_stay_nights` are refused with a 400 `INVALID_STAY_DATES`, and stays too large for the booking's money columns with a 400.
 3. **Convert currency**: the result is converted with `db_core::exchange_rate::get_rate`, the single, effective-dated lookup: the latest explicit `base → target` row with `effective_at <= at`, otherwise the latest `target → base` row inverted to 6 dp (banker's rounding, in Rust). There is never a fallback rate or currency: a missing pair is `422 FX_RATE_UNAVAILABLE`. Every caller states a `RateUse`:
    - `NewQuote` (listing search and detail, checkout hold): retired pairs are ignored (also as a derived source) and both currencies must be active.
    - `Settlement` (payout at confirmation, reservation-change payout, tax-document JMD rate, booking display): history is honoured even after retirement or deactivation.
@@ -252,15 +252,15 @@ Base currency (listing price) --exchange rate--> Payment currency (guest) --GCT-
 
 ### 4.2.1. Host Payout
 
-There is one formula, `common::pricing::host_gross`. The host funds every promo discount:
+There is one formula, `common::pricing::host_gross_with_addons` (`common::pricing::host_gross` delegates with zero add-ons). The host funds every promo discount:
 
 ```
-gross      = round((accommodation net of discounts + cleaning fee net of promo) × host rate)
+gross      = round((accommodation net of discounts + cleaning fee net of promo + addons_subtotal) × host rate)
 commission = round(gross × commission_pct)
 net        = max(0, gross − commission)
 ```
 
-On a cancellation the cleaning fee is refunded in full, so a retained payout is accommodation only. It returns the booking's ledger row to `pending`. A payout already `processing`, `paid` or `refunded` isn't changed, and a warning is logged.
+On a cancellation the cleaning fee is refunded in full, while each add-on is refunded by the stay's cancellation percentage (`accommodation_refund_pct`, or 100% on host cancellation), so a retained payout includes the retained share of both accommodation and add-ons. It returns the booking's ledger row to `pending`. A payout already `processing`, `paid` or `refunded` isn't changed, and a warning is logged.
 
 ### 4.2.2. Promo Codes
 
@@ -290,7 +290,7 @@ Hosts can name a photo (`listing_image.name`, nullable, ≤ 80 characters) throu
 
 ### 4.3.1. Structured Listing Content (#122)
 
-The listing page's host-edited sections live in `listing.listing_details` (JSONB), typed by `common::listing_details::StructuredListingDetails`: highlights ribbon, amenity groups, suites, staff & services, house policies, nearby places and guestbook quotes. `validate_listing_details` runs in the admin form and again in `listing_api` on create and update (400 with `INVALID_RIBBON`, `INVALID_AMENITY_GROUPS`, `INVALID_SUITES`, `INVALID_STAFF_SERVICES`, `INVALID_POLICIES`, `INVALID_NEARBY` or `INVALID_TESTIMONIALS`). The guest page parses each section on its own: a malformed section is logged and left out, an empty one is hidden with its nav link, and a missing ribbon falls back to bedrooms / bathrooms / max guests. Spec: [`spec-122`](specs/spec-122-feat-ui-improvements.md).
+The listing page's host-edited sections live in `listing.listing_details` (JSONB), typed by `common::listing_details::StructuredListingDetails`: highlights ribbon, amenity groups, suites, staff & services, house policies, nearby places and guestbook quotes. `validate_listing_details` runs in the admin form and again in `listing_api` on create and update (400 with `INVALID_RIBBON`, `INVALID_AMENITY_GROUPS`, `INVALID_SUITES`, `INVALID_STAFF_SERVICES`, `INVALID_POLICIES`, `INVALID_NEARBY` or `INVALID_TESTIMONIALS`). The guest page parses each section on its own: a malformed section is logged and left out, an empty one is hidden with its nav link, and a missing ribbon falls back to bedrooms / bathrooms / max guests. Spec: [`spec-122`](specs/spec-122-feat-ui-improvements.md). `Concierge add-ons` in `listing_detail_view` renders active `listing_addon` rows ([`spec-104`](specs/spec-104-feat-add-on-services-on-listings.md)) when configured, falling back to `staff_services.addons` in `listing_details` otherwise.
 
 ### 4.4. Transactional Email (Outbox)
 

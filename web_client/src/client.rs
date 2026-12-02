@@ -1,13 +1,23 @@
 use chrono::NaiveDate;
+use common::addon::{
+    AddonCatalogueDto, CreateAddonCatalogueRequest, CreateListingAddonRequest, ListingAddonDto,
+    UpdateAddonCatalogueRequest, UpdateListingAddonRequest,
+};
+use common::booking_request::{
+    BookingRequestResponse, CreateBookingRequestBody, PriceBreakdown, QuoteRequestBody,
+};
 use common::models::{
     BookingMessageResponse, BookingMessagesWrapper, BookingResponse, CreateBookingMessageRequest,
-    CreateSessionRequest, ListingDetails, ListingResponse, LoginRequest, MarkMessagesReadResponse,
-    NewBookingRequest, NewUserRequest, PriceOverride, ResendVerificationRequest, ReviewResponse,
-    SessionResponse, UpdateUserRequest, UpdatedBookingRequest, UserResponse, VerifyRequest,
+    CreateReservationChangeRequest, CreateSessionRequest, ListingDetails, ListingResponse,
+    LoginRequest, MarkMessagesReadResponse, NewBookingRequest, NewUserRequest, PriceOverride,
+    QuoteReservationChangeRequest, ResendVerificationRequest, ReservationChangeQuoteRequest,
+    ReservationChangeQuoteResponse, ReservationChangeRequestResponse,
+    RespondReservationChangeRequest, ReviewResponse, SessionResponse, StayQuoteRequest,
+    StayQuoteResponse, UpdateUserRequest, UpdatedBookingRequest, UserResponse, VerifyRequest,
 };
 
 pub use common::app_client::{ListingSearchParams, ListingSearchRefusal};
-use common::app_client::{booking_api_audience, user_api_audience};
+use common::app_client::{booking_api_audience, listing_api_audience, user_api_audience};
 use common::http_client::AuthenticatedClient;
 use common::turnover::{
     CreateManualTurnoverRequest, CreateTurnoverCommentRequest, InviteStaffRequest,
@@ -613,11 +623,372 @@ impl TopcoatApiClient {
         id: Uuid,
         jwt: &str,
     ) -> Result<common::cancellation::RefundQuote, UserCallError> {
-        let url = format!(
+        self.get_cancellation_quote_for(jwt, id, None).await
+    }
+
+    /// Fetches a booking's cancellation refund quote (including itemized
+    /// `addon_refunds`), optionally overriding `cancelled_by` (`"guest"` or
+    /// `"host"`).
+    pub async fn get_cancellation_quote_for(
+        &self,
+        jwt: &str,
+        id: Uuid,
+        cancelled_by: Option<&str>,
+    ) -> Result<common::cancellation::RefundQuote, UserCallError> {
+        let mut url = format!(
             "{}/api/v1/bookings/{id}/cancellation-quote",
             self.booking_api_url
         );
-        get_json_as(&self.client, &url, &booking_api_audience(), jwt).await
+        if let Some(initiator) = cancelled_by.map(str::trim).filter(|s| !s.is_empty()) {
+            url.push_str(&format!("?cancelled_by={}", encode_query_value(initiator)));
+        }
+        get_api_json(&self.client, &url, &booking_api_audience(), Some(jwt)).await
+    }
+
+    /// Cancels a booking as the user who owns `jwt`, optionally specifying
+    /// `cancelled_by` (`"guest"` or `"host"`).
+    pub async fn cancel_booking(
+        &self,
+        jwt: &str,
+        booking_id: Uuid,
+        cancelled_by: Option<&str>,
+    ) -> Result<BookingResponse, UserCallError> {
+        let url = format!("{}/api/v1/bookings/{booking_id}", self.booking_api_url);
+        let req = UpdatedBookingRequest {
+            status: Some("cancelled".to_string()),
+            cancelled_by: cancelled_by
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            ..Default::default()
+        };
+        send_api_json(
+            &self.client,
+            reqwest::Method::PATCH,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+            &req,
+        )
+        .await
+    }
+}
+
+impl TopcoatApiClient {
+    /// Lists global add-on catalogue items (`listing_api` `GET /api/v1/addon-catalogue`).
+    pub async fn list_addon_catalogue(
+        &self,
+        jwt: &str,
+        include_inactive: bool,
+    ) -> Result<Vec<AddonCatalogueDto>, UserCallError> {
+        let url = if include_inactive {
+            format!(
+                "{}/api/v1/addon-catalogue?include_inactive=true",
+                self.listing_api_url
+            )
+        } else {
+            format!("{}/api/v1/addon-catalogue", self.listing_api_url)
+        };
+        get_api_json(&self.client, &url, &listing_api_audience(), Some(jwt)).await
+    }
+
+    /// Creates a new global add-on catalogue entry (`listing_api` `POST /api/v1/admin/addon-catalogue`).
+    pub async fn create_addon_catalogue(
+        &self,
+        jwt: &str,
+        req: &CreateAddonCatalogueRequest,
+    ) -> Result<AddonCatalogueDto, UserCallError> {
+        let url = format!("{}/api/v1/admin/addon-catalogue", self.listing_api_url);
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &listing_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Updates or soft-deactivates a global add-on catalogue entry (`listing_api` `PATCH /api/v1/admin/addon-catalogue/{id}`).
+    pub async fn update_addon_catalogue(
+        &self,
+        jwt: &str,
+        id: Uuid,
+        req: &UpdateAddonCatalogueRequest,
+    ) -> Result<AddonCatalogueDto, UserCallError> {
+        let url = format!("{}/api/v1/admin/addon-catalogue/{id}", self.listing_api_url);
+        send_api_json(
+            &self.client,
+            reqwest::Method::PATCH,
+            &url,
+            &listing_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Lists add-on services configured on a listing (`listing_api` `GET /api/v1/listings/{id}/addons`).
+    pub async fn list_listing_addons(
+        &self,
+        listing_id: Uuid,
+        jwt: Option<&str>,
+        include_inactive: bool,
+    ) -> Result<Vec<ListingAddonDto>, UserCallError> {
+        let url = if include_inactive {
+            format!(
+                "{}/api/v1/listings/{listing_id}/addons?include_inactive=true",
+                self.listing_api_url
+            )
+        } else {
+            format!(
+                "{}/api/v1/listings/{listing_id}/addons",
+                self.listing_api_url
+            )
+        };
+        get_api_json(&self.client, &url, &listing_api_audience(), jwt).await
+    }
+
+    /// Attaches a catalogue-backed or custom add-on service to a listing (`listing_api` `POST /api/v1/listings/{id}/addons`).
+    pub async fn create_listing_addon(
+        &self,
+        jwt: &str,
+        listing_id: Uuid,
+        req: &CreateListingAddonRequest,
+    ) -> Result<ListingAddonDto, UserCallError> {
+        let url = format!(
+            "{}/api/v1/listings/{listing_id}/addons",
+            self.listing_api_url
+        );
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &listing_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Updates a listing add-on scoped to `(listing_id, addon_id)` (`listing_api` `PATCH /api/v1/listings/{id}/addons/{addon_id}`).
+    pub async fn update_listing_addon(
+        &self,
+        jwt: &str,
+        listing_id: Uuid,
+        addon_id: Uuid,
+        req: &UpdateListingAddonRequest,
+    ) -> Result<ListingAddonDto, UserCallError> {
+        let url = format!(
+            "{}/api/v1/listings/{listing_id}/addons/{addon_id}",
+            self.listing_api_url
+        );
+        send_api_json(
+            &self.client,
+            reqwest::Method::PATCH,
+            &url,
+            &listing_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Quotes a stay (including promo code and selected `addons`) for the signed-in guest
+    /// (`booking_api` `POST /api/v1/bookings/quote`).
+    pub async fn signed_in_quote(
+        &self,
+        jwt: &str,
+        req: &StayQuoteRequest,
+    ) -> Result<StayQuoteResponse, UserCallError> {
+        let url = format!("{}/api/v1/bookings/quote", self.booking_api_url);
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Places a pending booking hold (including selected `addons`) as the signed-in guest
+    /// (`booking_api` `POST /api/v1/bookings`), preserving structured `ApiRejection` codes.
+    pub async fn create_booking_as(
+        &self,
+        jwt: &str,
+        req: &NewBookingRequest,
+    ) -> Result<BookingResponse, UserCallError> {
+        let url = format!("{}/api/v1/bookings", self.booking_api_url);
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Submits a Request-to-Book (including `addons`, such as `quote_on_request` items)
+    /// (`booking_api` `POST /api/v1/booking-requests`).
+    pub async fn create_booking_request(
+        &self,
+        jwt: &str,
+        req: &CreateBookingRequestBody,
+    ) -> Result<BookingRequestResponse, UserCallError> {
+        let url = format!("{}/api/v1/booking-requests", self.booking_api_url);
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Sends a custom quote (with per-line `addon_quotes`) on a Request-to-Book
+    /// (`booking_api` `POST /api/v1/booking-requests/{id}/quote`).
+    pub async fn quote_booking_request(
+        &self,
+        jwt: &str,
+        request_id: Uuid,
+        req: &QuoteRequestBody,
+    ) -> Result<BookingRequestResponse, UserCallError> {
+        let url = format!(
+            "{}/api/v1/booking-requests/{request_id}/quote",
+            self.booking_api_url
+        );
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Previews a custom quote (with per-line `addon_quotes`) without sending it
+    /// (`booking_api` `POST /api/v1/booking-requests/{id}/quote-preview`).
+    pub async fn preview_booking_request_quote(
+        &self,
+        jwt: &str,
+        request_id: Uuid,
+        req: &QuoteRequestBody,
+    ) -> Result<PriceBreakdown, UserCallError> {
+        let url = format!(
+            "{}/api/v1/booking-requests/{request_id}/quote-preview",
+            self.booking_api_url
+        );
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Quotes a proposed reservation change including `addons_delta`
+    /// (`booking_api` `POST /api/v1/bookings/{id}/change-quote`).
+    pub async fn quote_reservation_change_as(
+        &self,
+        jwt: &str,
+        booking_id: Uuid,
+        req: &ReservationChangeQuoteRequest,
+    ) -> Result<ReservationChangeQuoteResponse, UserCallError> {
+        let url = format!(
+            "{}/api/v1/bookings/{booking_id}/change-quote",
+            self.booking_api_url
+        );
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Submits a reservation change request including `addons_delta`
+    /// (`booking_api` `POST /api/v1/bookings/{id}/change-requests`).
+    pub async fn create_reservation_change_request_as(
+        &self,
+        jwt: &str,
+        booking_id: Uuid,
+        req: &CreateReservationChangeRequest,
+    ) -> Result<ReservationChangeRequestResponse, UserCallError> {
+        let url = format!(
+            "{}/api/v1/bookings/{booking_id}/change-requests",
+            self.booking_api_url
+        );
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Quotes `quote_on_request` add-on lines on a `pending_host_quote` reservation change request
+    /// (`booking_api` `POST /api/v1/bookings/{id}/change-requests/{req_id}/quote`).
+    pub async fn quote_change_request(
+        &self,
+        jwt: &str,
+        booking_id: Uuid,
+        request_id: Uuid,
+        req: &QuoteReservationChangeRequest,
+    ) -> Result<ReservationChangeRequestResponse, UserCallError> {
+        let url = format!(
+            "{}/api/v1/bookings/{booking_id}/change-requests/{request_id}/quote",
+            self.booking_api_url
+        );
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Accepts and settles a `quoted_pending_guest` reservation change request as the booking guest
+    /// (`booking_api` `POST /api/v1/bookings/{id}/change-requests/{req_id}/accept`).
+    pub async fn accept_quoted_change_request(
+        &self,
+        jwt: &str,
+        booking_id: Uuid,
+        request_id: Uuid,
+    ) -> Result<ReservationChangeRequestResponse, UserCallError> {
+        let url = format!(
+            "{}/api/v1/bookings/{booking_id}/change-requests/{request_id}/accept",
+            self.booking_api_url
+        );
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+            &RespondReservationChangeRequest::default(),
+        )
+        .await
     }
 }
 
@@ -1266,6 +1637,17 @@ pub(crate) async fn service_request(
         .map_err(UserCallError::Identity)
 }
 
+/// Sends a GET (optionally authenticated by `jwt`) and decodes structured API rejections.
+async fn get_api_json<T: serde::de::DeserializeOwned>(
+    client: &AuthenticatedClient,
+    url: &str,
+    audience: &str,
+    jwt: Option<&str>,
+) -> Result<T, UserCallError> {
+    let request = service_request(client, reqwest::Method::GET, url, audience, jwt).await?;
+    decode_api(request.send().await?).await
+}
+
 /// Sends a JSON body (optionally authenticated by `jwt`) and decodes structured API rejections.
 pub(crate) async fn send_api_json<B: serde::Serialize + ?Sized, T: serde::de::DeserializeOwned>(
     client: &AuthenticatedClient,
@@ -1488,6 +1870,880 @@ mod get_listing_by_id_at_tests {
             })
             .await;
         assert!(matches!(err, Err(super::UserCallError::Unauthorized)));
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod addon_client_tests {
+    //! Unit tests for typed add-on service client methods across `listing_api`
+    //! and `booking_api` (wiremock, zero live servers).
+
+    use super::{TopcoatApiClient, UserCallError};
+    use chrono::{DateTime, NaiveDate, Utc};
+    use common::addon::{
+        AddonDateMode, AddonPricingUnit, CreateAddonCatalogueRequest, CreateListingAddonRequest,
+        SelectedAddonInput, UpdateAddonCatalogueRequest, UpdateListingAddonRequest,
+    };
+    use common::booking_request::{AddonQuoteInput, CreateBookingRequestBody, QuoteRequestBody};
+    use common::http_client::{AuthenticatedClient, TokenProvider};
+    use common::models::{
+        CreateReservationChangeRequest, NewBookingRequest, QuoteReservationChangeRequest,
+        ReservationChangeAddonDelta, ReservationChangeAddonQuoteInput,
+        ReservationChangeQuoteRequest, ReservationChangeStatus, StayQuoteRequest,
+    };
+    use rust_decimal_macros::dec;
+    use std::sync::Arc;
+    use uuid::Uuid;
+    use wiremock::matchers::{
+        body_json, header, method, path, query_param, query_param_is_missing,
+    };
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const JWT: &str = "user-jwt-token";
+    const ID_TOKEN: &str = "service-id-token";
+
+    struct FixedIdToken;
+
+    #[async_trait::async_trait]
+    impl TokenProvider for FixedIdToken {
+        async fn get_token(&self, _audience: &str) -> anyhow::Result<String> {
+            Ok(ID_TOKEN.to_string())
+        }
+    }
+
+    fn client_for(server: &MockServer) -> TopcoatApiClient {
+        TopcoatApiClient::new(
+            AuthenticatedClient::with_token_provider(Arc::new(FixedIdToken)),
+            server.uri(),
+            server.uri(),
+            server.uri(),
+        )
+    }
+
+    fn sample_date(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap_or(NaiveDate::MIN)
+    }
+
+    fn sample_timestamp() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_767_225_600, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+    }
+
+    fn sample_catalogue_json(id: Uuid, is_active: bool) -> serde_json::Value {
+        let ts = sample_timestamp();
+        serde_json::json!({
+            "id": id,
+            "slug": "airport_transfer",
+            "name": "Airport Transfer",
+            "description": "Private van from MBJ",
+            "default_pricing_unit": "per_trip",
+            "default_is_taxable": true,
+            "is_active": is_active,
+            "sort_order": 1,
+            "created_at": ts,
+            "updated_at": ts
+        })
+    }
+
+    fn sample_listing_addon_json(id: Uuid, listing_id: Uuid) -> serde_json::Value {
+        let ts = sample_timestamp();
+        serde_json::json!({
+            "id": id,
+            "listing_id": listing_id,
+            "catalogue_id": null,
+            "name": "Private Chef",
+            "description": "3-course Jamaican dinner",
+            "pricing_unit": "per_person_per_night",
+            "unit_price": "75.00",
+            "is_taxable": true,
+            "min_quantity": 1,
+            "max_quantity": 4,
+            "date_mode": "optional",
+            "note_prompt": "Dietary preferences",
+            "is_active": true,
+            "sort_order": 2,
+            "created_at": ts,
+            "updated_at": ts
+        })
+    }
+
+    fn sample_booking_json(
+        booking_id: Uuid,
+        listing_id: Uuid,
+        guest_id: Uuid,
+        status: &str,
+    ) -> serde_json::Value {
+        let ts = sample_timestamp();
+        serde_json::json!({
+            "id": booking_id,
+            "confirmation_code": "OP-ADDON1",
+            "guest_id": guest_id,
+            "listing_id": listing_id,
+            "status": status,
+            "date_from": "2027-03-10",
+            "date_to": "2027-03-13",
+            "currency": "USD",
+            "daily_rate": "200.00",
+            "number_of_persons": 2,
+            "total_days": 3,
+            "sub_total_price": "600.00",
+            "discount_value": null,
+            "tax_value": "105.00",
+            "total_price": "835.00",
+            "cancellation_policy": "flexible",
+            "metadata": {
+                "num_adults": 2,
+                "num_children": 0,
+                "num_infants": 0,
+                "num_pets": 0,
+                "message_to_host": null,
+                "estimated_arrival_time": null,
+                "is_business_trip": false
+            },
+            "addons_subtotal": "100.00",
+            "taxable_addons_subtotal": "100.00",
+            "addons": [{
+                "id": Uuid::now_v7(),
+                "booking_id": booking_id,
+                "listing_addon_id": Uuid::now_v7(),
+                "catalogue_id": null,
+                "name": "Airport Transfer",
+                "pricing_unit": "per_trip",
+                "unit_price_listing": "100.00",
+                "unit_price_payment": "100.00",
+                "quantity": 1,
+                "nights": 3,
+                "guests": 2,
+                "service_date": "2027-03-10",
+                "guest_note": "Flight AA123",
+                "is_taxable": true,
+                "line_subtotal": "100.00",
+                "line_tax": "15.00",
+                "created_at": ts
+            }],
+            "created_at": ts,
+            "updated_at": ts
+        })
+    }
+
+    fn sample_change_snapshot_json(addon_id: Uuid) -> serde_json::Value {
+        serde_json::json!({
+            "daily_rate": "200.00",
+            "total_days": 3,
+            "extra_guests": 0,
+            "extra_guest_fee_per_night": "0.00",
+            "extra_guest_fee_total": "0.00",
+            "sub_total_price": "600.00",
+            "discount_value": null,
+            "discounted_subtotal": "600.00",
+            "cleaning_fee": "0.00",
+            "promo_stay_discount": "0.00",
+            "promo_cleaning_discount": "0.00",
+            "cleaning_net": "0.00",
+            "promo_retained": false,
+            "promo_lost_reason": null,
+            "addons_subtotal": "150.00",
+            "taxable_addons_subtotal": "150.00",
+            "addons": [{
+                "listing_addon_id": addon_id,
+                "catalogue_id": null,
+                "name": "Private Chef",
+                "pricing_unit": "quote_on_request",
+                "unit_price_listing": "150.00",
+                "unit_price_payment": "150.00",
+                "quantity": 1,
+                "nights": 3,
+                "guests": 2,
+                "service_date": "2027-03-11",
+                "guest_note": null,
+                "is_taxable": true,
+                "line_subtotal": "150.00",
+                "line_tax": "22.50"
+            }],
+            "damage_deposit": "0.00",
+            "platform_fee": "30.00",
+            "tax_rate": "0.15",
+            "tax_value": "112.50",
+            "fee_breakdown": [],
+            "total_price": "892.50",
+            "host_gross_amount": "750.00",
+            "host_platform_fee_amount": "75.00",
+            "host_net_payout_amount": "675.00"
+        })
+    }
+
+    fn sample_change_request_json(
+        id: Uuid,
+        booking_id: Uuid,
+        listing_id: Uuid,
+        addon_id: Uuid,
+        status: &str,
+    ) -> serde_json::Value {
+        let ts = sample_timestamp();
+        serde_json::json!({
+            "id": id,
+            "booking_id": booking_id,
+            "listing_id": listing_id,
+            "initiated_by_id": Uuid::now_v7(),
+            "initiated_by_role": "guest",
+            "status": status,
+            "previous_date_from": "2027-03-10",
+            "previous_date_to": "2027-03-13",
+            "proposed_date_from": "2027-03-10",
+            "proposed_date_to": "2027-03-13",
+            "previous_number_of_persons": 2,
+            "proposed_number_of_persons": 2,
+            "proposed_num_adults": 2,
+            "proposed_num_children": 0,
+            "proposed_num_infants": 0,
+            "proposed_num_pets": 0,
+            "currency": "USD",
+            "previous_total_price": "720.00",
+            "proposed_total_price": "892.50",
+            "balance_due": "172.50",
+            "previous_net_payout": "540.00",
+            "proposed_net_payout": "675.00",
+            "host_payout_delta": "135.00",
+            "pricing_snapshot": sample_change_snapshot_json(addon_id),
+            "addons_delta": [{
+                "action": "add",
+                "listing_addon_id": addon_id,
+                "quantity": 1,
+                "service_date": "2027-03-11",
+                "guest_note": null,
+                "expected_unit_price": null,
+                "expected_is_taxable": null,
+                "quoted_unit_price": "150.00",
+                "declined": false
+            }],
+            "requires_host_quote": true,
+            "quote_expires_at": ts,
+            "settlement_status": "not_required",
+            "gateway_reference": null,
+            "reason": "Add chef dinner",
+            "responder_id": null,
+            "response_note": null,
+            "responded_at": null,
+            "expires_at_date": "2027-03-09",
+            "created_at": ts,
+            "updated_at": ts
+        })
+    }
+
+    #[tokio::test]
+    async fn addon_catalogue_crud_and_errors() -> Result<(), Box<dyn std::error::Error>> {
+        let server = MockServer::start().await;
+        let client = client_for(&server);
+        let cat_id = Uuid::now_v7();
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/addon-catalogue"))
+            .and(query_param_is_missing("include_inactive"))
+            .and(header(
+                "x-forwarded-authorization",
+                format!("Bearer {JWT}").as_str(),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(vec![sample_catalogue_json(cat_id, true)]),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/addon-catalogue"))
+            .and(query_param("include_inactive", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(vec![
+                sample_catalogue_json(cat_id, true),
+                sample_catalogue_json(Uuid::now_v7(), false),
+            ]))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let active = client.list_addon_catalogue(JWT, false).await?;
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].slug, "airport_transfer");
+
+        let all = client.list_addon_catalogue(JWT, true).await?;
+        assert_eq!(all.len(), 2);
+        assert!(!all[1].is_active);
+
+        let create_req = CreateAddonCatalogueRequest {
+            slug: "airport_transfer".to_string(),
+            name: "Airport Transfer".to_string(),
+            description: "Private van from MBJ".to_string(),
+            default_pricing_unit: AddonPricingUnit::PerTrip,
+            default_is_taxable: true,
+            sort_order: 1,
+        };
+        Mock::given(method("POST"))
+            .and(path("/api/v1/admin/addon-catalogue"))
+            .and(body_json(&create_req))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(sample_catalogue_json(cat_id, true)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let created = client.create_addon_catalogue(JWT, &create_req).await?;
+        assert_eq!(created.id, cat_id);
+
+        let update_req = UpdateAddonCatalogueRequest {
+            is_active: Some(false),
+            ..Default::default()
+        };
+        Mock::given(method("PATCH"))
+            .and(path(format!("/api/v1/admin/addon-catalogue/{cat_id}")))
+            .and(body_json(&update_req))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(sample_catalogue_json(cat_id, false)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let updated = client
+            .update_addon_catalogue(JWT, cat_id, &update_req)
+            .await?;
+        assert!(!updated.is_active);
+
+        let forbidden_id = Uuid::now_v7();
+        Mock::given(method("PATCH"))
+            .and(path(format!(
+                "/api/v1/admin/addon-catalogue/{forbidden_id}"
+            )))
+            .respond_with(ResponseTemplate::new(403))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let err = client
+            .update_addon_catalogue(JWT, forbidden_id, &update_req)
+            .await;
+        assert!(matches!(err, Err(UserCallError::Unauthorized)));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn listing_addons_public_manager_and_errors() -> Result<(), Box<dyn std::error::Error>> {
+        let server = MockServer::start().await;
+        let client = client_for(&server);
+        let listing_id = Uuid::now_v7();
+        let addon_id = Uuid::now_v7();
+
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/listings/{listing_id}/addons")))
+            .and(query_param_is_missing("include_inactive"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(vec![sample_listing_addon_json(addon_id, listing_id)]),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let public_addons = client.list_listing_addons(listing_id, None, false).await?;
+        assert_eq!(public_addons.len(), 1);
+        assert_eq!(public_addons[0].unit_price, Some(dec!(75.00)));
+
+        let create_req = CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Private Chef".to_string(),
+            description: "3-course Jamaican dinner".to_string(),
+            pricing_unit: AddonPricingUnit::PerPersonPerNight,
+            unit_price: Some(dec!(75.00)),
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 4,
+            date_mode: AddonDateMode::Optional,
+            note_prompt: Some("Dietary preferences".to_string()),
+            sort_order: 2,
+        };
+        Mock::given(method("POST"))
+            .and(path(format!("/api/v1/listings/{listing_id}/addons")))
+            .and(body_json(&create_req))
+            .respond_with(
+                ResponseTemplate::new(201)
+                    .set_body_json(sample_listing_addon_json(addon_id, listing_id)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let created = client
+            .create_listing_addon(JWT, listing_id, &create_req)
+            .await?;
+        assert_eq!(created.id, addon_id);
+
+        let update_req = UpdateListingAddonRequest {
+            unit_price: Some(dec!(85.00)),
+            ..Default::default()
+        };
+        Mock::given(method("PATCH"))
+            .and(path(format!(
+                "/api/v1/listings/{listing_id}/addons/{addon_id}"
+            )))
+            .and(body_json(&update_req))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let missing = client
+            .update_listing_addon(JWT, listing_id, addon_id, &update_req)
+            .await;
+        assert!(matches!(missing, Err(UserCallError::NotFound)));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn quote_hold_and_request_to_book_with_addons() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let server = MockServer::start().await;
+        let client = client_for(&server);
+        let listing_id = Uuid::now_v7();
+        let guest_id = Uuid::now_v7();
+        let addon_id = Uuid::now_v7();
+        let booking_id = Uuid::now_v7();
+        let req_id = Uuid::now_v7();
+
+        let quote_req = StayQuoteRequest {
+            listing_id,
+            check_in: sample_date(2027, 3, 10),
+            check_out: sample_date(2027, 3, 13),
+            guests: 2,
+            currency: Some("USD".to_string()),
+            promo_code: None,
+            addons: vec![SelectedAddonInput {
+                listing_addon_id: addon_id,
+                quantity: 1,
+                service_date: Some(sample_date(2027, 3, 10)),
+                guest_note: Some("Flight AA123".to_string()),
+                expected_unit_price: Some(dec!(100.00)),
+                expected_is_taxable: Some(true),
+            }],
+        };
+
+        Mock::given(method("POST"))
+            .and(path("/api/v1/bookings/quote"))
+            .and(body_json(&quote_req))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "nights": 3,
+                "currency": "USD",
+                "effective_nightly_rate": "200.00",
+                "subtotal": "600.00",
+                "stay_discount": "0.00",
+                "promo": null,
+                "promo_refusal": null,
+                "cleaning_fee": "0.00",
+                "addons_subtotal": "100.00",
+                "addons": [{
+                    "listing_addon_id": addon_id,
+                    "catalogue_id": null,
+                    "name": "Airport Transfer",
+                    "pricing_unit": "per_trip",
+                    "unit_price_listing": "100.00",
+                    "unit_price_payment": "100.00",
+                    "quantity": 1,
+                    "nights": 3,
+                    "guests": 2,
+                    "service_date": "2027-03-10",
+                    "guest_note": "Flight AA123",
+                    "is_taxable": true,
+                    "line_subtotal": "100.00",
+                    "line_tax": "15.00"
+                }],
+                "tax_amount": "105.00",
+                "platform_fee": "30.00",
+                "damage_deposit": "0.00",
+                "total_amount": "835.00"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let quote = client.signed_in_quote(JWT, &quote_req).await?;
+        assert_eq!(quote.addons_subtotal, dec!(100.00));
+        assert_eq!(quote.addons.len(), 1);
+        assert_eq!(quote.addons[0].line_tax, dec!(15.00));
+
+        let hold_req = NewBookingRequest {
+            guest_id,
+            listing_id,
+            check_in: sample_date(2027, 3, 10),
+            check_out: sample_date(2027, 3, 13),
+            num_adults: 2,
+            num_children: 0,
+            num_infants: 0,
+            num_pets: 0,
+            message_to_host: None,
+            estimated_arrival_time: None,
+            is_business_trip: false,
+            business_company_name: None,
+            business_tax_id: None,
+            currency: "USD".to_string(),
+            agreed_cancellation_policy: "flexible".to_string(),
+            promo_code: None,
+            addons: quote_req.addons.clone(),
+        };
+
+        Mock::given(method("POST"))
+            .and(path("/api/v1/bookings"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
+                "code": "ADDON_CHANGED",
+                "message": "Add-on price or taxability changed; please refresh your quote."
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let drift = client.create_booking_as(JWT, &hold_req).await;
+        assert!(matches!(
+            &drift,
+            Err(UserCallError::Api(r)) if r.status == 409 && r.code == "ADDON_CHANGED"
+        ));
+
+        let server_ok = MockServer::start().await;
+        let client_ok = client_for(&server_ok);
+        Mock::given(method("POST"))
+            .and(path("/api/v1/bookings"))
+            .and(body_json(&hold_req))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(sample_booking_json(
+                    booking_id, listing_id, guest_id, "pending",
+                )),
+            )
+            .expect(1)
+            .mount(&server_ok)
+            .await;
+        let booking = client_ok.create_booking_as(JWT, &hold_req).await?;
+        assert_eq!(booking.addons_subtotal, dec!(100.00));
+        assert_eq!(booking.addons.len(), 1);
+
+        let rtb_req = CreateBookingRequestBody {
+            listing_id,
+            check_in: sample_date(2027, 3, 10),
+            check_out: sample_date(2027, 3, 13),
+            num_adults: 2,
+            num_children: 0,
+            num_infants: 0,
+            num_pets: 0,
+            message: None,
+            estimated_arrival_time: None,
+            is_business_trip: false,
+            business_company_name: None,
+            business_tax_id: None,
+            currency: "USD".to_string(),
+            agreed_cancellation_policy: "flexible".to_string(),
+            promo_code: None,
+            enquiry_id: None,
+            addons: vec![SelectedAddonInput {
+                listing_addon_id: addon_id,
+                quantity: 1,
+                service_date: None,
+                guest_note: None,
+                expected_unit_price: None,
+                expected_is_taxable: None,
+            }],
+        };
+
+        let ts = sample_timestamp();
+        let rtb_resp = serde_json::json!({
+            "id": req_id,
+            "conversation_id": Uuid::now_v7(),
+            "listing_id": listing_id,
+            "guest_id": guest_id,
+            "enquiry_id": null,
+            "origin": "guest_request",
+            "status": "quoted",
+            "check_in": "2027-03-10",
+            "check_out": "2027-03-13",
+            "guests": 2,
+            "requested_price": {
+                "currency": "USD",
+                "nights": 3,
+                "nightly_rate": "200.00",
+                "subtotal": "600.00",
+                "stay_discount": "0.00",
+                "promo_discount": "0.00",
+                "cleaning_fee": "0.00",
+                "addons_subtotal": "0.00",
+                "addons": [],
+                "tax": "90.00",
+                "platform_fee": "30.00",
+                "damage_deposit": "0.00",
+                "total": "720.00"
+            },
+            "promo_applied": false,
+            "quote": null,
+            "expires_at": ts,
+            "first_response_at": null,
+            "decline_reason": null,
+            "decline_note": null,
+            "booking_id": null,
+            "requested_addons": [{
+                "listing_addon_id": addon_id,
+                "catalogue_id": null,
+                "name": "Private Chef",
+                "pricing_unit": "quote_on_request",
+                "unit_price_listing": null,
+                "is_taxable": true,
+                "quantity": 1,
+                "service_date": null,
+                "guest_note": null,
+                "declined": false
+            }],
+            "created_at": ts
+        });
+
+        Mock::given(method("POST"))
+            .and(path("/api/v1/booking-requests"))
+            .and(body_json(&rtb_req))
+            .respond_with(ResponseTemplate::new(201).set_body_json(rtb_resp.clone()))
+            .expect(1)
+            .mount(&server_ok)
+            .await;
+
+        let created_rtb = client_ok.create_booking_request(JWT, &rtb_req).await?;
+        assert_eq!(created_rtb.requested_addons.len(), 1);
+
+        let host_quote = QuoteRequestBody {
+            stay_price: dec!(600.00),
+            terms: "Chef included".to_string(),
+            cancellation_policy: None,
+            addon_quotes: vec![AddonQuoteInput {
+                listing_addon_id: addon_id,
+                unit_price: Some(dec!(180.00)),
+                declined: false,
+            }],
+        };
+
+        Mock::given(method("POST"))
+            .and(path(format!("/api/v1/booking-requests/{req_id}/quote")))
+            .and(body_json(&host_quote))
+            .respond_with(ResponseTemplate::new(200).set_body_json(rtb_resp))
+            .expect(1)
+            .mount(&server_ok)
+            .await;
+
+        let quoted = client_ok
+            .quote_booking_request(JWT, req_id, &host_quote)
+            .await?;
+        assert_eq!(quoted.id, req_id);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reservation_change_and_cancellation_addon_flows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let server = MockServer::start().await;
+        let client = client_for(&server);
+        let booking_id = Uuid::now_v7();
+        let listing_id = Uuid::now_v7();
+        let guest_id = Uuid::now_v7();
+        let addon_id = Uuid::now_v7();
+        let change_id = Uuid::now_v7();
+
+        let delta = vec![ReservationChangeAddonDelta::Add {
+            listing_addon_id: addon_id,
+            quantity: 1,
+            service_date: Some(sample_date(2027, 3, 11)),
+            guest_note: None,
+            expected_unit_price: None,
+            expected_is_taxable: None,
+            quoted_unit_price: None,
+            declined: false,
+        }];
+
+        let change_quote_req = ReservationChangeQuoteRequest {
+            addons_delta: delta.clone(),
+            ..Default::default()
+        };
+        Mock::given(method("POST"))
+            .and(path(format!("/api/v1/bookings/{booking_id}/change-quote")))
+            .and(body_json(&change_quote_req))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "booking_id": booking_id,
+                "previous_date_from": "2027-03-10",
+                "previous_date_to": "2027-03-13",
+                "proposed_date_from": "2027-03-10",
+                "proposed_date_to": "2027-03-13",
+                "previous_number_of_persons": 2,
+                "proposed_number_of_persons": 2,
+                "proposed_num_adults": 2,
+                "proposed_num_children": 0,
+                "proposed_num_infants": 0,
+                "proposed_num_pets": 0,
+                "currency": "USD",
+                "previous_total_price": "720.00",
+                "proposed_total_price": "892.50",
+                "balance_due": "172.50",
+                "previous_net_payout": "540.00",
+                "proposed_net_payout": "675.00",
+                "host_payout_delta": "135.00",
+                "pricing_snapshot": sample_change_snapshot_json(addon_id),
+                "promo_outcome": { "status": "none" },
+                "addons_delta": delta,
+                "requires_host_quote": true,
+                "expires_at_date": "2027-03-09"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let change_quote = client
+            .quote_reservation_change_as(JWT, booking_id, &change_quote_req)
+            .await?;
+        assert!(change_quote.requires_host_quote);
+        assert_eq!(change_quote.pricing_snapshot.addons_subtotal, dec!(150.00));
+
+        let create_change_req = CreateReservationChangeRequest {
+            reason: Some("Add chef dinner".to_string()),
+            addons_delta: delta,
+            ..Default::default()
+        };
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/api/v1/bookings/{booking_id}/change-requests"
+            )))
+            .and(body_json(&create_change_req))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(sample_change_request_json(
+                    change_id,
+                    booking_id,
+                    listing_id,
+                    addon_id,
+                    "pending_host_quote",
+                )),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let created_change = client
+            .create_reservation_change_request_as(JWT, booking_id, &create_change_req)
+            .await?;
+        assert_eq!(
+            created_change.status,
+            ReservationChangeStatus::PendingHostQuote
+        );
+
+        let host_change_quote = QuoteReservationChangeRequest {
+            addon_quotes: vec![ReservationChangeAddonQuoteInput {
+                listing_addon_id: addon_id,
+                unit_price: Some(dec!(150.00)),
+                declined: false,
+            }],
+            response_note: Some("Confirmed".to_string()),
+        };
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/api/v1/bookings/{booking_id}/change-requests/{change_id}/quote"
+            )))
+            .and(body_json(&host_change_quote))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(sample_change_request_json(
+                    change_id,
+                    booking_id,
+                    listing_id,
+                    addon_id,
+                    "quoted_pending_guest",
+                )),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let quoted_change = client
+            .quote_change_request(JWT, booking_id, change_id, &host_change_quote)
+            .await?;
+        assert_eq!(
+            quoted_change.status,
+            ReservationChangeStatus::QuotedPendingGuest
+        );
+
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/api/v1/bookings/{booking_id}/change-requests/{change_id}/accept"
+            )))
+            .and(body_json(serde_json::json!({ "response_note": null })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(sample_change_request_json(
+                    change_id, booking_id, listing_id, addon_id, "approved",
+                )),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let accepted_change = client
+            .accept_quoted_change_request(JWT, booking_id, change_id)
+            .await?;
+        assert_eq!(accepted_change.status, ReservationChangeStatus::Approved);
+
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/api/v1/bookings/{booking_id}/cancellation-quote"
+            )))
+            .and(query_param("cancelled_by", "host"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "policy_pct": "1",
+                "accommodation_refund": "600.00",
+                "cleaning_refund": "0.00",
+                "deposit_refund": "0.00",
+                "addons_refund": "100.00",
+                "tax_refund": "105.00",
+                "platform_fee_refund": "30.00",
+                "addon_refunds": [{
+                    "listing_addon_id": addon_id,
+                    "name": "Airport Transfer",
+                    "line_subtotal": "100.00",
+                    "line_tax": "15.00",
+                    "refund_amount": "100.00",
+                    "refund_tax": "15.00"
+                }],
+                "refund_total": "835.00",
+                "retained_total": "0.00"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let cancel_quote = client
+            .get_cancellation_quote_for(JWT, booking_id, Some("host"))
+            .await?;
+        assert_eq!(cancel_quote.addons_refund, dec!(100.00));
+        assert_eq!(cancel_quote.addon_refunds.len(), 1);
+        assert_eq!(cancel_quote.addon_refunds[0].refund_tax, dec!(15.00));
+
+        Mock::given(method("PATCH"))
+            .and(path(format!("/api/v1/bookings/{booking_id}")))
+            .and(body_json(serde_json::json!({
+                "status": "cancelled",
+                "metadata": null,
+                "door_access_code": null,
+                "date_from": null,
+                "date_to": null,
+                "number_of_persons": null,
+                "cancelled_by": "host"
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(sample_booking_json(
+                    booking_id,
+                    listing_id,
+                    guest_id,
+                    "cancelled",
+                )),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let cancelled = client.cancel_booking(JWT, booking_id, Some("host")).await?;
+        assert_eq!(cancelled.status, "cancelled");
 
         Ok(())
     }

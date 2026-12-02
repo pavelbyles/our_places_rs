@@ -126,6 +126,7 @@ pub(super) fn request_response(
         decline_reason: request.decline_reason,
         decline_note: request.decline_note.clone(),
         booking_id: request.booking_id,
+        requested_addons: request.requested_addons.0.clone(),
         created_at: request.created_at,
     }
 }
@@ -174,6 +175,11 @@ pub(super) async fn create_booking_request(
     if let Some(message) = &body.message {
         check_user_text(message)?;
     }
+    for addon in &body.addons {
+        if let Some(note) = &addon.guest_note {
+            check_user_text(note)?;
+        }
+    }
     caller(pool.get_ref(), &claims).await?;
 
     let listing = load_listing(pool.get_ref(), body.listing_id).await?;
@@ -216,6 +222,7 @@ pub(super) async fn create_booking_request(
             today: stay_today(),
             locked_rate: None,
             stay_override: None,
+            addons: &[],
         },
     )
     .await?;
@@ -264,6 +271,7 @@ pub(super) async fn create_booking_request(
                 business_tax_id: body.business_tax_id,
             },
             expires_at,
+            selected_addons: body.addons,
         },
     )
     .await
@@ -555,9 +563,19 @@ pub(super) async fn checkout_booking_request(
                     Subject::Request(*id),
                     None,
                 );
+                let addons = if converted.request.requested_addons.0.is_empty() {
+                    Vec::new()
+                } else {
+                    db_core::addon::get_booking_addons(pool.get_ref(), converted.booking.id)
+                        .await
+                        .map_err(ApiError::Database)?
+                };
                 return Ok(respond(
                     &req,
-                    Payload::Item(api_core::models::map_booking_to_response(converted.booking)),
+                    Payload::Item(api_core::models::map_booking_with_addons_to_response(
+                        converted.booking,
+                        addons,
+                    )),
                     |_| (),
                     actix_web::http::StatusCode::CREATED,
                 ));
@@ -616,6 +634,7 @@ pub(super) async fn price_quote(
             today: stay_today(),
             locked_rate: stay.locked_rate,
             stay_override: Some(body.stay_price),
+            addons: &[],
         },
     )
     .await?;
@@ -638,6 +657,31 @@ fn request_quote_stay(request: &DbBookingRequest) -> QuoteStay<'_> {
         locked_rate: Some(request.price_snapshot.0.exchange_rate),
         policy: request.price_snapshot.0.cancellation_policy,
     }
+}
+
+async fn price_request_quote(
+    pool: &PgPool,
+    settings: &Settings,
+    request: &DbBookingRequest,
+    body: &QuoteRequestBody,
+) -> Result<StayPriceSnapshot, ApiError> {
+    let base_snapshot = price_quote(pool, settings, request_quote_stay(request), body).await?;
+    if request.requested_addons.0.is_empty() && body.addon_quotes.is_empty() {
+        return Ok(base_snapshot);
+    }
+    let (recomputed, _) =
+        db_request::resolve_and_price_quote_addons(db_request::QuoteAddonResolutionInput {
+            snapshot: &base_snapshot,
+            requested_addons: &request.requested_addons.0,
+            addon_quotes: &body.addon_quotes,
+            check_in: request.date_from,
+            check_out: request.date_to,
+            guests: request.number_of_persons,
+            exchange_rate: request.price_snapshot.0.exchange_rate,
+            tax_rate: request.price_snapshot.0.tax_rate,
+        })
+        .map_err(ApiError::Database)?;
+    Ok(recomputed)
 }
 
 #[tracing::instrument(skip_all, fields(request_id = %id))]
@@ -664,13 +708,7 @@ pub(super) async fn preview_quote(
     body.validate().map_err(ApiError::ValidationError)?;
     let (detail, role) = authorize_request_party(pool.get_ref(), &claims, *id).await?;
     role.host_side_actor(claims.sub)?;
-    let snapshot = price_quote(
-        pool.get_ref(),
-        &settings,
-        request_quote_stay(&detail.request),
-        &body,
-    )
-    .await?;
+    let snapshot = price_request_quote(pool.get_ref(), &settings, &detail.request, &body).await?;
     Ok(respond(
         &req,
         Payload::Item(PriceBreakdown::from(&snapshot)),
@@ -689,7 +727,7 @@ pub(super) async fn preview_quote(
         (status = 201, description = "Quote sent; the dates are held until it expires", body = BookingRequestResponse),
         (status = 400, description = "INVALID_QUOTE_PRICE or invalid terms"),
         (status = 403, description = "NOT_REQUEST_PARTY"),
-        (status = 409, description = "REQUEST_NOT_OPEN, REQUEST_EXPIRED, QUOTE_EXPIRED or LISTING_UNAVAILABLE")
+        (status = 409, description = "REQUEST_NOT_OPEN, REQUEST_EXPIRED, QUOTE_EXPIRED, QUOTE_SUPERSEDED or LISTING_UNAVAILABLE")
     )
 )]
 /// The host or an admin sends a custom quote on a request. The quote drops
@@ -705,14 +743,8 @@ pub(super) async fn send_quote(
     body.validate().map_err(ApiError::ValidationError)?;
     let (detail, role) = authorize_request_party(pool.get_ref(), &claims, *id).await?;
     let actor = role.host_side_actor(claims.sub)?;
-    let snapshot = price_quote(
-        pool.get_ref(),
-        &settings,
-        request_quote_stay(&detail.request),
-        &body,
-    )
-    .await?;
-    let sent = db_request::send_quote(
+    let snapshot = price_request_quote(pool.get_ref(), &settings, &detail.request, &body).await?;
+    let sent = db_request::send_quote_with_addons(
         pool.get_ref(),
         *id,
         actor,
@@ -721,6 +753,10 @@ pub(super) async fn send_quote(
             terms: &body.terms,
             snapshot,
             valid_hours: settings.application.quote_valid_hours,
+        },
+        db_request::QuoteAddonOptions {
+            addon_quotes: &body.addon_quotes,
+            expected_quote_id: Some(detail.request.current_quote_id),
         },
     )
     .await

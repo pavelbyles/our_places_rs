@@ -604,6 +604,10 @@ mod redemption {
             tax_rate: dec!(0.1500),
             exchange_rate: Decimal::ONE,
             promo,
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
+            addons: Vec::new(),
+            selected_addons: Vec::new(),
         }
     }
 

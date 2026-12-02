@@ -133,6 +133,13 @@ fn convert_booking_amounts(booking: &mut BookingResponse, rate: Decimal, target:
     booking.damage_deposit = booking.damage_deposit.map(|f| (f * rate).round_dp(2));
     booking.platform_fee = booking.platform_fee.map(|f| (f * rate).round_dp(2));
     booking.promo_discount = (booking.promo_discount * rate).round_dp(2);
+    booking.addons_subtotal = (booking.addons_subtotal * rate).round_dp(2);
+    booking.taxable_addons_subtotal = (booking.taxable_addons_subtotal * rate).round_dp(2);
+    for addon in &mut booking.addons {
+        addon.unit_price_payment = (addon.unit_price_payment * rate).round_dp(2);
+        addon.line_subtotal = (addon.line_subtotal * rate).round_dp(2);
+        addon.line_tax = (addon.line_tax * rate).round_dp(2);
+    }
     booking.currency = target.trim().to_ascii_uppercase();
 }
 
@@ -332,6 +339,8 @@ mod rate_tests;
 mod request_api_tests;
 #[cfg(test)]
 mod request_notification_tests;
+#[cfg(test)]
+mod reservation_change_addon_tests;
 #[cfg(test)]
 mod stay_override_tests;
 #[cfg(test)]

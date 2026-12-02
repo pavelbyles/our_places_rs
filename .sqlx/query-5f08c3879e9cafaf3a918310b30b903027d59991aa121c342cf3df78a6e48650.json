@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE reservation_change_request\n        SET status = 'cancelled'::reservation_change_status,\n            updated_at = NOW()\n        WHERE booking_id = $1\n          AND status IN (\n              'pending'::reservation_change_status,\n              'pending_host_quote'::reservation_change_status,\n              'quoted_pending_guest'::reservation_change_status\n          )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5f08c3879e9cafaf3a918310b30b903027d59991aa121c342cf3df78a6e48650"
+}
