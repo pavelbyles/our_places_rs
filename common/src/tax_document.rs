@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::addon::{AddonLineCalculation, AddonPricingUnit, BookingAddonSnapshot};
+use crate::cancellation::AddonRefundLine;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -92,6 +94,17 @@ pub enum InvoiceTaxCategory {
     Exempt,
 }
 
+/// Semantic category of an [`InvoiceLineItem`].
+#[derive(Debug, Default, Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum InvoiceLineKind {
+    /// Accommodation, cleaning fee, platform fee, or damage deposit.
+    #[default]
+    Stay,
+    /// Optional guest add-on service.
+    Addon,
+}
+
 /// An itemized line item on a tax document.
 #[derive(Debug, Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq)]
 pub struct InvoiceLineItem {
@@ -117,6 +130,132 @@ pub struct InvoiceLineItem {
     #[serde(with = "rust_decimal::serde::str")]
     #[schema(value_type = String, example = "172.50")]
     pub total_amount: Decimal,
+    /// Whether this line represents a stay charge or an add-on service.
+    #[serde(default)]
+    pub kind: InvoiceLineKind,
+    /// Source listing add-on identifier when `kind == InvoiceLineKind::Addon`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_addon_id: Option<Uuid>,
+}
+
+struct AddonInvoiceSource<'a> {
+    listing_addon_id: Option<Uuid>,
+    name: &'a str,
+    pricing_unit: AddonPricingUnit,
+    unit_price_payment: Decimal,
+    quantity: i32,
+    nights: i32,
+    guests: i32,
+    is_taxable: bool,
+    line_subtotal: Decimal,
+    line_tax: Decimal,
+}
+
+fn build_addon_invoice_line(src: AddonInvoiceSource<'_>, tax_rate: Decimal) -> InvoiceLineItem {
+    let units_i64 = match src.pricing_unit {
+        AddonPricingUnit::PerStay
+        | AddonPricingUnit::PerTrip
+        | AddonPricingUnit::QuoteOnRequest => i64::from(src.quantity.max(1)),
+        AddonPricingUnit::PerNight => i64::from(src.nights.max(1)) * i64::from(src.quantity.max(1)),
+        AddonPricingUnit::PerPerson => {
+            i64::from(src.guests.max(1)) * i64::from(src.quantity.max(1))
+        }
+        AddonPricingUnit::PerPersonPerNight => {
+            i64::from(src.guests.max(1))
+                * i64::from(src.nights.max(1))
+                * i64::from(src.quantity.max(1))
+        }
+    };
+
+    let exact_units = u32::try_from(units_i64)
+        .ok()
+        .filter(|&u| Decimal::from(u) * src.unit_price_payment == src.line_subtotal);
+
+    let (description, quantity, unit_price) = match exact_units {
+        Some(units) => (src.name.to_string(), units, src.unit_price_payment),
+        None => (format!("{} ({units_i64}x)", src.name), 1, src.line_subtotal),
+    };
+
+    let (tax_category, applied_tax_rate) = if src.is_taxable {
+        (InvoiceTaxCategory::Gct, tax_rate)
+    } else {
+        (InvoiceTaxCategory::Exempt, Decimal::ZERO)
+    };
+
+    InvoiceLineItem {
+        description,
+        quantity,
+        unit_price,
+        tax_category,
+        tax_rate: applied_tax_rate,
+        tax_amount: src.line_tax,
+        total_amount: src.line_subtotal + src.line_tax,
+        kind: InvoiceLineKind::Addon,
+        listing_addon_id: src.listing_addon_id,
+    }
+}
+
+impl InvoiceLineItem {
+    /// Builds an itemized add-on [`InvoiceLineItem`] from an [`AddonLineCalculation`].
+    pub fn from_addon_calculation(addon: &AddonLineCalculation, tax_rate: Decimal) -> Self {
+        build_addon_invoice_line(
+            AddonInvoiceSource {
+                listing_addon_id: Some(addon.listing_addon_id),
+                name: &addon.name,
+                pricing_unit: addon.pricing_unit,
+                unit_price_payment: addon.unit_price_payment,
+                quantity: addon.quantity,
+                nights: addon.nights,
+                guests: addon.guests,
+                is_taxable: addon.is_taxable,
+                line_subtotal: addon.line_subtotal,
+                line_tax: addon.line_tax,
+            },
+            tax_rate,
+        )
+    }
+
+    /// Builds an itemized add-on [`InvoiceLineItem`] from a [`BookingAddonSnapshot`].
+    pub fn from_booking_addon(addon: &BookingAddonSnapshot, tax_rate: Decimal) -> Self {
+        build_addon_invoice_line(
+            AddonInvoiceSource {
+                listing_addon_id: addon.listing_addon_id,
+                name: &addon.name,
+                pricing_unit: addon.pricing_unit,
+                unit_price_payment: addon.unit_price_payment,
+                quantity: addon.quantity,
+                nights: addon.nights,
+                guests: addon.guests,
+                is_taxable: addon.is_taxable,
+                line_subtotal: addon.line_subtotal,
+                line_tax: addon.line_tax,
+            },
+            tax_rate,
+        )
+    }
+
+    /// Builds an itemized add-on refund [`InvoiceLineItem`] for a cancellation
+    /// refund receipt from an [`AddonRefundLine`].
+    pub fn from_addon_refund(refund: &AddonRefundLine, tax_rate: Decimal) -> Self {
+        let is_taxable = refund.refund_tax > Decimal::ZERO || refund.line_tax > Decimal::ZERO;
+        let (tax_category, applied_tax_rate) = if is_taxable {
+            (InvoiceTaxCategory::Gct, tax_rate)
+        } else {
+            (InvoiceTaxCategory::Exempt, Decimal::ZERO)
+        };
+
+        Self {
+            description: format!("{} (refund)", refund.name),
+            quantity: 1,
+            unit_price: refund.refund_amount,
+            tax_category,
+            tax_rate: applied_tax_rate,
+            tax_amount: refund.refund_tax,
+            total_amount: refund.refund_amount + refund.refund_tax,
+            kind: InvoiceLineKind::Addon,
+            listing_addon_id: refund.listing_addon_id,
+        }
+    }
 }
 
 /// DTO representing an issued compliance document.
@@ -176,6 +315,10 @@ pub struct TaxDocumentResponse {
     #[serde(with = "rust_decimal::serde::str")]
     #[schema(value_type = String, example = "50.00")]
     pub cleaning_fee: Decimal,
+    /// Pre-tax subtotal of add-on services included on this document.
+    #[serde(default, with = "rust_decimal::serde::str")]
+    #[schema(value_type = String, example = "0.00")]
+    pub addons_subtotal: Decimal,
     /// Amount tax is charged on.
     #[serde(with = "rust_decimal::serde::str")]
     #[schema(value_type = String, example = "550.00")]
@@ -335,5 +478,89 @@ mod tests {
         assert_eq!(json_status, "\"issued\"");
         let parsed_status: TaxDocumentStatus = serde_json::from_str(&json_status).unwrap();
         assert_eq!(parsed_status, TaxDocumentStatus::Issued);
+    }
+
+    #[test]
+    fn addon_invoice_line_items_and_legacy_deserialization()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::addon::{AddonLineInput, AddonPricingUnit, calculate_addon_line};
+        use crate::cancellation::AddonRefundLine;
+        use rust_decimal_macros::dec;
+
+        let addon_id = Uuid::new_v4();
+        let taxable = calculate_addon_line(&AddonLineInput {
+            listing_addon_id: addon_id,
+            catalogue_id: None,
+            name: "Private Chef".to_string(),
+            pricing_unit: AddonPricingUnit::PerNight,
+            unit_price_listing: Some(dec!(75.00)),
+            quantity: 1,
+            nights: 3,
+            guests: 2,
+            service_date: None,
+            guest_note: None,
+            is_taxable: true,
+            exchange_rate: Decimal::ONE,
+            tax_rate: dec!(0.15),
+        })?;
+        let line = InvoiceLineItem::from_addon_calculation(&taxable, dec!(0.15));
+        assert_eq!(line.kind, InvoiceLineKind::Addon);
+        assert_eq!(line.listing_addon_id, Some(addon_id));
+        assert_eq!(line.quantity, 3);
+        assert_eq!(line.unit_price, dec!(75.00));
+        assert_eq!(line.tax_category, InvoiceTaxCategory::Gct);
+        assert_eq!(line.tax_amount, dec!(33.75));
+        assert_eq!(line.total_amount, dec!(258.75));
+
+        // FX rounding fallback keeps qty * unit_price == line_subtotal
+        let fx_exempt = calculate_addon_line(&AddonLineInput {
+            listing_addon_id: addon_id,
+            catalogue_id: None,
+            name: "Airport Transfer".to_string(),
+            pricing_unit: AddonPricingUnit::PerTrip,
+            unit_price_listing: Some(dec!(33.33)),
+            quantity: 3,
+            nights: 3,
+            guests: 2,
+            service_date: None,
+            guest_note: None,
+            is_taxable: false,
+            exchange_rate: dec!(1.555),
+            tax_rate: dec!(0.15),
+        })?;
+        let fx_line = InvoiceLineItem::from_addon_calculation(&fx_exempt, dec!(0.15));
+        assert_eq!(fx_line.tax_category, InvoiceTaxCategory::Exempt);
+        assert_eq!(fx_line.quantity, 1);
+        assert_eq!(fx_line.unit_price, dec!(155.48));
+        assert_eq!(fx_line.tax_amount, dec!(0));
+        assert_eq!(fx_line.total_amount, dec!(155.48));
+
+        let refund_line = InvoiceLineItem::from_addon_refund(
+            &AddonRefundLine {
+                listing_addon_id: Some(addon_id),
+                name: "Private Chef".to_string(),
+                line_subtotal: dec!(225.00),
+                line_tax: dec!(33.75),
+                refund_amount: dec!(112.50),
+                refund_tax: dec!(16.88),
+            },
+            dec!(0.15),
+        );
+        assert_eq!(refund_line.kind, InvoiceLineKind::Addon);
+        assert_eq!(refund_line.total_amount, dec!(129.38));
+
+        // Legacy InvoiceLineItem JSON without `kind` or `listing_addon_id` deserializes cleanly
+        let legacy_line: InvoiceLineItem = serde_json::from_value(serde_json::json!({
+            "description": "Accommodation (3 nights)",
+            "quantity": 3,
+            "unit_price": "150.00",
+            "tax_category": "gct",
+            "tax_rate": "0.1500",
+            "tax_amount": "67.50",
+            "total_amount": "517.50"
+        }))?;
+        assert_eq!(legacy_line.kind, InvoiceLineKind::Stay);
+        assert_eq!(legacy_line.listing_addon_id, None);
+        Ok(())
     }
 }

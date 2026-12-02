@@ -4,10 +4,12 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
+use crate::addon::{AddonLineCalculation, BookingAddonSnapshot, round_currency};
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 /// Standard check-in hour in America/Jamaica (3:00 PM local time).
 pub const STANDARD_CHECK_IN_HOUR: u32 = 15;
@@ -185,6 +187,64 @@ pub struct Timed;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Quoted;
 
+/// Snapshotted add-on service line eligible for policy-aligned cancellation refund.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RefundableAddon {
+    /// Source listing add-on identifier (`None` only if unlinked).
+    #[serde(default)]
+    pub listing_addon_id: Option<Uuid>,
+    /// Snapshotted add-on display name.
+    pub name: String,
+    /// Whether statutory tax applies to this add-on line.
+    pub is_taxable: bool,
+    /// Pre-tax line subtotal paid in the booking's payment currency.
+    pub line_subtotal: Decimal,
+    /// Statutory tax paid on this add-on line.
+    pub line_tax: Decimal,
+}
+
+impl From<&BookingAddonSnapshot> for RefundableAddon {
+    fn from(snapshot: &BookingAddonSnapshot) -> Self {
+        Self {
+            listing_addon_id: snapshot.listing_addon_id,
+            name: snapshot.name.clone(),
+            is_taxable: snapshot.is_taxable,
+            line_subtotal: snapshot.line_subtotal,
+            line_tax: snapshot.line_tax,
+        }
+    }
+}
+
+impl From<&AddonLineCalculation> for RefundableAddon {
+    fn from(line: &AddonLineCalculation) -> Self {
+        Self {
+            listing_addon_id: Some(line.listing_addon_id),
+            name: line.name.clone(),
+            is_taxable: line.is_taxable,
+            line_subtotal: line.line_subtotal,
+            line_tax: line.line_tax,
+        }
+    }
+}
+
+/// Itemized cancellation refund calculation for a single booking add-on line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AddonRefundLine {
+    /// Source listing add-on identifier (`None` only if unlinked).
+    #[serde(default)]
+    pub listing_addon_id: Option<Uuid>,
+    /// Snapshotted add-on display name.
+    pub name: String,
+    /// Original pre-tax line subtotal paid.
+    pub line_subtotal: Decimal,
+    /// Original statutory tax paid on this line.
+    pub line_tax: Decimal,
+    /// Pre-tax amount refunded under the active cancellation schedule.
+    pub refund_amount: Decimal,
+    /// Proportional statutory tax refunded for this line.
+    pub refund_tax: Decimal,
+}
+
 /// Financial component snapshot required to calculate a refund.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefundableAmounts {
@@ -200,10 +260,13 @@ pub struct RefundableAmounts {
     pub tax_rate: Decimal,
     /// Total the guest paid.
     pub total_price: Decimal,
+    /// Snapshotted booking add-ons eligible for policy-aligned refund.
+    #[serde(default)]
+    pub addons: Vec<RefundableAddon>,
 }
 
 impl RefundableAmounts {
-    /// Collects a booking's amounts for a refund calculation.
+    /// Collects a booking's amounts for a refund calculation (without add-ons).
     pub fn new(
         accommodation_net: Decimal,
         cleaning_fee: Decimal,
@@ -219,14 +282,21 @@ impl RefundableAmounts {
             platform_fee,
             tax_rate,
             total_price,
+            addons: Vec::new(),
         }
+    }
+
+    /// Attaches snapshotted booking add-ons to the refundable amounts.
+    pub fn with_addons(mut self, addons: Vec<RefundableAddon>) -> Self {
+        self.addons = addons;
+        self
     }
 }
 
 /// Immutable result of a cancellation quote calculation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RefundQuote {
-    /// Share of the accommodation the policy refunds, as a percentage.
+    /// Share of the accommodation (and add-ons) the policy refunds, as a percentage.
     pub policy_pct: Decimal,
     /// Accommodation refunded.
     pub accommodation_refund: Decimal,
@@ -234,10 +304,16 @@ pub struct RefundQuote {
     pub cleaning_refund: Decimal,
     /// Deposit refunded.
     pub deposit_refund: Decimal,
-    /// Tax refunded.
+    /// Pre-tax add-on subtotal refunded (`Σ addon_refunds[i].refund_amount`).
+    #[serde(default)]
+    pub addons_refund: Decimal,
+    /// Tax refunded (stay, cleaning, and proportional add-on tax).
     pub tax_refund: Decimal,
     /// Platform fee refunded.
     pub platform_fee_refund: Decimal,
+    /// Itemized refund breakdown per booking add-on.
+    #[serde(default)]
+    pub addon_refunds: Vec<AddonRefundLine>,
     /// Total refunded.
     pub refund_total: Decimal,
     /// Total kept.
@@ -389,38 +465,187 @@ impl<P: RefundSchedule> RefundCalculator<P, Timed> {
     ///
     /// Invariant: `refund_total + retained_total == total_price`
     pub fn quote(self) -> RefundQuote {
-        let timing = self.timing();
-        let pct = P::accommodation_refund_pct(timing);
+        let pct = P::accommodation_refund_pct(self.timing());
+        quote_at_pct(&self.amounts, pct)
+    }
+}
 
-        let accommodation_refund = (self.amounts.accommodation_net * pct).round_dp(2);
-        let cleaning_refund = self.amounts.cleaning_fee;
-        let deposit_refund = self.amounts.damage_deposit;
-        let taxable_base_refund = accommodation_refund + cleaning_refund;
-        let tax_refund = (taxable_base_refund * self.amounts.tax_rate).round_dp(2);
-        let platform_fee_refund = if pct == Decimal::ONE {
-            self.amounts.platform_fee
+/// Computes per-add-on refund lines at `refund_pct` with proportional statutory
+/// tax reconciliation.
+pub fn quote_addon_refund_lines(
+    addons: &[RefundableAddon],
+    refund_pct: Decimal,
+    tax_rate: Decimal,
+) -> Vec<AddonRefundLine> {
+    let (lines, _, _) =
+        quote_addon_refund_lines_with_base(addons, refund_pct, tax_rate, Decimal::ZERO);
+    lines
+}
+
+fn quote_addon_refund_lines_with_base(
+    addons: &[RefundableAddon],
+    pct: Decimal,
+    tax_rate: Decimal,
+    stay_and_cleaning_refund_base: Decimal,
+) -> (Vec<AddonRefundLine>, Decimal, Decimal) {
+    let stay_and_cleaning_tax = round_currency(stay_and_cleaning_refund_base * tax_rate);
+    if addons.is_empty() {
+        return (Vec::new(), Decimal::ZERO, stay_and_cleaning_tax);
+    }
+
+    if pct == Decimal::ONE {
+        let mut addons_refund = Decimal::ZERO;
+        let mut addons_tax = Decimal::ZERO;
+        let lines = addons
+            .iter()
+            .map(|addon| {
+                addons_refund += addon.line_subtotal;
+                addons_tax += addon.line_tax;
+                AddonRefundLine {
+                    listing_addon_id: addon.listing_addon_id,
+                    name: addon.name.clone(),
+                    line_subtotal: addon.line_subtotal,
+                    line_tax: addon.line_tax,
+                    refund_amount: addon.line_subtotal,
+                    refund_tax: addon.line_tax,
+                }
+            })
+            .collect();
+        return (lines, addons_refund, stay_and_cleaning_tax + addons_tax);
+    }
+
+    if pct == Decimal::ZERO {
+        let lines = addons
+            .iter()
+            .map(|addon| AddonRefundLine {
+                listing_addon_id: addon.listing_addon_id,
+                name: addon.name.clone(),
+                line_subtotal: addon.line_subtotal,
+                line_tax: addon.line_tax,
+                refund_amount: Decimal::ZERO,
+                refund_tax: Decimal::ZERO,
+            })
+            .collect();
+        return (lines, Decimal::ZERO, stay_and_cleaning_tax);
+    }
+
+    let mut lines = Vec::with_capacity(addons.len());
+    let mut addons_refund = Decimal::ZERO;
+    let mut taxable_addons_refund = Decimal::ZERO;
+    let mut max_addons_tax = Decimal::ZERO;
+    let mut sum_line_tax = Decimal::ZERO;
+
+    for addon in addons {
+        let refund_amount = round_currency(addon.line_subtotal * pct).min(addon.line_subtotal);
+        let refund_tax = if addon.is_taxable {
+            round_currency(refund_amount * tax_rate).min(addon.line_tax)
         } else {
             Decimal::ZERO
         };
 
-        let refund_total = accommodation_refund
-            + cleaning_refund
-            + deposit_refund
-            + tax_refund
-            + platform_fee_refund;
-        let retained_total = self.amounts.total_price - refund_total;
+        addons_refund += refund_amount;
+        if addon.is_taxable {
+            taxable_addons_refund += refund_amount;
+        }
+        max_addons_tax += addon.line_tax;
+        sum_line_tax += refund_tax;
 
-        RefundQuote {
-            policy_pct: pct,
-            accommodation_refund,
-            cleaning_refund,
-            deposit_refund,
-            tax_refund,
-            platform_fee_refund,
-            refund_total,
-            retained_total,
+        lines.push(AddonRefundLine {
+            listing_addon_id: addon.listing_addon_id,
+            name: addon.name.clone(),
+            line_subtotal: addon.line_subtotal,
+            line_tax: addon.line_tax,
+            refund_amount,
+            refund_tax,
+        });
+    }
+
+    let combined_tax =
+        round_currency((stay_and_cleaning_refund_base + taxable_addons_refund) * tax_rate);
+    let expected_addons_tax = (combined_tax - stay_and_cleaning_tax)
+        .max(Decimal::ZERO)
+        .min(max_addons_tax);
+    let mut remainder = expected_addons_tax - sum_line_tax;
+
+    if remainder != Decimal::ZERO {
+        for (line, source) in lines
+            .iter_mut()
+            .zip(addons.iter())
+            .rev()
+            .filter(|(_, src)| src.is_taxable)
+        {
+            if remainder > Decimal::ZERO {
+                let headroom = source.line_tax - line.refund_tax;
+                let add = remainder.min(headroom);
+                line.refund_tax += add;
+                remainder -= add;
+            } else {
+                let take = (-remainder).min(line.refund_tax);
+                line.refund_tax -= take;
+                remainder += take;
+            }
+            if remainder == Decimal::ZERO {
+                break;
+            }
         }
     }
+
+    let reconciled_addons_tax = lines
+        .iter()
+        .fold(Decimal::ZERO, |acc, line| acc + line.refund_tax);
+    (
+        lines,
+        addons_refund,
+        stay_and_cleaning_tax + reconciled_addons_tax,
+    )
+}
+
+fn quote_at_pct(amounts: &RefundableAmounts, pct: Decimal) -> RefundQuote {
+    let accommodation_refund = round_currency(amounts.accommodation_net * pct);
+    let cleaning_refund = amounts.cleaning_fee;
+    let deposit_refund = amounts.damage_deposit;
+    let stay_and_cleaning_refund_base = accommodation_refund + cleaning_refund;
+
+    let (addon_refunds, addons_refund, tax_refund) = quote_addon_refund_lines_with_base(
+        &amounts.addons,
+        pct,
+        amounts.tax_rate,
+        stay_and_cleaning_refund_base,
+    );
+
+    let platform_fee_refund = if pct == Decimal::ONE {
+        amounts.platform_fee
+    } else {
+        Decimal::ZERO
+    };
+
+    let refund_total = accommodation_refund
+        + cleaning_refund
+        + deposit_refund
+        + addons_refund
+        + tax_refund
+        + platform_fee_refund;
+    let retained_total = amounts.total_price - refund_total;
+
+    RefundQuote {
+        policy_pct: pct,
+        accommodation_refund,
+        cleaning_refund,
+        deposit_refund,
+        addons_refund,
+        tax_refund,
+        platform_fee_refund,
+        addon_refunds,
+        refund_total,
+        retained_total,
+    }
+}
+
+/// Evaluates a full 100% refund quote for a host-initiated cancellation,
+/// returning all accommodation, cleaning fee, deposit, platform fee, add-on
+/// lines, and statutory taxes.
+pub fn quote_host_cancellation(amounts: RefundableAmounts) -> RefundQuote {
+    quote_at_pct(&amounts, Decimal::ONE)
 }
 
 /// Runtime dispatch evaluating cancellation refund quote from persisted policy enum.
@@ -493,5 +718,285 @@ mod promo {
         assert_eq!(q.cleaning_refund, dec!(90.00));
         assert_eq!(q.refund_total + q.retained_total, dec!(1275.50));
         assert!(q.retained_total >= Decimal::ZERO);
+    }
+}
+
+#[cfg(test)]
+mod addon_refund_tests {
+    use super::*;
+    use crate::addon::{AddonLineInput, AddonPricingUnit, calculate_addon_line};
+    use crate::pricing::BookingCalculator;
+    use chrono::TimeZone;
+    use rust_decimal_macros::dec;
+
+    fn sample_addons() -> Result<Vec<RefundableAddon>, Box<dyn std::error::Error>> {
+        let chef = calculate_addon_line(&AddonLineInput {
+            listing_addon_id: Uuid::new_v4(),
+            catalogue_id: None,
+            name: "Private Chef".to_string(),
+            pricing_unit: AddonPricingUnit::PerStay,
+            unit_price_listing: Some(dec!(200.00)),
+            quantity: 1,
+            nights: 3,
+            guests: 2,
+            service_date: None,
+            guest_note: None,
+            is_taxable: true,
+            exchange_rate: Decimal::ONE,
+            tax_rate: dec!(0.15),
+        })?;
+        let transfer = calculate_addon_line(&AddonLineInput {
+            listing_addon_id: Uuid::new_v4(),
+            catalogue_id: None,
+            name: "Airport Transfer".to_string(),
+            pricing_unit: AddonPricingUnit::PerTrip,
+            unit_price_listing: Some(dec!(80.00)),
+            quantity: 1,
+            nights: 3,
+            guests: 2,
+            service_date: None,
+            guest_note: None,
+            is_taxable: false,
+            exchange_rate: Decimal::ONE,
+            tax_rate: dec!(0.15),
+        })?;
+        Ok(vec![
+            RefundableAddon::from(&chef),
+            RefundableAddon::from(&transfer),
+        ])
+    }
+
+    fn amounts_with_addons() -> Result<RefundableAmounts, Box<dyn std::error::Error>> {
+        // Stay: 1000.00, Cleaning: 100.00, Deposit: 250.00, Add-ons: 200 (taxable) + 80 (exempt) = 280.00
+        // Taxable base = 1000 + 100 + 200 = 1300 -> tax = 195.00 (150 + 15 + 30)
+        // Platform fee = 5% of 1000 = 50.00
+        // Total = 1000 + 100 + 280 + 195 + 50 + 250 = 1875.00
+        let addons = sample_addons()?;
+        Ok(RefundableAmounts::new(
+            dec!(1000.00),
+            dec!(100.00),
+            dec!(250.00),
+            dec!(50.00),
+            dec!(0.15),
+            dec!(1875.00),
+        )
+        .with_addons(addons))
+    }
+
+    #[test]
+    fn zero_addon_regression_leaves_refund_quote_unchanged()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let check_in = NaiveDate::from_ymd_opt(2030, 6, 15).ok_or("bad date")?;
+        let cancelled_at = Utc
+            .with_ymd_and_hms(2030, 6, 12, 12, 0, 0)
+            .single()
+            .ok_or("bad time")?;
+        let booked_at = cancelled_at - chrono::Duration::days(30);
+        let amounts = RefundableAmounts::new(
+            dec!(1000.00),
+            dec!(100.00),
+            dec!(250.00),
+            dec!(50.00),
+            dec!(0.15),
+            dec!(1565.00),
+        );
+        let quote = quote_refund(
+            CancellationPolicy::Moderate,
+            amounts,
+            booked_at,
+            check_in,
+            cancelled_at,
+        )?;
+        assert_eq!(quote.policy_pct, dec!(0.50));
+        assert_eq!(quote.addons_refund, Decimal::ZERO);
+        assert!(quote.addon_refunds.is_empty());
+        assert_eq!(quote.refund_total + quote.retained_total, dec!(1565.00));
+        Ok(())
+    }
+
+    #[test]
+    fn all_five_policies_refund_addons_at_accommodation_pct()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let check_in = NaiveDate::from_ymd_opt(2030, 7, 20).ok_or("bad date")?;
+        let check_in_utc = Utc
+            .with_ymd_and_hms(2030, 7, 20, 20, 0, 0)
+            .single()
+            .ok_or("bad time")?;
+        let booked_30d = check_in_utc - chrono::Duration::days(30);
+        let base_amounts = amounts_with_addons()?;
+
+        // (policy, hours_before_check_in, hours_since_booking, expected_pct)
+        let cases = [
+            // Flexible: >=24h -> 100%, <24h -> 0%
+            (CancellationPolicy::Flexible, 25, 29 * 24, dec!(1)),
+            (CancellationPolicy::Flexible, 12, 29 * 24, dec!(0)),
+            // Moderate: >=5d -> 100%, 24h..5d -> 50%, <24h -> 0%
+            (CancellationPolicy::Moderate, 6 * 24, 24 * 24, dec!(1)),
+            (CancellationPolicy::Moderate, 3 * 24, 27 * 24, dec!(0.50)),
+            (CancellationPolicy::Moderate, 12, 29 * 24, dec!(0)),
+            // Strict: <=48h grace & >=14d ahead -> 100%, >=7d -> 50%, <7d -> 0%
+            (CancellationPolicy::Strict, 29 * 24, 24, dec!(1)),
+            (CancellationPolicy::Strict, 10 * 24, 20 * 24, dec!(0.50)),
+            (CancellationPolicy::Strict, 5 * 24, 25 * 24, dec!(0)),
+            // Firm: >=30d -> 100%, 7..30d -> 50%, <7d -> 0%
+            (CancellationPolicy::Firm, 30 * 24, 10 * 24, dec!(1)),
+            (CancellationPolicy::Firm, 10 * 24, 20 * 24, dec!(0.50)),
+            (CancellationPolicy::Firm, 4 * 24, 26 * 24, dec!(0)),
+            // Limited: >=14d -> 100%, 7..14d -> 50%, <7d -> 0%
+            (CancellationPolicy::Limited, 14 * 24, 16 * 24, dec!(1)),
+            (CancellationPolicy::Limited, 10 * 24, 20 * 24, dec!(0.50)),
+            (CancellationPolicy::Limited, 3 * 24, 27 * 24, dec!(0)),
+        ];
+
+        for (policy, hours_before, hours_since_booking, expected_pct) in cases {
+            let cancel_at = check_in_utc - chrono::Duration::hours(hours_before);
+            let booked_at = cancel_at - chrono::Duration::hours(hours_since_booking);
+            let quote = quote_refund(policy, base_amounts.clone(), booked_at, check_in, cancel_at)?;
+
+            assert_eq!(quote.policy_pct, expected_pct, "{policy:?}");
+            assert_eq!(quote.addon_refunds.len(), 2, "{policy:?}");
+            assert_eq!(
+                quote.refund_total + quote.retained_total,
+                dec!(1875.00),
+                "{policy:?}"
+            );
+
+            if expected_pct == dec!(1) {
+                assert_eq!(quote.addons_refund, dec!(280.00));
+                assert_eq!(quote.addon_refunds[0].refund_amount, dec!(200.00));
+                assert_eq!(quote.addon_refunds[0].refund_tax, dec!(30.00));
+                assert_eq!(quote.addon_refunds[1].refund_amount, dec!(80.00));
+                assert_eq!(quote.addon_refunds[1].refund_tax, dec!(0));
+                assert_eq!(quote.refund_total, dec!(1875.00));
+                assert_eq!(quote.retained_total, dec!(0));
+            } else if expected_pct == dec!(0.50) {
+                assert_eq!(quote.addons_refund, dec!(140.00));
+                assert_eq!(quote.addon_refunds[0].refund_amount, dec!(100.00));
+                assert_eq!(quote.addon_refunds[0].refund_tax, dec!(15.00));
+                assert_eq!(quote.addon_refunds[1].refund_amount, dec!(40.00));
+                assert_eq!(quote.addon_refunds[1].refund_tax, dec!(0));
+                // Stay refund 500 + Cleaning 100 + Addon taxable refund 100 = 700 -> tax = 105.00
+                assert_eq!(quote.tax_refund, dec!(105.00));
+                // Refund total = 500 + 100 + 250 + 140 + 105 = 1095.00; retained = 780.00
+                assert_eq!(quote.refund_total, dec!(1095.00));
+                assert_eq!(quote.retained_total, dec!(780.00));
+            } else {
+                assert_eq!(quote.addons_refund, dec!(0.00));
+                assert_eq!(quote.addon_refunds[0].refund_amount, dec!(0.00));
+                assert_eq!(quote.addon_refunds[0].refund_tax, dec!(0.00));
+                assert_eq!(quote.addon_refunds[1].refund_amount, dec!(0.00));
+                assert_eq!(quote.addon_refunds[1].refund_tax, dec!(0.00));
+                // Cleaning 100 -> tax 15.00
+                assert_eq!(quote.tax_refund, dec!(15.00));
+                // Refund total = 100 + 250 + 15 = 365.00; retained = 1510.00 (1000 stay + 280 addons + 180 tax + 50 fee)
+                assert_eq!(quote.refund_total, dec!(365.00));
+                assert_eq!(quote.retained_total, dec!(1510.00));
+            }
+        }
+
+        // Host cancellation always refunds 100% including all add-ons and taxes
+        let host_quote = quote_host_cancellation(base_amounts);
+        assert_eq!(host_quote.policy_pct, dec!(1));
+        assert_eq!(host_quote.addons_refund, dec!(280.00));
+        assert_eq!(host_quote.tax_refund, dec!(195.00));
+        assert_eq!(host_quote.refund_total, dec!(1875.00));
+        assert_eq!(host_quote.retained_total, Decimal::ZERO);
+        let _ = booked_30d;
+        Ok(())
+    }
+
+    #[test]
+    fn partial_addon_refund_reconciles_one_cent_tax_remainder()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let l1 = calculate_addon_line(&AddonLineInput {
+            listing_addon_id: Uuid::new_v4(),
+            catalogue_id: None,
+            name: "Item 1".to_string(),
+            pricing_unit: AddonPricingUnit::PerStay,
+            unit_price_listing: Some(dec!(10.03)),
+            quantity: 1,
+            nights: 1,
+            guests: 1,
+            service_date: None,
+            guest_note: None,
+            is_taxable: true,
+            exchange_rate: Decimal::ONE,
+            tax_rate: dec!(0.15),
+        })?;
+        let l2 = calculate_addon_line(&AddonLineInput {
+            listing_addon_id: Uuid::new_v4(),
+            catalogue_id: None,
+            name: "Item 2".to_string(),
+            pricing_unit: AddonPricingUnit::PerStay,
+            unit_price_listing: Some(dec!(10.03)),
+            quantity: 1,
+            nights: 1,
+            guests: 1,
+            service_date: None,
+            guest_note: None,
+            is_taxable: true,
+            exchange_rate: Decimal::ONE,
+            tax_rate: dec!(0.15),
+        })?;
+
+        let calc = BookingCalculator::with_subtotal(dec!(100.00), 1, dec!(100.00))
+            .apply_discounts(None, None)
+            .apply_promo(None)
+            .apply_taxes_with_addons(dec!(0.15), vec![l1, l2])
+            .finalize();
+
+        let refundable: Vec<RefundableAddon> =
+            calc.addons.iter().map(RefundableAddon::from).collect();
+        let amounts = RefundableAmounts::new(
+            calc.discounted_subtotal,
+            calc.cleaning_net,
+            calc.damage_deposit,
+            calc.platform_fee,
+            calc.tax_rate,
+            calc.total_price,
+        )
+        .with_addons(refundable);
+
+        let check_in = NaiveDate::from_ymd_opt(2030, 8, 10).ok_or("bad date")?;
+        let check_in_utc = Utc
+            .with_ymd_and_hms(2030, 8, 10, 20, 0, 0)
+            .single()
+            .ok_or("bad time")?;
+        let cancel_at = check_in_utc - chrono::Duration::days(3);
+        let booked_at = cancel_at - chrono::Duration::days(30);
+
+        // Moderate @ 3 days = 50%:
+        // Stay refund = 50.00 (tax = 7.50)
+        // Addon1 refund = 5.02, Addon2 refund = 5.02 -> taxable addons refund = 10.04
+        // Combined tax = round(60.04 * 0.15) = round(9.006) = 9.01 -> addons tax = 1.51
+        let quote = quote_refund(
+            CancellationPolicy::Moderate,
+            amounts,
+            booked_at,
+            check_in,
+            cancel_at,
+        )?;
+        assert_eq!(quote.addons_refund, dec!(10.04));
+        assert_eq!(quote.tax_refund, dec!(9.01));
+        assert_eq!(quote.addon_refunds[0].refund_tax, dec!(0.75));
+        assert_eq!(quote.addon_refunds[1].refund_tax, dec!(0.76));
+        assert_eq!(quote.refund_total + quote.retained_total, calc.total_price);
+
+        // Standalone helper matches zero stay base
+        let standalone = quote_addon_refund_lines(
+            &calc
+                .addons
+                .iter()
+                .map(RefundableAddon::from)
+                .collect::<Vec<_>>(),
+            dec!(0.50),
+            dec!(0.15),
+        );
+        assert_eq!(standalone.len(), 2);
+        assert_eq!(
+            standalone[0].refund_tax + standalone[1].refund_tax,
+            dec!(1.51)
+        );
+        Ok(())
     }
 }

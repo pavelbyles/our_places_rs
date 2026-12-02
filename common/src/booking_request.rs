@@ -3,6 +3,10 @@
 //!
 //! Pure rules only. Storage and locking live in `db_core::booking_request`.
 
+use crate::addon::{
+    AddonLineCalculation, AddonPricingUnit, AddonValidationError, SelectedAddonInput,
+    validate_non_negative_price,
+};
 use crate::availability::jamaica_midnight_utc;
 use crate::cancellation::CancellationPolicy;
 use crate::models::FeeItem;
@@ -466,6 +470,15 @@ pub struct StayPriceSnapshot {
     pub cleaning_fee: Decimal,
     /// Refundable damage deposit.
     pub damage_deposit: Decimal,
+    /// Pre-tax subtotal of included add-on services in the payment currency.
+    #[serde(default)]
+    pub addons_subtotal: Decimal,
+    /// Pre-tax subtotal of taxable add-on services in the payment currency.
+    #[serde(default)]
+    pub taxable_addons_subtotal: Decimal,
+    /// Itemized add-on service lines included in this snapshot.
+    #[serde(default)]
+    pub addons: Vec<AddonLineCalculation>,
     /// Guest platform fee.
     pub platform_fee: Decimal,
     /// Statutory tax rate applied.
@@ -502,6 +515,9 @@ impl StayPriceSnapshot {
             discounted_subtotal: calculator.discounted_subtotal,
             cleaning_fee: calculator.cleaning_fee,
             damage_deposit: calculator.damage_deposit,
+            addons_subtotal: calculator.addons_subtotal,
+            taxable_addons_subtotal: calculator.taxable_addons_subtotal,
+            addons: calculator.addons.clone(),
             platform_fee: calculator.platform_fee,
             tax_rate: calculator.tax_rate,
             tax_value: calculator.tax_value,
@@ -516,6 +532,38 @@ impl StayPriceSnapshot {
             }),
         }
     }
+}
+
+/// Snapshot of an add-on requested by a guest on a Request-to-Book submission
+/// before (or alongside) host quoting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RequestedAddonSnapshot {
+    /// Listing add-on identifier.
+    pub listing_addon_id: Uuid,
+    /// Optional parent catalogue identifier.
+    #[serde(default)]
+    pub catalogue_id: Option<Uuid>,
+    /// Snapshotted display name.
+    pub name: String,
+    /// Snapshotted pricing unit rule.
+    pub pricing_unit: AddonPricingUnit,
+    /// Snapshotted unit price in `listing.base_currency` (`None` until host quotes `QuoteOnRequest`).
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub unit_price_listing: Option<Decimal>,
+    /// Snapshotted taxability flag.
+    pub is_taxable: bool,
+    /// Requested quantity.
+    pub quantity: i32,
+    /// Requested service date.
+    #[serde(default)]
+    pub service_date: Option<NaiveDate>,
+    /// Requested guest note.
+    #[serde(default)]
+    pub guest_note: Option<String>,
+    /// Whether the host declined/omitted this add-on when quoting.
+    #[serde(default)]
+    pub declined: bool,
 }
 
 /// A request-to-book submission from a signed-in guest.
@@ -569,6 +617,9 @@ pub struct CreateBookingRequestBody {
     /// The guest's enquiry this request follows from, if any.
     #[serde(default)]
     pub enquiry_id: Option<Uuid>,
+    /// Optional add-on services selected by the guest (including `quote_on_request` items).
+    #[serde(default)]
+    pub addons: Vec<SelectedAddonInput>,
 }
 
 /// A stay's price, line by line, in the payment currency.
@@ -593,6 +644,13 @@ pub struct PriceBreakdown {
     /// Cleaning fee.
     #[schema(value_type = String)]
     pub cleaning_fee: Decimal,
+    /// Pre-tax add-on services subtotal.
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub addons_subtotal: Decimal,
+    /// Itemized add-on lines included in this price breakdown.
+    #[serde(default)]
+    pub addons: Vec<AddonLineCalculation>,
     /// Statutory tax.
     #[schema(value_type = String)]
     pub tax: Decimal,
@@ -621,6 +679,8 @@ impl From<&StayPriceSnapshot> for PriceBreakdown {
             stay_discount: s.discount_value.unwrap_or(Decimal::ZERO),
             promo_discount,
             cleaning_fee: s.cleaning_fee,
+            addons_subtotal: s.addons_subtotal,
+            addons: s.addons.clone(),
             tax: s.tax_value.unwrap_or(Decimal::ZERO),
             platform_fee: s.platform_fee,
             damage_deposit: s.damage_deposit,
@@ -686,6 +746,9 @@ pub struct BookingRequestResponse {
     pub decline_note: Option<String>,
     /// The booking it became, once converted.
     pub booking_id: Option<Uuid>,
+    /// Requested add-ons attached to this request (including `quote_on_request` items).
+    #[serde(default)]
+    pub requested_addons: Vec<RequestedAddonSnapshot>,
     /// When it was submitted.
     pub created_at: DateTime<Utc>,
 }
@@ -722,6 +785,35 @@ where
         .map_err(|_| serde::de::Error::custom("stay_price must be a decimal string"))
 }
 
+/// Host's per-line quote decision for a requested add-on in [`QuoteRequestBody`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AddonQuoteInput {
+    /// Listing add-on identifier being quoted or declined.
+    pub listing_addon_id: Uuid,
+    /// Quoted unit price in `listing.base_currency` as a decimal string (`>= 0`).
+    /// Required unless `declined` is `true`.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[schema(value_type = Option<String>, example = "250.00")]
+    pub unit_price: Option<Decimal>,
+    /// Whether the host declines/omits this requested add-on while quoting the stay.
+    #[serde(default)]
+    pub declined: bool,
+}
+
+impl AddonQuoteInput {
+    /// Validates this add-on quote entry, returning `Ok(None)` when declined
+    /// or `Ok(Some(price))` when a valid non-negative price was supplied.
+    pub fn validated_unit_price(&self) -> Result<Option<Decimal>, AddonValidationError> {
+        if self.declined {
+            return Ok(None);
+        }
+        self.unit_price
+            .ok_or(AddonValidationError::InvalidPrice)
+            .and_then(validate_non_negative_price)
+            .map(Some)
+    }
+}
+
 /// A host's custom quote.
 #[derive(Debug, Clone, Serialize, Deserialize, validator::Validate, utoipa::ToSchema)]
 pub struct QuoteRequestBody {
@@ -739,6 +831,9 @@ pub struct QuoteRequestBody {
     /// to Flexible. A quote on a request keeps the policy the guest agreed to.
     #[serde(default)]
     pub cancellation_policy: Option<String>,
+    /// Host's per-line quotes or declines for requested add-ons.
+    #[serde(default)]
+    pub addon_quotes: Vec<AddonQuoteInput>,
 }
 
 /// A guest's question about a listing, with dates and a guest count.
@@ -810,6 +905,10 @@ pub struct HostEarningsEstimate {
     /// Cleaning fee.
     #[schema(value_type = String)]
     pub cleaning_fee: Decimal,
+    /// Add-on services subtotal included in gross earnings.
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub addons_subtotal: Decimal,
     /// What the host's payout is computed from.
     #[schema(value_type = String)]
     pub gross: Decimal,
@@ -825,9 +924,7 @@ pub struct HostEarningsEstimate {
 }
 
 impl HostEarningsEstimate {
-    /// Builds the estimate with the shared payout formula
-    /// (`host_gross`, then `calculate_host_payout`), so it matches what the
-    /// payout ledger would record for a booking at these figures.
+    /// Builds the estimate with the shared payout formula without add-ons.
     pub fn from_stay(
         currency: String,
         nights: i64,
@@ -835,7 +932,33 @@ impl HostEarningsEstimate {
         cleaning_fee: Decimal,
         commission_pct: Decimal,
     ) -> Self {
-        let gross = crate::pricing::host_gross(stay_subtotal, cleaning_fee, Decimal::ONE);
+        Self::from_stay_with_addons(
+            currency,
+            nights,
+            stay_subtotal,
+            cleaning_fee,
+            Decimal::ZERO,
+            commission_pct,
+        )
+    }
+
+    /// Builds the estimate with the shared payout formula
+    /// (`host_gross_with_addons`, then `calculate_host_payout`), so it matches
+    /// what the payout ledger records for a booking at these figures.
+    pub fn from_stay_with_addons(
+        currency: String,
+        nights: i64,
+        stay_subtotal: Decimal,
+        cleaning_fee: Decimal,
+        addons_subtotal: Decimal,
+        commission_pct: Decimal,
+    ) -> Self {
+        let gross = crate::pricing::host_gross_with_addons(
+            stay_subtotal,
+            cleaning_fee,
+            addons_subtotal,
+            Decimal::ONE,
+        );
         let (commission, net) =
             crate::pricing::calculate_host_payout(gross, commission_pct, Decimal::ZERO);
         Self {
@@ -843,6 +966,7 @@ impl HostEarningsEstimate {
             nights,
             stay_subtotal,
             cleaning_fee,
+            addons_subtotal,
             gross,
             commission_pct,
             commission,
@@ -1423,5 +1547,134 @@ mod host_earnings_tests {
         let json = serde_json::to_value(estimate(dec!(900.00), dec!(0.1000))).expect("json");
         assert_eq!(json["net"], "882.00");
         assert_eq!(json["commission_pct"], "0.1000");
+    }
+}
+
+#[cfg(test)]
+mod addon_request_tests {
+    use super::*;
+    use crate::addon::{AddonLineInput, calculate_addon_line};
+    use rust_decimal_macros::dec;
+
+    #[test]
+    fn quote_request_body_parses_addon_quotes_and_defaults_legacy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Legacy JSON without addon_quotes still works
+        let legacy: QuoteRequestBody =
+            serde_json::from_value(serde_json::json!({ "stay_price": "1200.00" }))?;
+        assert!(legacy.addon_quotes.is_empty());
+
+        let addon_a = Uuid::new_v4();
+        let addon_b = Uuid::new_v4();
+        let with_quotes: QuoteRequestBody = serde_json::from_value(serde_json::json!({
+            "stay_price": "1200.00",
+            "addon_quotes": [
+                { "listing_addon_id": addon_a, "unit_price": "250.00" },
+                { "listing_addon_id": addon_b, "declined": true }
+            ]
+        }))?;
+        assert_eq!(with_quotes.addon_quotes.len(), 2);
+        assert_eq!(
+            with_quotes.addon_quotes[0].validated_unit_price()?,
+            Some(dec!(250.00))
+        );
+        assert_eq!(with_quotes.addon_quotes[1].validated_unit_price()?, None);
+
+        // Float unit_price must be rejected
+        let float_quote: Result<QuoteRequestBody, _> = serde_json::from_value(serde_json::json!({
+            "stay_price": "1200.00",
+            "addon_quotes": [{ "listing_addon_id": addon_a, "unit_price": 250.0 }]
+        }));
+        assert!(float_quote.is_err());
+
+        // Negative or missing unit_price when not declined fails validation
+        let neg = AddonQuoteInput {
+            listing_addon_id: addon_a,
+            unit_price: Some(dec!(-1.00)),
+            declined: false,
+        };
+        assert_eq!(
+            neg.validated_unit_price(),
+            Err(AddonValidationError::InvalidPrice)
+        );
+        let missing = AddonQuoteInput {
+            listing_addon_id: addon_a,
+            unit_price: None,
+            declined: false,
+        };
+        assert_eq!(
+            missing.validated_unit_price(),
+            Err(AddonValidationError::InvalidPrice)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stay_snapshot_and_price_breakdown_carry_addons_and_deserialize_legacy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let addon = calculate_addon_line(&AddonLineInput {
+            listing_addon_id: Uuid::new_v4(),
+            catalogue_id: None,
+            name: "Private Chef".to_string(),
+            pricing_unit: AddonPricingUnit::QuoteOnRequest,
+            unit_price_listing: Some(dec!(300.00)),
+            quantity: 1,
+            nights: 3,
+            guests: 2,
+            service_date: None,
+            guest_note: None,
+            is_taxable: true,
+            exchange_rate: Decimal::ONE,
+            tax_rate: dec!(0.15),
+        })?;
+        let calc = BookingCalculator::with_subtotal(dec!(200.00), 3, dec!(600.00))
+            .apply_discounts(None, None)
+            .with_fees(Some(dec!(50.00)), None)
+            .with_addons(vec![addon])
+            .apply_promo(None)
+            .apply_taxes(dec!(0.15))
+            .finalize();
+
+        let snap = StayPriceSnapshot::from_calculator(
+            &calc,
+            "USD".to_string(),
+            dec!(1.000000),
+            CancellationPolicy::Flexible,
+            None,
+        );
+        assert_eq!(snap.addons_subtotal, dec!(300.00));
+        assert_eq!(snap.taxable_addons_subtotal, dec!(300.00));
+        assert_eq!(snap.addons.len(), 1);
+
+        let breakdown = PriceBreakdown::from(&snap);
+        assert_eq!(breakdown.addons_subtotal, dec!(300.00));
+        assert_eq!(breakdown.addons.len(), 1);
+        assert_eq!(breakdown.total, calc.total_price);
+
+        // Legacy StayPriceSnapshot JSON without add-on fields deserializes cleanly
+        let mut legacy_json = serde_json::to_value(&snap)?;
+        if let Some(obj) = legacy_json.as_object_mut() {
+            obj.remove("addons_subtotal");
+            obj.remove("taxable_addons_subtotal");
+            obj.remove("addons");
+        }
+        let legacy_snap: StayPriceSnapshot = serde_json::from_value(legacy_json)?;
+        assert_eq!(legacy_snap.addons_subtotal, Decimal::ZERO);
+        assert_eq!(legacy_snap.taxable_addons_subtotal, Decimal::ZERO);
+        assert!(legacy_snap.addons.is_empty());
+
+        let est = HostEarningsEstimate::from_stay_with_addons(
+            "USD".to_string(),
+            3,
+            dec!(600.00),
+            dec!(50.00),
+            dec!(300.00),
+            dec!(0.10),
+        );
+        assert_eq!(est.addons_subtotal, dec!(300.00));
+        assert_eq!(est.gross, dec!(950.00));
+        assert_eq!(est.commission, dec!(95.00));
+        assert_eq!(est.net, dec!(855.00));
+        Ok(())
     }
 }

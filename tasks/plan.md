@@ -37,7 +37,7 @@
   - **Verification Command:** `cargo test -p common addon && cargo clippy -p common --all-targets -- -D warnings -D missing_docs`
   - **Dependencies:** None
 
-- [ ] **Task 3: Integrate Add-ons into `BookingCalculator`, Payouts & Cancellation (`common`)**
+- [x] **Task 3: Integrate Add-ons into `BookingCalculator`, Payouts & Cancellation (`common`)**
   - **Scope:** M
   - **Description:** Update `common/src/pricing.rs` (`BookingCalculator` + `host_gross`) to accept add-on lines, include `taxable_addons_subtotal` in GCT with deterministic 1-cent `line_tax` remainder reconciliation, exclude add-ons from promo codes (`min_booking_value` & discount) and 5% `platform_fee`, and include `addons_subtotal` in `host_gross`. Extend `common/src/cancellation.rs` (`AddonRefundLine` using `accommodation_refund_pct`), `common/src/payout.rs`, `common/src/csv.rs`, `common/src/tax_document.rs`, and `common/src/booking_request.rs`.
   - **Files Touched:**
@@ -51,7 +51,7 @@
   - **Verification Command:** `cargo test -p common && cargo clippy -p common --all-targets -- -D warnings -D missing_docs`
   - **Dependencies:** Task 2
 
-- [ ] **Task 4: Add-on Repository & Query Helpers (`db_core`)**
+- [x] **Task 4: Add-on Repository & Query Helpers (`db_core`)**
   - **Scope:** S
   - **Description:** Create `db_core/src/addon.rs` with compile-time verified `sqlx::query!` / `sqlx::query_as!` functions for `addon_catalogue` CRUD, `listing_addon` CRUD (enforcing `WHERE id = $1 AND listing_id = $2`, `catalogue_id` `is_taxable` inheritance, and 50-item cap), `booking_addon` batch read (`WHERE booking_id = ANY($1)`) and insert helpers. Export from `db_core/src/lib.rs`.
   - **Files Touched:**

@@ -1,3 +1,4 @@
+use crate::addon::{AddonLineCalculation, round_currency};
 use crate::models::{DynamicPricingQuote, FeeItem, NightlyRateBreakdown, PriceOverride};
 use crate::promo::PromoTerms;
 use chrono::NaiveDate;
@@ -149,39 +150,64 @@ pub struct BookingCalculator<State> {
     pub tax_rate: Decimal,
     /// Computed statutory tax amount.
     pub tax_value: Option<Decimal>,
+    /// Selected add-on service line calculations in checkout currency.
+    pub addons: Vec<AddonLineCalculation>,
+    /// Pre-tax subtotal across all add-on lines (`Σ line_subtotal`).
+    pub addons_subtotal: Decimal,
+    /// Pre-tax subtotal across taxable add-on lines.
+    pub taxable_addons_subtotal: Decimal,
+    /// Total statutory tax across all taxable add-on lines after remainder reconciliation.
+    pub addons_tax: Decimal,
     /// Itemized fee breakdown for receipts and UI display.
     pub fee_breakdown: Vec<FeeItem>,
-    /// Final guest total price (`discounted_subtotal + cleaning_net + tax_value + platform_fee + damage_deposit`).
+    /// Final guest total price (`discounted_subtotal + cleaning_net + addons_subtotal + tax_value + platform_fee + damage_deposit`).
     pub total_price: Decimal,
     /// Current type-state marker.
     pub state: State,
+}
+
+impl<State> BookingCalculator<State> {
+    fn with_state<NextState>(self, state: NextState) -> BookingCalculator<NextState> {
+        BookingCalculator {
+            actual_daily_rate: self.actual_daily_rate,
+            total_days: self.total_days,
+            extra_guests: self.extra_guests,
+            extra_guest_fee_per_night: self.extra_guest_fee_per_night,
+            extra_guest_fee_total: self.extra_guest_fee_total,
+            sub_total_price: self.sub_total_price,
+            discount_value: self.discount_value,
+            discounted_subtotal: self.discounted_subtotal,
+            cleaning_fee: self.cleaning_fee,
+            cleaning_net: self.cleaning_net,
+            promo_stay_discount: self.promo_stay_discount,
+            promo_cleaning_discount: self.promo_cleaning_discount,
+            damage_deposit: self.damage_deposit,
+            platform_fee: self.platform_fee,
+            tax_rate: self.tax_rate,
+            tax_value: self.tax_value,
+            addons: self.addons,
+            addons_subtotal: self.addons_subtotal,
+            taxable_addons_subtotal: self.taxable_addons_subtotal,
+            addons_tax: self.addons_tax,
+            fee_breakdown: self.fee_breakdown,
+            total_price: self.total_price,
+            state,
+        }
+    }
+
+    fn attach_addons_inner(&mut self, addons: Vec<AddonLineCalculation>) {
+        let (addons_subtotal, taxable_addons_subtotal) = summarize_addons(&addons);
+        self.addons = addons;
+        self.addons_subtotal = addons_subtotal;
+        self.taxable_addons_subtotal = taxable_addons_subtotal;
+    }
 }
 
 impl BookingCalculator<BaseRate> {
     /// Initializes a calculator from a flat nightly rate and stay duration.
     pub fn new(actual_daily_rate: Decimal, total_days: i32) -> Self {
         let sub_total_price = actual_daily_rate * Decimal::from(total_days.max(0));
-        Self {
-            actual_daily_rate,
-            total_days,
-            extra_guests: 0,
-            extra_guest_fee_per_night: Decimal::ZERO,
-            extra_guest_fee_total: Decimal::ZERO,
-            sub_total_price,
-            discount_value: None,
-            discounted_subtotal: sub_total_price,
-            cleaning_fee: Decimal::ZERO,
-            cleaning_net: Decimal::ZERO,
-            promo_stay_discount: Decimal::ZERO,
-            promo_cleaning_discount: Decimal::ZERO,
-            damage_deposit: Decimal::ZERO,
-            platform_fee: Decimal::ZERO,
-            tax_rate: Decimal::ZERO,
-            tax_value: None,
-            fee_breakdown: Vec::new(),
-            total_price: Decimal::ZERO,
-            state: BaseRate,
-        }
+        Self::with_subtotal(actual_daily_rate, total_days, sub_total_price)
     }
 
     /// Initializes a calculator with a pre-computed dynamic seasonal subtotal.
@@ -207,6 +233,10 @@ impl BookingCalculator<BaseRate> {
             platform_fee: Decimal::ZERO,
             tax_rate: Decimal::ZERO,
             tax_value: None,
+            addons: Vec::new(),
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
+            addons_tax: Decimal::ZERO,
             fee_breakdown: Vec::new(),
             total_price: Decimal::ZERO,
             state: BaseRate,
@@ -253,27 +283,7 @@ impl BookingCalculator<BaseRate> {
             self.discounted_subtotal = self.sub_total_price - discount;
         }
 
-        BookingCalculator {
-            actual_daily_rate: self.actual_daily_rate,
-            total_days: self.total_days,
-            extra_guests: self.extra_guests,
-            extra_guest_fee_per_night: self.extra_guest_fee_per_night,
-            extra_guest_fee_total: self.extra_guest_fee_total,
-            sub_total_price: self.sub_total_price,
-            discount_value: self.discount_value,
-            discounted_subtotal: self.discounted_subtotal,
-            cleaning_fee: self.cleaning_fee,
-            cleaning_net: self.cleaning_net,
-            promo_stay_discount: self.promo_stay_discount,
-            promo_cleaning_discount: self.promo_cleaning_discount,
-            damage_deposit: self.damage_deposit,
-            platform_fee: self.platform_fee,
-            tax_rate: self.tax_rate,
-            tax_value: self.tax_value,
-            fee_breakdown: self.fee_breakdown,
-            total_price: self.total_price,
-            state: Discounted,
-        }
+        self.with_state(Discounted)
     }
 }
 
@@ -312,6 +322,15 @@ impl BookingCalculator<Discounted> {
         self
     }
 
+    /// Attaches itemized add-on lines to the booking calculation.
+    ///
+    /// Add-ons are excluded from promo eligibility/discounts and from the 5%
+    /// guest platform fee, and are taxed according to each line's `is_taxable`.
+    pub fn with_addons(mut self, addons: Vec<AddonLineCalculation>) -> Self {
+        self.attach_addons_inner(addons);
+        self
+    }
+
     /// Applies a promo code's discount, after weekly or monthly discounts and
     /// before tax. Pass `None` for a booking with no code. Whether the code may
     /// be used is checked before this step, by the rules in [`crate::promo`].
@@ -324,64 +343,59 @@ impl BookingCalculator<Discounted> {
             self.cleaning_net = self.cleaning_fee - cleaning;
         }
 
-        BookingCalculator {
-            actual_daily_rate: self.actual_daily_rate,
-            total_days: self.total_days,
-            extra_guests: self.extra_guests,
-            extra_guest_fee_per_night: self.extra_guest_fee_per_night,
-            extra_guest_fee_total: self.extra_guest_fee_total,
-            sub_total_price: self.sub_total_price,
-            discount_value: self.discount_value,
-            discounted_subtotal: self.discounted_subtotal,
-            cleaning_fee: self.cleaning_fee,
-            cleaning_net: self.cleaning_net,
-            promo_stay_discount: self.promo_stay_discount,
-            promo_cleaning_discount: self.promo_cleaning_discount,
-            damage_deposit: self.damage_deposit,
-            platform_fee: self.platform_fee,
-            tax_rate: self.tax_rate,
-            tax_value: self.tax_value,
-            fee_breakdown: self.fee_breakdown,
-            total_price: self.total_price,
-            state: PromoApplied,
-        }
+        self.with_state(PromoApplied)
     }
 }
 
 impl BookingCalculator<PromoApplied> {
-    /// Computes statutory tax on the taxable base (`discounted_subtotal + cleaning_net`).
-    pub fn apply_taxes(mut self, tax_rate: Decimal) -> BookingCalculator<Taxed> {
-        let taxable_base = self.discounted_subtotal + self.cleaning_net;
-        let tax_value_decimal = (taxable_base * tax_rate).round_dp(2);
-        self.tax_rate = tax_rate;
-        self.tax_value = Some(tax_value_decimal);
+    /// Attaches itemized add-on lines to the booking calculation prior to tax.
+    ///
+    /// Add-ons are excluded from promo discounts and from the 5% guest platform
+    /// fee, and are taxed according to each line's `is_taxable`.
+    pub fn with_addons(mut self, addons: Vec<AddonLineCalculation>) -> Self {
+        self.attach_addons_inner(addons);
+        self
+    }
 
-        BookingCalculator {
-            actual_daily_rate: self.actual_daily_rate,
-            total_days: self.total_days,
-            extra_guests: self.extra_guests,
-            extra_guest_fee_per_night: self.extra_guest_fee_per_night,
-            extra_guest_fee_total: self.extra_guest_fee_total,
-            sub_total_price: self.sub_total_price,
-            discount_value: self.discount_value,
-            discounted_subtotal: self.discounted_subtotal,
-            cleaning_fee: self.cleaning_fee,
-            cleaning_net: self.cleaning_net,
-            promo_stay_discount: self.promo_stay_discount,
-            promo_cleaning_discount: self.promo_cleaning_discount,
-            damage_deposit: self.damage_deposit,
-            platform_fee: self.platform_fee,
-            tax_rate: self.tax_rate,
-            tax_value: self.tax_value,
-            fee_breakdown: self.fee_breakdown,
-            total_price: self.total_price,
-            state: Taxed,
-        }
+    /// Computes statutory tax on the taxable base
+    /// (`discounted_subtotal + cleaning_net + taxable_addons_subtotal`) and
+    /// reconciles per-line `line_tax` values on any attached add-ons.
+    pub fn apply_taxes(mut self, tax_rate: Decimal) -> BookingCalculator<Taxed> {
+        let stay_and_cleaning_base = self.discounted_subtotal + self.cleaning_net;
+        let stay_and_cleaning_tax = round_currency(stay_and_cleaning_base * tax_rate);
+
+        let (addons_subtotal, taxable_addons_subtotal) = summarize_addons(&self.addons);
+        let total_tax =
+            round_currency((stay_and_cleaning_base + taxable_addons_subtotal) * tax_rate);
+        let addons_tax = reconcile_addon_line_taxes(
+            &mut self.addons,
+            tax_rate,
+            total_tax - stay_and_cleaning_tax,
+        );
+
+        self.addons_subtotal = addons_subtotal;
+        self.taxable_addons_subtotal = taxable_addons_subtotal;
+        self.addons_tax = addons_tax;
+        self.tax_rate = tax_rate;
+        self.tax_value = Some(total_tax);
+
+        self.with_state(Taxed)
+    }
+
+    /// Attaches add-on lines and computes statutory tax with per-line tax
+    /// reconciliation in a single step.
+    pub fn apply_taxes_with_addons(
+        self,
+        tax_rate: Decimal,
+        addons: Vec<AddonLineCalculation>,
+    ) -> BookingCalculator<Taxed> {
+        self.with_addons(addons).apply_taxes(tax_rate)
     }
 }
 
 impl BookingCalculator<Taxed> {
-    /// Finalizes the calculation by computing the 5% platform fee and total price.
+    /// Finalizes the calculation by computing the 5% platform fee (on
+    /// `discounted_subtotal` only, excluding add-ons) and total price.
     pub fn finalize(mut self) -> Self {
         let platform_fee = (self.discounted_subtotal * Decimal::new(5, 2)).round_dp(2);
         self.platform_fee = platform_fee;
@@ -405,12 +419,62 @@ impl BookingCalculator<Taxed> {
 
         let taxable_base = self.discounted_subtotal + self.cleaning_net;
         self.total_price = taxable_base
+            + self.addons_subtotal
             + self.tax_value.unwrap_or(Decimal::ZERO)
             + platform_fee
             + self.damage_deposit;
 
         self
     }
+}
+
+fn summarize_addons(addons: &[AddonLineCalculation]) -> (Decimal, Decimal) {
+    let mut addons_subtotal = Decimal::ZERO;
+    let mut taxable_addons_subtotal = Decimal::ZERO;
+    for line in addons {
+        addons_subtotal += line.line_subtotal;
+        if line.is_taxable {
+            taxable_addons_subtotal += line.line_subtotal;
+        }
+    }
+    (addons_subtotal, taxable_addons_subtotal)
+}
+
+/// Computes each add-on line's rounded statutory tax and allocates any 1-cent
+/// rounding difference vs. `expected_addons_tax` onto the last taxable line
+/// (spilling backward only if needed to keep every `line_tax >= 0`).
+fn reconcile_addon_line_taxes(
+    addons: &mut [AddonLineCalculation],
+    tax_rate: Decimal,
+    expected_addons_tax: Decimal,
+) -> Decimal {
+    let mut sum_line_tax = Decimal::ZERO;
+    for line in addons.iter_mut() {
+        line.line_tax = if line.is_taxable {
+            round_currency(line.line_subtotal * tax_rate)
+        } else {
+            Decimal::ZERO
+        };
+        sum_line_tax += line.line_tax;
+    }
+
+    let mut remainder = expected_addons_tax - sum_line_tax;
+    if remainder != Decimal::ZERO {
+        for line in addons.iter_mut().rev().filter(|l| l.is_taxable) {
+            if remainder > Decimal::ZERO || line.line_tax + remainder >= Decimal::ZERO {
+                line.line_tax += remainder;
+                break;
+            }
+            if line.line_tax > Decimal::ZERO {
+                remainder += line.line_tax;
+                line.line_tax = Decimal::ZERO;
+            }
+        }
+    }
+
+    addons
+        .iter()
+        .fold(Decimal::ZERO, |acc, line| acc + line.line_tax)
 }
 
 /// Largest amount the booking table's `NUMERIC(10,2)` money columns can hold.
@@ -425,6 +489,8 @@ pub fn fits_booking_columns(calculator: &BookingCalculator<Taxed>) -> bool {
         calculator.promo_cleaning_discount,
         calculator.tax_value.unwrap_or(Decimal::ZERO),
         calculator.cleaning_fee,
+        calculator.addons_subtotal,
+        calculator.taxable_addons_subtotal,
         calculator.damage_deposit,
         calculator.platform_fee,
         calculator.total_price,
@@ -526,11 +592,26 @@ pub fn custom_stay_total(base_price: Decimal, rate: Decimal) -> Decimal {
     (base_price * rate).round_dp(2)
 }
 
+/// Computes a host's gross payout in the host's currency, covering net
+/// accommodation, net cleaning fee, and add-on services subtotal.
+///
+/// The refundable deposit, GCT, and the guest platform fee are never part of
+/// the host's gross payout.
+pub fn host_gross_with_addons(
+    accommodation_net: Decimal,
+    cleaning_net: Decimal,
+    addons_subtotal: Decimal,
+    rate: Decimal,
+) -> Decimal {
+    ((accommodation_net + cleaning_net + addons_subtotal) * rate).round_dp(2)
+}
+
 /// The one formula for a host's gross payout, in the host's currency. It covers
-/// the net accommodation and the net cleaning fee. The refundable deposit, GCT
+/// the net accommodation and the net cleaning fee (delegating to
+/// [`host_gross_with_addons`] with zero add-ons). The refundable deposit, GCT
 /// and the guest platform fee are never part of it.
 pub fn host_gross(accommodation_net: Decimal, cleaning_net: Decimal, rate: Decimal) -> Decimal {
-    ((accommodation_net + cleaning_net) * rate).round_dp(2)
+    host_gross_with_addons(accommodation_net, cleaning_net, Decimal::ZERO, rate)
 }
 
 /// Calculates host platform commission fee and net payout amount using Banker's rounding.
@@ -1699,5 +1780,223 @@ mod custom_stay_price_tests {
         assert_eq!(custom_stay_total(dec!(30000), dec!(0.0064)), dec!(192.00));
         assert_eq!(custom_stay_total(dec!(100.01), dec!(0.333333)), dec!(33.34));
         assert_eq!(custom_stay_total(dec!(650.00), Decimal::ONE), dec!(650.00));
+    }
+}
+
+#[cfg(test)]
+mod addon_pricing_tests {
+    use super::*;
+    use crate::addon::{AddonLineInput, AddonPricingUnit, calculate_addon_line};
+    use crate::promo::{
+        PromoDiscountType, PromoRefusal, PromoScope, PromoStay, PromoTerms, check_stay_rules,
+    };
+    use rust_decimal_macros::dec;
+    use uuid::Uuid;
+
+    fn sample_line(
+        name: &str,
+        unit: AddonPricingUnit,
+        unit_price: Decimal,
+        quantity: i32,
+        is_taxable: bool,
+    ) -> Result<AddonLineCalculation, Box<dyn std::error::Error>> {
+        let line = calculate_addon_line(&AddonLineInput {
+            listing_addon_id: Uuid::new_v4(),
+            catalogue_id: None,
+            name: name.to_string(),
+            pricing_unit: unit,
+            unit_price_listing: Some(unit_price),
+            quantity,
+            nights: 3,
+            guests: 2,
+            service_date: None,
+            guest_note: None,
+            is_taxable,
+            exchange_rate: Decimal::ONE,
+            tax_rate: dec!(0.15),
+        })?;
+        Ok(line)
+    }
+
+    #[test]
+    fn zero_addons_matches_legacy_calculation_exactly() -> Result<(), Box<dyn std::error::Error>> {
+        let without_call = BookingCalculator::new(dec!(200.00), 4)
+            .apply_discounts(None, None)
+            .with_fees(Some(dec!(75.00)), Some(dec!(300.00)))
+            .apply_promo(None)
+            .apply_taxes(dec!(0.15))
+            .finalize();
+
+        let with_empty = BookingCalculator::new(dec!(200.00), 4)
+            .apply_discounts(None, None)
+            .with_fees(Some(dec!(75.00)), Some(dec!(300.00)))
+            .with_addons(Vec::new())
+            .apply_promo(None)
+            .apply_taxes(dec!(0.15))
+            .finalize();
+
+        assert_eq!(with_empty.addons_subtotal, Decimal::ZERO);
+        assert_eq!(with_empty.taxable_addons_subtotal, Decimal::ZERO);
+        assert_eq!(with_empty.addons_tax, Decimal::ZERO);
+        assert_eq!(with_empty.tax_value, without_call.tax_value);
+        assert_eq!(with_empty.platform_fee, without_call.platform_fee);
+        assert_eq!(with_empty.total_price, without_call.total_price);
+        assert_eq!(
+            host_gross(dec!(800.00), dec!(75.00), Decimal::ONE),
+            host_gross_with_addons(dec!(800.00), dec!(75.00), Decimal::ZERO, Decimal::ONE)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn taxable_and_non_taxable_addons_gct_and_platform_fee_exclusion()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Stay: 3 nights * 200 = 600; Cleaning: 100; Deposit: 250.
+        // Taxable chef: 150 * 1 = 150.00; Exempt transfer: 80 * 1 = 80.00.
+        let chef = sample_line(
+            "Private Chef",
+            AddonPricingUnit::PerStay,
+            dec!(150.00),
+            1,
+            true,
+        )?;
+        let transfer = sample_line(
+            "Airport Transfer",
+            AddonPricingUnit::PerTrip,
+            dec!(80.00),
+            1,
+            false,
+        )?;
+
+        let calc = BookingCalculator::new(dec!(200.00), 3)
+            .apply_discounts(None, None)
+            .with_fees(Some(dec!(100.00)), Some(dec!(250.00)))
+            .with_addons(vec![chef, transfer])
+            .apply_promo(None)
+            .apply_taxes(dec!(0.15))
+            .finalize();
+
+        assert_eq!(calc.addons_subtotal, dec!(230.00));
+        assert_eq!(calc.taxable_addons_subtotal, dec!(150.00));
+        // GCT = (600 + 100 + 150) * 0.15 = 850 * 0.15 = 127.50
+        assert_eq!(calc.tax_value, Some(dec!(127.50)));
+        assert_eq!(calc.addons_tax, dec!(22.50));
+        assert_eq!(calc.addons[0].line_tax, dec!(22.50));
+        assert_eq!(calc.addons[1].line_tax, Decimal::ZERO);
+        // 5% platform fee applies ONLY to discounted_subtotal (600), excluding add-ons
+        assert_eq!(calc.platform_fee, dec!(30.00));
+        // Total = 600 + 100 + 230 + 127.50 + 30 + 250 = 1337.50
+        assert_eq!(calc.total_price, dec!(1337.50));
+        Ok(())
+    }
+
+    #[test]
+    fn line_tax_reconciles_positive_and_negative_one_cent_remainders()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Positive +0.01 remainder:
+        // Stay = 100.00 -> stay_tax = 15.00
+        // Taxable line1 = 10.03 -> raw 1.5045 -> 1.50
+        // Taxable line2 = 10.03 -> raw 1.5045 -> 1.50
+        // Non-taxable line3 = 50.00 -> 0.00
+        // Combined taxable = 120.06 -> total_tax = 18.009 -> 18.01
+        // Expected addons tax = 18.01 - 15.00 = 3.01; remainder +0.01 goes to last TAXABLE line (line2)
+        let l1 = sample_line("Taxable 1", AddonPricingUnit::PerStay, dec!(10.03), 1, true)?;
+        let l2 = sample_line("Taxable 2", AddonPricingUnit::PerStay, dec!(10.03), 1, true)?;
+        let l3 = sample_line("Exempt 3", AddonPricingUnit::PerStay, dec!(50.00), 1, false)?;
+
+        let pos = BookingCalculator::with_subtotal(dec!(100.00), 1, dec!(100.00))
+            .apply_discounts(None, None)
+            .apply_promo(None)
+            .apply_taxes_with_addons(dec!(0.15), vec![l1, l2, l3])
+            .finalize();
+
+        assert_eq!(pos.tax_value, Some(dec!(18.01)));
+        assert_eq!(pos.addons_tax, dec!(3.01));
+        assert_eq!(pos.addons[0].line_tax, dec!(1.50));
+        assert_eq!(pos.addons[1].line_tax, dec!(1.51));
+        assert_eq!(pos.addons[2].line_tax, dec!(0));
+
+        // Negative remainder with zero-subtotal trailing taxable line:
+        // Stay = 0.10 -> stay_tax = 0.015 -> 0.02
+        // Line1 = 0.10 (taxable) -> raw 0.015 -> 0.02
+        // Line2 = 0.00 (taxable) -> raw 0.00
+        // Combined taxable = 0.20 -> total_tax = 0.03
+        // Expected addons tax = 0.03 - 0.02 = 0.01 -> remainder = -0.01 spills to Line1 so Line2 stays >= 0
+        let z1 = sample_line("Small 1", AddonPricingUnit::PerStay, dec!(0.10), 1, true)?;
+        let z2 = sample_line("Zero 2", AddonPricingUnit::PerStay, dec!(0.00), 1, true)?;
+        let neg = BookingCalculator::with_subtotal(dec!(0.10), 1, dec!(0.10))
+            .apply_discounts(None, None)
+            .apply_promo(None)
+            .apply_taxes_with_addons(dec!(0.15), vec![z1, z2])
+            .finalize();
+
+        assert_eq!(neg.tax_value, Some(dec!(0.03)));
+        assert_eq!(neg.addons_tax, dec!(0.01));
+        assert_eq!(neg.addons[0].line_tax, dec!(0.01));
+        assert_eq!(neg.addons[1].line_tax, dec!(0.00));
+        Ok(())
+    }
+
+    #[test]
+    fn addons_are_excluded_from_promo_min_value_and_discounts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let terms = PromoTerms {
+            code: "VIP500".to_string(),
+            discount_type: PromoDiscountType::Percentage,
+            discount_value: dec!(20),
+            scope: PromoScope::StayAndCleaning,
+            currency: None,
+            exchange_rate: Decimal::ONE,
+            min_nights: None,
+            min_booking_value: Some(dec!(500.00)),
+            stay_from: None,
+            stay_to: None,
+        };
+        let stay = PromoStay {
+            check_in: NaiveDate::from_ymd_opt(2026, 9, 1).ok_or("bad date")?,
+            check_out: NaiveDate::from_ymd_opt(2026, 9, 4).ok_or("bad date")?,
+        };
+
+        // Stay = 300, Cleaning = 50 (eligible = 350 < 500), Add-ons = 400.
+        // Even though stay + cleaning + addons = 750 >= 500, promo min_booking_value must fail.
+        let eligible = terms.eligible_amount(dec!(300.00), dec!(50.00));
+        assert_eq!(eligible, dec!(350.00));
+        assert_eq!(
+            check_stay_rules(&terms, stay, eligible),
+            Err(PromoRefusal::MinValueNotMet)
+        );
+
+        // When eligible >= 500 (stay = 500, cleaning = 100), promo discounts stay & cleaning only,
+        // leaving add-ons (400) completely untouched.
+        let addon = sample_line("Chef", AddonPricingUnit::PerStay, dec!(400.00), 1, true)?;
+        let calc = BookingCalculator::with_subtotal(dec!(200.00), 3, dec!(500.00))
+            .apply_discounts(None, None)
+            .with_fees(Some(dec!(100.00)), None)
+            .with_addons(vec![addon])
+            .apply_promo(Some(&terms))
+            .apply_taxes(dec!(0.15))
+            .finalize();
+
+        assert_eq!(calc.promo_stay_discount, dec!(100.00));
+        assert_eq!(calc.promo_cleaning_discount, dec!(20.00));
+        assert_eq!(calc.discounted_subtotal, dec!(400.00));
+        assert_eq!(calc.cleaning_net, dec!(80.00));
+        assert_eq!(calc.addons_subtotal, dec!(400.00));
+        // GCT = (400 + 80 + 400) * 0.15 = 132.00; platform_fee = 5% of 400 = 20.00
+        assert_eq!(calc.tax_value, Some(dec!(132.00)));
+        assert_eq!(calc.platform_fee, dec!(20.00));
+        assert_eq!(calc.total_price, dec!(1032.00));
+        Ok(())
+    }
+
+    #[test]
+    fn host_gross_and_commission_include_addons() {
+        // Stay net = 810.00, Cleaning net = 90.00, Add-ons = 230.00, FX rate = 1.50
+        // Gross = round((810 + 90 + 230) * 1.50) = round(1130 * 1.50) = 1695.00
+        let gross = host_gross_with_addons(dec!(810.00), dec!(90.00), dec!(230.00), dec!(1.50));
+        assert_eq!(gross, dec!(1695.00));
+        let (commission, net) = calculate_host_payout(gross, dec!(0.10), Decimal::ZERO);
+        assert_eq!(commission, dec!(169.50));
+        assert_eq!(net, dec!(1525.50));
     }
 }
