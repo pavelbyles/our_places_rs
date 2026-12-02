@@ -4,6 +4,7 @@ description: Implements, refactors, and debugs idiomatic, highly performant Rust
 
 skills:
   - ../../skills/rust-core/SKILL.md
+  - ../../skills/sonarqube-guard/SKILL.md
   - ../../skills/monad-design/SKILL.md
   - ../../skills/lint-hunter/SKILL.md
   - ../../skills/general-debug/SKILL.md

@@ -57,9 +57,11 @@ Since the database is important, always update sqlx files after database changes
    - **Validation Pipelines**: Sequential applicative/monadic validation steps.
 6. **Code Transformation Checklist**:
    - [ ] Replace nested `if / else` and multi-level `match` pyramids with `.and_then()` and `.map()`.
+   - [ ] Keep `match` / status-mapping functions shallow (≤ 12 branches) by extracting cohesive domain helpers (`RS-R1000`).
    - [ ] Ensure side effects are isolated within monadic contexts (`Result`, async tasks).
    - [ ] Return pure monadic types rather than panicking (`unwrap()`, `expect()`) or returning sentinel values.
-7. **Static Analysis Hygiene**: Abide by `sonarqube-guard` standards: document all public items/fields/variants (`///`), declare static constants for `env::var` keys, use `std::env::temp_dir()`, and maintain zero-unwrap error handling.
+   - [ ] Prefer `String::default()` over `String::new()` in all non-`const` code, use `..` instead of repeated `_` wildcards in `let` tuple patterns (`RS-W1213`), and use `assert!`/`assert!(!...)` or `.as_bool()` with `Some(...)` rather than `assert_eq!(..., true|false)` (`RS-W1024`).
+7. **Static Analysis Hygiene**: Abide by `sonarqube-guard` standards: document all public items/fields/variants (`///`), declare static constants for `env::var` keys, use `std::env::temp_dir()`, prefer `String::default()` (`RS-W1079`), split complex `match` blocks (`RS-R1000`), use `..` over repeated `_` (`RS-W1213`), avoid boolean-literal `assert_eq!` (`RS-W1024`), and maintain zero-unwrap error handling.
 </monadic_guidelines>
 
 <resources>

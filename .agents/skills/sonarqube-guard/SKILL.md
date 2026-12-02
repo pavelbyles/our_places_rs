@@ -67,7 +67,7 @@ let path = std::env::temp_dir().join("upload.jpg");
 ```
 
 ### 4. Idiomatic Initializers (`RS-W1079`)
-- Prefer `String::default()` over `String::new()` in mapping closures and default expressions.
+- Prefer `String::default()` over `String::new()` in all non-`const` production code, struct literals, closures, and tests (`const` items remain exempt since `Default::default()` is not `const`).
 
 ### 5. HTML Email Template Standards (Sonar S5254, S5148, WCAG AA)
 - Must declare `<!DOCTYPE html>` and `<html lang="en">`.
@@ -83,6 +83,19 @@ let path = std::env::temp_dir().join("upload.jpg");
 - Propagate errors using `?`, `.unwrap_or_default()`, or monadic combinators (`.and_then()`, `.map()`).
 - Suppressions (`// skipcq:`) lower the bar and MUST be logged in [CONSTRAINTS.md](../../../CONSTRAINTS.md#4-exceptions-log).
 
+### 8. Cyclomatic Complexity (`RS-R1000`)
+- Keep `match`, status-mapping, and dispatch functions shallow (≤ 12 branches per function).
+- Never grow a single `match` block past 20+ arms; extract cohesive domain helpers (e.g., `db_currency_or_promo_status_code`, `is_db_domain_conflict`) so each function stays focused and low-complexity.
+
+### 9. Tuple & Struct Destructuring Wildcards (`RS-W1213`)
+- NEVER repeat multiple trailing `_` wildcards in a `let` destructuring pattern (e.g., `let (a, b, _, _, _) = ...;`).
+- Use `..` instead: `let (a, b, ..) = ...;`.
+
+### 10. Boolean Assertions in Tests (`RS-W1024`)
+- NEVER write `assert_eq!(expr, true)` or `assert_eq!(expr, false)`.
+- For `bool` expressions, use `assert!(expr)` or `assert!(!expr)`.
+- For `serde_json::Value` fields, compare `.as_bool()` against `Some(true)` / `Some(false)`: `assert_eq!(val["flag"].as_bool(), Some(false))` (or `assert_eq!(val["flag"].as_bool(), Some(true))`).
+
 ---
 
 ## Pre-Commit Verification Checklist
@@ -90,6 +103,10 @@ let path = std::env::temp_dir().join("upload.jpg");
 - [ ] All new or modified public structs, fields, enums, variants, and functions have `///` doc comments
 - [ ] No raw string literals in `env::var(...)` calls
 - [ ] No hardcoded `/tmp` paths; uses `std::env::temp_dir()`
+- [ ] No non-`const` `String::new()` calls; uses `String::default()`
+- [ ] No functions exceeding shallow cyclomatic complexity (large `match` blocks split into cohesive helpers)
+- [ ] No `let` destructuring patterns with repeated trailing `_` wildcards (uses `..`)
+- [ ] No `assert_eq!(..., true)` or `assert_eq!(..., false)` in tests (uses `assert!`/`assert!` negated or `.as_bool()` with `Some(...)`)
 - [ ] HTML email templates include `lang="en"`, `<head>`, `<meta charset="utf-8">`, and `<title>`
 - [ ] Zero `.unwrap()` / `.expect()` in production code paths
 - [ ] No modifications to previously applied database migrations
