@@ -1276,16 +1276,14 @@
 
   function syncAddonPriceFields(scope) {
     if (!scope) return;
-    if (scope.matches && scope.matches("[data-addon-pricing-unit]")) {
+    if (scope.matches?.("[data-addon-pricing-unit]")) {
       syncAddonUnitPrice(scope);
     }
-    if (scope.querySelectorAll) {
-      scope.querySelectorAll("[data-addon-pricing-unit]").forEach(syncAddonUnitPrice);
-    }
+    scope.querySelectorAll?.("[data-addon-pricing-unit]").forEach(syncAddonUnitPrice);
   }
 
   document.addEventListener("change", function (e) {
-    var select = e.target.closest && e.target.closest("[data-addon-pricing-unit]");
+    var select = e.target?.closest?.("[data-addon-pricing-unit]");
     if (select) syncAddonUnitPrice(select);
   });
 

@@ -93,17 +93,17 @@ async fn seed_eur_rate(pool: &PgPool, rate: Decimal) {
     .expect("seed EUR rate");
 }
 
-async fn create_and_confirm_booking<S>(
-    app: &S,
-    pool: &PgPool,
+struct TestBookingSeed<'a> {
     guest: Uuid,
     admin: Uuid,
     villa: Uuid,
-    check_in: &str,
-    check_out: &str,
-    currency: &str,
+    check_in: &'a str,
+    check_out: &'a str,
+    currency: &'a str,
     addons: serde_json::Value,
-) -> serde_json::Value
+}
+
+async fn create_and_confirm_booking<S>(app: &S, seed: TestBookingSeed<'_>) -> serde_json::Value
 where
     S: actix_web::dev::Service<
             actix_http::Request,
@@ -116,20 +116,20 @@ where
         test::TestRequest::post()
             .uri("/api/v1/bookings")
             .insert_header(("Accept", "application/json"))
-            .insert_header(bearer(guest))
+            .insert_header(bearer(seed.guest))
             .set_json(serde_json::json!({
-                "guest_id": guest,
-                "listing_id": villa,
-                "check_in": check_in,
-                "check_out": check_out,
+                "guest_id": seed.guest,
+                "listing_id": seed.villa,
+                "check_in": seed.check_in,
+                "check_out": seed.check_out,
                 "num_adults": 2,
                 "num_children": 0,
                 "num_infants": 0,
                 "num_pets": 0,
                 "is_business_trip": false,
-                "currency": currency,
+                "currency": seed.currency,
                 "agreed_cancellation_policy": "Flexible",
-                "addons": addons,
+                "addons": seed.addons,
             }))
             .to_request(),
     )
@@ -143,7 +143,7 @@ where
         test::TestRequest::patch()
             .uri(&format!("/api/v1/bookings/{booking_id}"))
             .insert_header(("Accept", "application/json"))
-            .insert_header(bearer(admin))
+            .insert_header(bearer(seed.admin))
             .set_json(serde_json::json!({ "status": "confirmed" }))
             .to_request(),
     )
@@ -151,7 +151,6 @@ where
     let confirm_status = confirm_resp.status();
     let confirm_body: serde_json::Value = test::read_body_json(confirm_resp).await;
     assert_eq!(confirm_status, 200, "confirm failed: {confirm_body}");
-    let _ = pool;
     confirm_body
 }
 
@@ -207,14 +206,15 @@ async fn reservation_change_fixed_addon_add_remove_and_history_snapshot() {
     let app = app!(pool);
     let booking = create_and_confirm_booking(
         &app,
-        &pool,
-        guest,
-        admin,
-        villa,
-        "2030-08-01",
-        "2030-08-04",
-        "USD",
-        serde_json::json!([{ "listing_addon_id": grocery.id, "quantity": 1 }]),
+        TestBookingSeed {
+            guest,
+            admin,
+            villa,
+            check_in: "2030-08-01",
+            check_out: "2030-08-04",
+            currency: "USD",
+            addons: serde_json::json!([{ "listing_addon_id": grocery.id, "quantity": 1 }]),
+        },
     )
     .await;
     let booking_id: Uuid = booking["id"].as_str().expect("id").parse().expect("uuid");
@@ -412,19 +412,20 @@ async fn reservation_change_stay_recomputation_and_service_date_bounds() {
     // 5 nights (Aug 1..Aug 6), 2 adults, EUR @ 0.90; Boat Excursion scheduled on 2030-08-05.
     let booking = create_and_confirm_booking(
         &app,
-        &pool,
-        guest,
-        admin,
-        villa,
-        "2030-08-01",
-        "2030-08-06",
-        "EUR",
-        serde_json::json!([
-            { "listing_addon_id": per_night.id, "quantity": 1 },
-            { "listing_addon_id": per_person.id, "quantity": 1 },
-            { "listing_addon_id": pp_pn.id, "quantity": 1 },
-            { "listing_addon_id": per_trip.id, "quantity": 1, "service_date": "2030-08-05" }
-        ]),
+        TestBookingSeed {
+            guest,
+            admin,
+            villa,
+            check_in: "2030-08-01",
+            check_out: "2030-08-06",
+            currency: "EUR",
+            addons: serde_json::json!([
+                { "listing_addon_id": per_night.id, "quantity": 1 },
+                { "listing_addon_id": per_person.id, "quantity": 1 },
+                { "listing_addon_id": pp_pn.id, "quantity": 1 },
+                { "listing_addon_id": per_trip.id, "quantity": 1, "service_date": "2030-08-05" }
+            ]),
+        },
     )
     .await;
     let booking_id: Uuid = booking["id"].as_str().expect("id").parse().expect("uuid");
@@ -578,28 +579,30 @@ async fn reservation_change_3step_quote_flow_idor_expiry_and_concurrent_accept()
 
     let booking = create_and_confirm_booking(
         &app,
-        &pool,
-        guest,
-        admin,
-        villa,
-        "2030-09-10",
-        "2030-09-13",
-        "USD",
-        serde_json::json!([]),
+        TestBookingSeed {
+            guest,
+            admin,
+            villa,
+            check_in: "2030-09-10",
+            check_out: "2030-09-13",
+            currency: "USD",
+            addons: serde_json::json!([]),
+        },
     )
     .await;
     let booking_id: Uuid = booking["id"].as_str().expect("id").parse().expect("uuid");
 
     let other_booking = create_and_confirm_booking(
         &app,
-        &pool,
-        guest,
-        admin,
-        villa,
-        "2030-09-20",
-        "2030-09-22",
-        "USD",
-        serde_json::json!([]),
+        TestBookingSeed {
+            guest,
+            admin,
+            villa,
+            check_in: "2030-09-20",
+            check_out: "2030-09-22",
+            currency: "USD",
+            addons: serde_json::json!([]),
+        },
     )
     .await;
     let other_booking_id: Uuid = other_booking["id"]
