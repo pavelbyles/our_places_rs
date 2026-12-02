@@ -1,6 +1,7 @@
 //! Shared listing detail presentation helpers, map, and booking/preview CTAs
 //! used by both `web_ui_guest` and `web_ui_admin`'s listing preview.
 
+use common::addon::{AddonPricingUnit, ListingAddonDto};
 use common::booking_request::BookingMode;
 use common::listing_details::{
     CuratedTestimonial, Ribbon, ServiceAddon, StructuredListingDetails, SuiteItem,
@@ -9,6 +10,7 @@ use common::listing_details::{
 use common::location::LocationPrecision;
 use common::models::{ListingDetails, ListingImageResponse, ListingResponse, ReviewResponse};
 use common::query::urlencode;
+use rust_decimal::Decimal;
 use topcoat::context::Cx;
 use topcoat::{
     Result,
@@ -18,7 +20,7 @@ use topcoat::{
 use crate::components::amenity_group::{amenity_groups, check_list};
 use crate::components::date_range_calendar::{CalendarProps, date_range_calendar};
 use crate::components::domain::listing_card::ListingSummary;
-use crate::components::domain::price_breakdown::{NoQuote, PriceBreakdown, price_breakdown};
+use crate::components::domain::price_breakdown::{NoQuote, PriceBreakdown, money, price_breakdown};
 use crate::components::domain::responsive_image::{responsive_image, variant_srcset, variant_url};
 use crate::components::highlights_ribbon::highlights_ribbon;
 use crate::components::listing_hero::listing_hero;
@@ -260,6 +262,93 @@ pub fn addon_price(addon: &ServiceAddon, currency: &str) -> String {
     }
 }
 
+/// Human-readable unit label for a structured listing add-on.
+pub fn listing_addon_unit_label(unit: AddonPricingUnit) -> &'static str {
+    match unit {
+        AddonPricingUnit::PerStay => "per stay",
+        AddonPricingUnit::PerNight => "per night",
+        AddonPricingUnit::PerPerson => "per guest",
+        AddonPricingUnit::PerPersonPerNight => "per guest / night",
+        AddonPricingUnit::PerTrip => "per trip",
+        AddonPricingUnit::QuoteOnRequest => "Quote on request",
+    }
+}
+
+/// Formatted price and unit string for a live [`ListingAddonDto`] row in the
+/// display `currency` using `fx_rate`.
+pub fn listing_addon_price(
+    addon: &ListingAddonDto,
+    currency: &str,
+    fx_rate: Option<Decimal>,
+) -> String {
+    if addon.pricing_unit.is_quote_on_request() || addon.unit_price.is_none() {
+        return "Quote on request".to_string();
+    }
+    match (addon.unit_price, fx_rate) {
+        (Some(price), Some(rate)) => format!(
+            "{} {}",
+            money(currency, (price * rate).round_dp(2)),
+            listing_addon_unit_label(addon.pricing_unit)
+        ),
+        _ => format!("Available in {currency} at checkout"),
+    }
+}
+
+#[derive(Clone)]
+struct ConciergeAddonRow {
+    id: Option<String>,
+    name: String,
+    description: Option<String>,
+    cost_display: String,
+    is_quote_on_request: bool,
+    note_prompt: Option<String>,
+    ask_href: Option<String>,
+}
+
+#[component]
+async fn concierge_addon_item_body(cx: &Cx, row: ConciergeAddonRow) -> Result<impl View> {
+    let _ = cx;
+    Ok(view! {
+        <div class="flex items-baseline justify-between gap-3">
+            if let Some(ask_href) = row.ask_href {
+                <a href=(ask_href) class="text-foreground no-underline hover:underline">
+                    (row.name)
+                </a>
+            } else {
+                <button
+                    type="button"
+                    disabled=(true)
+                    aria-disabled="true"
+                    class="text-left text-muted-foreground cursor-not-allowed"
+                >
+                    (row.name)
+                </button>
+            }
+            if row.is_quote_on_request {
+                <span
+                    data-addon-quote-badge=""
+                    class="inline-flex shrink-0 rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium"
+                >
+                    "Quote on request"
+                </span>
+            } else {
+                <span class="shrink-0 font-medium tabular-nums">
+                    (row.cost_display)
+                </span>
+            }
+        </div>
+        if let Some(desc) = row.description {
+            <p class="mt-1 text-xs text-muted-foreground">(desc)</p>
+        }
+        if let Some(prompt) = row.note_prompt {
+            <p class="mt-1 text-xs text-muted-foreground">
+                "Note prompt: "
+                (prompt)
+            </p>
+        }
+    })
+}
+
 /// "Danielle · Toronto · March 2026".
 pub fn guestbook_credit(quote: &CuratedTestimonial) -> String {
     [
@@ -423,6 +512,10 @@ pub async fn listing_detail_view(
     no_rate_for: Option<String>,
     /// Active display currency, if any.
     currency: Option<String>,
+    /// Currency code used to display live `details.addons` prices.
+    addon_currency: String,
+    /// FX multiplier from `listing.base_currency` to `addon_currency` (`None` if unavailable).
+    addon_fx_rate: Option<Decimal>,
     /// Default guest count selected in the form.
     default_guests: i32,
 ) -> Result<impl View> {
@@ -502,17 +595,43 @@ pub async fn listing_detail_view(
     let story = paragraphs(listing.description.as_deref());
     let services = structured.staff_services.clone();
     let base_enquire = cta_mode.enquire_href().map(str::to_string);
-    let addons: Vec<(String, String, Option<String>)> = services
+    let live_addons: Vec<ConciergeAddonRow> = details
         .addons
         .iter()
-        .map(|a| {
-            (
-                a.name.clone(),
-                addon_price(a, &listing.base_currency),
-                base_enquire.as_deref().map(|e| with_topic(e, &a.name)),
-            )
+        .filter(|a| a.is_active)
+        .map(|a| ConciergeAddonRow {
+            id: Some(format!("listing-addon-{}", a.id)),
+            name: a.name.clone(),
+            description: (!a.description.trim().is_empty()).then(|| a.description.clone()),
+            cost_display: listing_addon_price(a, &addon_currency, addon_fx_rate),
+            is_quote_on_request: a.pricing_unit.is_quote_on_request() || a.unit_price.is_none(),
+            note_prompt: a
+                .note_prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_string),
+            ask_href: base_enquire.as_deref().map(|e| with_topic(e, &a.name)),
         })
         .collect();
+    let addons: Vec<ConciergeAddonRow> = if live_addons.is_empty() {
+        services
+            .addons
+            .iter()
+            .map(|a| ConciergeAddonRow {
+                id: None,
+                name: a.name.clone(),
+                description: None,
+                cost_display: addon_price(a, &listing.base_currency),
+                is_quote_on_request: false,
+                note_prompt: None,
+                ask_href: base_enquire.as_deref().map(|e| with_topic(e, &a.name)),
+            })
+            .collect()
+    } else {
+        live_addons
+    };
+    let has_services = !services.included.is_empty() || !addons.is_empty();
     let arrange_href = base_enquire
         .as_deref()
         .map(|e| with_topic(e, "concierge add-ons"));
@@ -531,7 +650,7 @@ pub async fn listing_detail_view(
         .collect();
     let map_point = listing_map_point(&details.listing);
     let links = section_links(&Sections {
-        services: !services.is_empty(),
+        services: has_services,
         policies: !policies.is_empty(),
         location: !nearby.is_empty() || map_point.is_some(),
         suites: !suites.is_empty(),
@@ -684,7 +803,7 @@ pub async fn listing_detail_view(
                                 <p id="listing-facts" class="text-sm text-muted-foreground">(facts)</p>
                                 amenity_groups(groups: groups)
                             </section>
-                            if !services.is_empty() {
+                            if has_services {
                                 <section
                                     id="services"
                                     aria-labelledby="services-heading"
@@ -725,28 +844,16 @@ pub async fn listing_detail_view(
                                             >
                                                 <h3 class="font-serif text-[22px]">"Concierge add-ons"</h3>
                                                 <ul class="divide-y divide-divider text-sm">
-                                                    for (name, addon_cost, ask) in addons {
-                                                        <li
-                                                            class="flex items-baseline justify-between gap-3 py-2.5"
-                                                        >
-                                                            if let Some(ask_href) = ask {
-                                                                <a href=(ask_href) class="text-foreground no-underline hover:underline">
-                                                                    (name)
-                                                                </a>
-                                                            } else {
-                                                                <button
-                                                                    type="button"
-                                                                    disabled=(true)
-                                                                    aria-disabled="true"
-                                                                    class="text-left text-muted-foreground cursor-not-allowed"
-                                                                >
-                                                                    (name)
-                                                                </button>
-                                                            }
-                                                            <span class="shrink-0 font-medium tabular-nums">
-                                                                (addon_cost)
-                                                            </span>
-                                                        </li>
+                                                    for row in addons {
+                                                        if let Some(row_id) = row.id.clone() {
+                                                            <li id=(row_id) class="py-2.5">
+                                                                concierge_addon_item_body(row: row)
+                                                            </li>
+                                                        } else {
+                                                            <li class="py-2.5">
+                                                                concierge_addon_item_body(row: row)
+                                                            </li>
+                                                        }
                                                     }
                                                 </ul>
                                                 if let Some(href) = arrange_href {
@@ -1429,5 +1536,308 @@ mod quote_panel_tests {
             "{out}"
         );
         assert!(!out.contains("preview-disabled-notice"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod concierge_addons_tests {
+    use super::{CtaMode, listing_addon_price, listing_detail_view};
+    use crate::components::date_range_calendar::CalendarProps;
+    use chrono::{DateTime, NaiveDate, Utc};
+    use common::addon::{AddonDateMode, AddonPricingUnit, ListingAddonDto};
+    use common::models::{ListingDetails, ListingResponse};
+    use rust_decimal::Decimal;
+    use rust_decimal_macros::dec;
+    use topcoat::context::Cx;
+    use topcoat::view::{View, ViewExt, view};
+    use uuid::Uuid;
+
+    fn make_addon(
+        name: &str,
+        unit: AddonPricingUnit,
+        price: Option<Decimal>,
+        prompt: Option<&str>,
+        is_active: bool,
+    ) -> ListingAddonDto {
+        let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap_or_default();
+        ListingAddonDto {
+            id: Uuid::now_v7(),
+            listing_id: Uuid::now_v7(),
+            catalogue_id: None,
+            name: name.to_string(),
+            description: format!("Description for {name}"),
+            pricing_unit: unit,
+            unit_price: price,
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 5,
+            date_mode: AddonDateMode::Optional,
+            note_prompt: prompt.map(str::to_string),
+            is_active,
+            sort_order: 0,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn base_listing(listing_details: Option<serde_json::Value>) -> ListingResponse {
+        let response: Result<ListingResponse, _> = serde_json::from_value(serde_json::json!({
+            "id": Uuid::now_v7(),
+            "user_id": Uuid::now_v7(),
+            "name": "The Courtyard Studio",
+            "listing_structure": "Villa",
+            "country": "Jamaica",
+            "price_per_night": "650",
+            "is_active": true,
+            "added_at": "2030-01-01T00:00:00Z",
+            "max_guests": 4,
+            "bedrooms": 2,
+            "beds": 2,
+            "full_bathrooms": 2,
+            "half_bathrooms": 0,
+            "slug": "the-courtyard-studio",
+            "base_currency": "USD",
+            "minimum_stay": 1,
+            "days_between_bookings": 0,
+            "guests_included": 1,
+            "listing_details": listing_details,
+        }));
+        match response {
+            Ok(listing) => listing,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    fn calendar() -> CalendarProps {
+        let today = NaiveDate::from_ymd_opt(2030, 1, 1).unwrap_or_default();
+        CalendarProps {
+            calendar_url_prefix: "/listings/the-courtyard-studio/calendar".to_string(),
+            month: today,
+            months: 2,
+            today,
+            ranges: Vec::new(),
+            check_in: None,
+            check_out: None,
+            check_in_id: "reserve-check-in".to_string(),
+            check_out_id: "reserve-check-out".to_string(),
+        }
+    }
+
+    async fn render(v: impl View, cx: &Cx) -> String {
+        match v.first().await {
+            Ok(handle) => handle.render(cx),
+            Err(e) => panic!("render failed: {e}"),
+        }
+    }
+
+    #[test]
+    fn listing_addon_price_covers_all_units_fx_and_missing_rate() {
+        let trip = make_addon(
+            "Airport Transfer",
+            AddonPricingUnit::PerTrip,
+            Some(dec!(100.00)),
+            None,
+            true,
+        );
+        assert_eq!(
+            listing_addon_price(&trip, "JMD", Some(dec!(158.50))),
+            "JMD $15,850.00 per trip"
+        );
+        assert_eq!(
+            listing_addon_price(&trip, "EUR", None),
+            "Available in EUR at checkout"
+        );
+
+        let night = make_addon(
+            "Housekeeping",
+            AddonPricingUnit::PerNight,
+            Some(dec!(50.00)),
+            None,
+            true,
+        );
+        assert_eq!(
+            listing_addon_price(&night, "USD", Some(dec!(1.00))),
+            "USD $50.00 per night"
+        );
+
+        let person = make_addon(
+            "Snorkel",
+            AddonPricingUnit::PerPerson,
+            Some(dec!(25.00)),
+            None,
+            true,
+        );
+        assert_eq!(
+            listing_addon_price(&person, "USD", Some(dec!(1.00))),
+            "USD $25.00 per guest"
+        );
+
+        let person_night = make_addon(
+            "Breakfast",
+            AddonPricingUnit::PerPersonPerNight,
+            Some(dec!(30.00)),
+            None,
+            true,
+        );
+        assert_eq!(
+            listing_addon_price(&person_night, "USD", Some(dec!(1.00))),
+            "USD $30.00 per guest / night"
+        );
+
+        let stay = make_addon(
+            "Grocery",
+            AddonPricingUnit::PerStay,
+            Some(dec!(80.00)),
+            None,
+            true,
+        );
+        assert_eq!(
+            listing_addon_price(&stay, "USD", Some(dec!(1.00))),
+            "USD $80.00 per stay"
+        );
+
+        let quote = make_addon(
+            "Private Chef",
+            AddonPricingUnit::QuoteOnRequest,
+            None,
+            None,
+            true,
+        );
+        assert_eq!(
+            listing_addon_price(&quote, "USD", Some(dec!(1.00))),
+            "Quote on request"
+        );
+    }
+
+    #[tokio::test]
+    async fn listing_detail_view_renders_live_addons_and_skips_inactive_and_editorial() {
+        let editorial = serde_json::json!({
+            "staff_services": {
+                "included": [],
+                "addons": [
+                    { "name": "Stale Editorial Addon", "price": "120", "unit": "each way" }
+                ]
+            }
+        });
+        let details = ListingDetails {
+            listing: base_listing(Some(editorial)),
+            images: Vec::new(),
+            host_name: None,
+            rating_summary: None,
+            addons: vec![
+                make_addon(
+                    "Airport <Transfer>",
+                    AddonPricingUnit::PerTrip,
+                    Some(dec!(100.00)),
+                    Some("Flight & <script>arrival</script>"),
+                    true,
+                ),
+                make_addon(
+                    "Private Chef",
+                    AddonPricingUnit::QuoteOnRequest,
+                    None,
+                    None,
+                    true,
+                ),
+                make_addon(
+                    "Hidden Inactive",
+                    AddonPricingUnit::PerStay,
+                    Some(dec!(45.00)),
+                    None,
+                    false,
+                ),
+            ],
+        };
+
+        let cx = &Cx::default();
+        let out = render(
+            view! {
+                listing_detail_view(
+                    details: details,
+                    reviews: Vec::new(),
+                    calendar: calendar(),
+                    quote: None,
+                    quote_url: "/listings/the-courtyard-studio/quote".to_string(),
+                    cta_mode: CtaMode::Live {
+                        checkout_href: "/checkout/the-courtyard-studio".to_string(),
+                        enquire_href: "/listings/the-courtyard-studio/enquire".to_string(),
+                    },
+                    no_rate_for: None,
+                    currency: Some("JMD".to_string()),
+                    addon_currency: "JMD".to_string(),
+                    addon_fx_rate: Some(dec!(158.50)),
+                    default_guests: 2,
+                )
+            },
+            cx,
+        )
+        .await;
+
+        assert!(out.contains(r#"data-testid="services-addons""#), "{out}");
+        assert!(out.contains("JMD $15,850.00 per trip"), "{out}");
+        assert!(out.contains("Private Chef"), "{out}");
+        assert!(out.contains("Quote on request"), "{out}");
+        assert!(out.contains("Airport &lt;Transfer&gt;"), "{out}");
+        assert!(
+            out.contains("Flight &amp; &lt;script&gt;arrival&lt;/script&gt;"),
+            "{out}"
+        );
+        assert!(!out.contains("<script>arrival</script>"), "{out}");
+        assert!(!out.contains("Stale Editorial Addon"), "{out}");
+        assert!(!out.contains("Hidden Inactive"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn listing_detail_view_falls_back_to_editorial_addons_when_no_active_live_addons() {
+        let editorial = serde_json::json!({
+            "staff_services": {
+                "included": ["Daily housekeeping"],
+                "addons": [
+                    { "name": "Airport transfer, KIN", "price": "120", "unit": "each way" },
+                    { "name": "Pre-arrival grocery stocking" }
+                ]
+            }
+        });
+        let details = ListingDetails {
+            listing: base_listing(Some(editorial)),
+            images: Vec::new(),
+            host_name: None,
+            rating_summary: None,
+            addons: vec![make_addon(
+                "Inactive Only",
+                AddonPricingUnit::PerStay,
+                Some(dec!(50.00)),
+                None,
+                false,
+            )],
+        };
+
+        let cx = &Cx::default();
+        let out = render(
+            view! {
+                listing_detail_view(
+                    details: details,
+                    reviews: Vec::new(),
+                    calendar: calendar(),
+                    quote: None,
+                    quote_url: "/admin/listings/1/preview/quote".to_string(),
+                    cta_mode: CtaMode::Preview,
+                    no_rate_for: None,
+                    currency: None,
+                    addon_currency: "USD".to_string(),
+                    addon_fx_rate: Some(dec!(1.00)),
+                    default_guests: 1,
+                )
+            },
+            cx,
+        )
+        .await;
+
+        assert!(out.contains(r#"data-testid="services-addons""#), "{out}");
+        assert!(out.contains("Airport transfer, KIN"), "{out}");
+        assert!(out.contains("US$120 each way"), "{out}");
+        assert!(out.contains("Pre-arrival grocery stocking"), "{out}");
+        assert!(out.contains("On request"), "{out}");
+        assert!(!out.contains("Inactive Only"), "{out}");
     }
 }

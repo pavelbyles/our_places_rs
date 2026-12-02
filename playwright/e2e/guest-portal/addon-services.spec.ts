@@ -49,7 +49,8 @@ test.describe('Guest Portal - Add-on Services (#104)', () => {
     await loginGuest(page, guest);
 
     await page.goto(`/listings/${villa.slug}?check_in=${stay.checkIn}&check_out=${stay.checkOut}&guests=2`);
-    await expect(page.locator('#available-addons')).toContainText('E2E Airport Transfer');
+    await expect(page.getByTestId('services-addons')).toContainText('E2E Airport Transfer');
+    await expect(page.locator('#available-addons')).toHaveCount(0);
 
     await page.goto(`/checkout/${villa.slug}?check_in=${stay.checkIn}&check_out=${stay.checkOut}&guests=2`);
     await expect(page.locator('#checkout-addons-selector')).toContainText('E2E Airport Transfer');
