@@ -304,7 +304,6 @@ fn test_statutory_tax_resolution_for_jamaican_and_fallback_countries() {
 #[tokio::test]
 async fn test_get_booking_documents_and_authorization() {
     use actix_web::{App, test, web};
-    use chrono::NaiveDate;
     use rust_decimal_macros::dec;
     use sqlx::types::Json;
     use sqlx_db_tester::TestPg;
