@@ -445,6 +445,9 @@ pub struct ListingDetails {
     pub host_name: Option<String>,
     /// Aggregated reviews and ratings summary.
     pub rating_summary: Option<ListingRatingSummary>,
+    /// Active add-on services offered for this listing.
+    #[serde(default)]
+    pub addons: Vec<crate::addon::ListingAddonDto>,
 }
 
 /// `NewListingRequest::is_active` when the caller leaves it out.

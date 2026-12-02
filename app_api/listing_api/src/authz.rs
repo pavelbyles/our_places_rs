@@ -79,6 +79,18 @@ pub async fn require_listing_manager(
     Err(ApiError::Forbidden("FORBIDDEN".to_string()))
 }
 
+/// The caller, who must be an admin (`403` otherwise).
+pub async fn require_admin(pool: &PgPool, claims: &Claims, action: &str) -> Result<User, ApiError> {
+    let user = caller(pool, claims).await?;
+    match is_admin(&user) {
+        true => Ok(user),
+        false => {
+            tracing::warn!(user_id = %user.id, action, "refused: admin role required");
+            Err(ApiError::Forbidden("FORBIDDEN".to_string()))
+        }
+    }
+}
+
 /// The caller, who must be a host or an admin to create listings.
 pub async fn require_host_or_admin(
     pool: &PgPool,

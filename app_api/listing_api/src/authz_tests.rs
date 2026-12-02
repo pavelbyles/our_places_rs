@@ -113,6 +113,21 @@ fn writes(listing: Uuid) -> Vec<(Method, String, Option<serde_json::Value>)> {
             format!("/api/v1/listings/{listing}/price-overrides/{some}"),
             None,
         ),
+        (
+            Method::POST,
+            format!("/api/v1/listings/{listing}/addons"),
+            Some(serde_json::json!({
+                "name": "Pool Heating",
+                "pricing_unit": "per_stay",
+                "unit_price": "80.00",
+                "is_taxable": true
+            })),
+        ),
+        (
+            Method::PATCH,
+            format!("/api/v1/listings/{listing}/addons/{some}"),
+            Some(serde_json::json!({ "name": "Updated Add-on" })),
+        ),
         // Last, because it deletes the listing.
         (Method::DELETE, format!("/api/v1/listings/{listing}"), None),
     ]
