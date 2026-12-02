@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 
 use chrono::Duration;
+use common::addon::BookingAddonSnapshot;
 use common::cancellation::RefundQuote;
 use common::location::{ListingLocation, LocationPrecision};
 use common::models::{
-    BookingResponse, ChangeInitiatorRole, ListingResponse, ReservationChangeRequestResponse,
-    ReservationChangeStatus, UpdatedBookingRequest,
+    BookingResponse, ChangeInitiatorRole, ListingResponse, ReservationChangeAddonDelta,
+    ReservationChangeRequestResponse, ReservationChangeStatus, UpdatedBookingRequest,
 };
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use topcoat::{
     Result,
@@ -20,6 +22,7 @@ use web_ui_common::components::domain::price_breakdown::money;
 use web_ui_common::components::map::{MapKind, MapPoint, map_container};
 use web_ui_common::map_config::map_config;
 
+use crate::addons::pricing_unit_label;
 use crate::support::{guest, owned_booking, parse_booking_id, service_token};
 
 path_param!(id);
@@ -76,10 +79,92 @@ async fn booking_location(
                     point: Some(point),
                     label: Some("Map of your stay's location".to_string())
                 )
-                <p class="text-sm text-muted-foreground">"Exact location for your stay."</p>
+                <p class="text-sm text-muted-foreground">
+                    "Exact location for your stay."
+                </p>
             </section>
         }
     })
+}
+
+#[derive(Clone)]
+struct BookingAddonLineView {
+    id: String,
+    name: String,
+    meta: String,
+    service_date: Option<String>,
+    guest_note: Option<String>,
+    subtotal: String,
+    tax: String,
+}
+
+fn booking_addon_views(
+    addons: &[BookingAddonSnapshot],
+    currency: &str,
+) -> Vec<BookingAddonLineView> {
+    addons
+        .iter()
+        .map(|a| BookingAddonLineView {
+            id: a.id.to_string(),
+            name: a.name.clone(),
+            meta: format!(
+                "Qty {} · {}",
+                a.quantity,
+                pricing_unit_label(a.pricing_unit)
+            ),
+            service_date: a.service_date.map(|d| d.to_string()),
+            guest_note: a
+                .guest_note
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_string),
+            subtotal: money(currency, a.line_subtotal),
+            tax: if a.is_taxable || a.line_tax > Decimal::ZERO {
+                money(currency, a.line_tax)
+            } else {
+                "Tax-exempt".to_string()
+            },
+        })
+        .collect()
+}
+
+#[derive(Clone)]
+struct QuotedAddonSummaryRow {
+    name: String,
+    status_or_price: String,
+}
+
+fn quoted_change_addon_rows(
+    change: &ReservationChangeRequestResponse,
+) -> Vec<QuotedAddonSummaryRow> {
+    let mut rows: Vec<QuotedAddonSummaryRow> = change
+        .pricing_snapshot
+        .addons
+        .iter()
+        .map(|a| QuotedAddonSummaryRow {
+            name: format!("{} (×{})", a.name, a.quantity),
+            status_or_price: format!(
+                "{} (+ {} GCT)",
+                money(&change.currency, a.line_subtotal),
+                money(&change.currency, a.line_tax)
+            ),
+        })
+        .collect();
+    for delta in &change.addons_delta {
+        if let ReservationChangeAddonDelta::Add {
+            listing_addon_id,
+            declined: true,
+            ..
+        } = delta
+        {
+            rows.push(QuotedAddonSummaryRow {
+                name: format!("Add-on {listing_addon_id}"),
+                status_or_price: "Declined by host".to_string(),
+            });
+        }
+    }
+    rows
 }
 
 #[component]
@@ -91,6 +176,9 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
     let is_confirmed = status == "confirmed";
     let is_pending = status == "pending";
     let has_receipt = is_confirmed || status == "completed";
+    let addon_rows = booking_addon_views(&b.addons, &b.currency);
+    let addons_subtotal =
+        (b.addons_subtotal > Decimal::ZERO).then(|| money(&b.currency, b.addons_subtotal));
     let held_until = (b.created_at + Duration::hours(HOLD_HOURS))
         .format("%-d %b, %H:%M UTC")
         .to_string();
@@ -167,6 +255,65 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
                     ))
                 </p>
             }
+            if !addon_rows.is_empty() {
+                <section
+                    id=(format!("booking-addons-{id}"))
+                    aria-label="Add-on services"
+                    class="space-y-2 rounded-lg border border-border p-4 text-sm"
+                >
+                    <div class="flex items-baseline justify-between gap-2">
+                        <h3
+                            class="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                        >
+                            "Add-on Services"
+                        </h3>
+                        if let Some(sub) = addons_subtotal {
+                            <span class="font-medium tabular-nums">
+                                "Subtotal: "
+                                (sub)
+                            </span>
+                        }
+                    </div>
+                    <ul class="divide-y divide-border">
+                        for addon in addon_rows {
+                            <li
+                                id=(format!("booking-addon-{}", addon.id))
+                                class="space-y-1 py-2 first:pt-0 last:pb-0"
+                            >
+                                <div
+                                    class="flex flex-wrap items-baseline justify-between gap-2"
+                                >
+                                    <div>
+                                        <span class="font-medium">(addon.name)</span>
+                                        <span class="ml-2 text-xs text-muted-foreground">
+                                            (addon.meta)
+                                        </span>
+                                    </div>
+                                    <div class="text-right tabular-nums">
+                                        <span class="font-medium">(addon.subtotal)</span>
+                                        <span class="ml-2 text-xs text-muted-foreground">
+                                            "Tax: "
+                                            (addon.tax)
+                                        </span>
+                                    </div>
+                                </div>
+                                if let Some(date) = addon.service_date {
+                                    <p class="text-xs text-muted-foreground">
+                                        "Service date: "
+                                        (date)
+                                    </p>
+                                }
+                                if let Some(note) = addon.guest_note {
+                                    <p class="text-xs text-muted-foreground">
+                                        "Note: "
+                                        (note)
+                                    </p>
+                                }
+                            </li>
+                        }
+                    </ul>
+                </section>
+            }
             booking_location(booking_id: b.id, location: b.listing_location)
             if is_cancelled {
                 if let Some(href) = book_again.clone() {
@@ -179,13 +326,29 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
             if let Some(change) = card.pending_change.clone() {
                 let rid = change.id;
                 let by_guest = change.initiated_by_role == ChangeInitiatorRole::Guest;
+                let is_quoted_pending_guest = change.status
+                    == ReservationChangeStatus::QuotedPendingGuest;
+                let is_pending_host_quote = change.status
+                    == ReservationChangeStatus::PendingHostQuote;
+                let quoted_rows = if is_quoted_pending_guest {
+                    quoted_change_addon_rows(&change)
+                } else {
+                    Vec::new()
+                };
+                let quote_expires = change.quote_expires_at.map(
+                    |ts| ts.format("%a %-d %b, %H:%M UTC").to_string(),
+                );
                 <section
                     id=(format!("pending-change-banner-{id}"))
                     aria-label="Pending reservation change"
                     class="space-y-2 rounded-lg border border-border p-4 text-sm"
                 >
                     <p class="font-medium">
-                        (if by_guest {
+                        (if is_quoted_pending_guest {
+                            "Host quoted your reservation change"
+                        } else if is_pending_host_quote {
+                            "Change request awaiting host quote"
+                        } else if by_guest {
                             "Change request pending host approval"
                         } else {
                             "Your host proposed a change"
@@ -193,13 +356,32 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
                     </p>
                     <p>
                         (format!(
-                            "{} → {}, {} guest(s) · new total {}",
+                            "{} → {}, {} guest(s) · new total {} (balance due {})",
                             change.proposed_date_from.format("%a %-d %b %Y"),
                             change.proposed_date_to.format("%a %-d %b %Y"),
                             change.proposed_number_of_persons,
                             money(&change.currency, change.proposed_total_price),
+                            money(&change.currency, change.balance_due),
                         ))
                     </p>
+                    if let Some(exp) = quote_expires {
+                        <p class="text-xs text-muted-foreground">
+                            "Quote expires: "
+                            (exp)
+                        </p>
+                    }
+                    if !quoted_rows.is_empty() {
+                        <ul class="space-y-1 text-xs">
+                            for row in quoted_rows {
+                                <li class="flex justify-between gap-2">
+                                    <span>(row.name)</span>
+                                    <span class="font-medium tabular-nums">
+                                        (row.status_or_price)
+                                    </span>
+                                </li>
+                            }
+                        </ul>
+                    }
                     if let Some(reason) = change.pricing_snapshot.promo_lost_reason.clone(
 
                     ) {
@@ -212,7 +394,36 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
                         </p>
                     }
                     <div class="flex flex-wrap gap-2">
-                        if by_guest {
+                        if is_quoted_pending_guest {
+                            <form
+                                method="post"
+                                action=(format!(
+                                    "/bookings/{id}/change-requests/{rid}/accept",
+                                ))
+                            >
+                                <button
+                                    id=(format!("btn-accept-quoted-change-{rid}"))
+                                    type="submit"
+                                    class="h-10 rounded-full bg-primary px-4 text-primary-foreground"
+                                >
+                                    "Accept & Pay / Confirm Change"
+                                </button>
+                            </form>
+                            <form
+                                method="post"
+                                action=(format!(
+                                    "/bookings/{id}/change-requests/{rid}/decline",
+                                ))
+                            >
+                                <button
+                                    id=(format!("btn-decline-change-{rid}"))
+                                    type="submit"
+                                    class="h-10 rounded-full border border-border px-4"
+                                >
+                                    "Decline"
+                                </button>
+                            </form>
+                        } else if by_guest {
                             <form
                                 method="post"
                                 action=(format!(
@@ -343,7 +554,7 @@ pub async fn bookings_page(cx: &Cx) -> Result<impl View> {
             .await
             .unwrap_or_default()
             .into_iter()
-            .find(|r| r.status == ReservationChangeStatus::Pending);
+            .find(|r| r.status.is_active());
         if let Some(p) = pending {
             pending_changes.insert(b.id, p);
         }
@@ -420,19 +631,67 @@ async fn refund_quote(cx: &Cx, id: Uuid) -> Result<RefundQuote> {
         .map_err(|e| web_client::app_error(e).into())
 }
 
+#[derive(Clone)]
+struct AddonRefundDisplay {
+    name: String,
+    refund: String,
+    original: String,
+}
+
 #[component]
 async fn quote_details(cx: &Cx, quote: RefundQuote, currency: String) -> Result<impl View> {
-    let pct = (quote.policy_pct * rust_decimal::Decimal::ONE_HUNDRED).round();
+    let pct = (quote.policy_pct * Decimal::ONE_HUNDRED).round();
+    let has_addons = quote.addons_refund > Decimal::ZERO || !quote.addon_refunds.is_empty();
+    let addons_refund = money(&currency, quote.addons_refund);
+    let addon_lines: Vec<AddonRefundDisplay> = quote
+        .addon_refunds
+        .iter()
+        .map(|line| {
+            let mut refund = money(&currency, line.refund_amount);
+            if line.refund_tax > Decimal::ZERO {
+                refund.push_str(&format!(" (+ {} tax)", money(&currency, line.refund_tax)));
+            }
+            let original = money(&currency, line.line_subtotal + line.line_tax);
+            AddonRefundDisplay {
+                name: line.name.clone(),
+                refund,
+                original,
+            }
+        })
+        .collect();
     Ok(view! {
         <dl
             id="cancel-modal-quote-details"
-            class="space-y-1 rounded-lg border border-border p-4 text-sm"
+            class="space-y-1.5 rounded-lg border border-border p-4 text-sm"
         >
             <div class="flex justify-between">
                 <dt>"Refund schedule"</dt>
-                <dd>(format!("{pct}% of accommodation"))</dd>
+                <dd>(format!("{pct}% of accommodation & add-ons"))</dd>
             </div>
-            <div class="flex justify-between font-medium">
+            if has_addons {
+                <div class="flex justify-between">
+                    <dt>"Add-ons refund"</dt>
+                    <dd id="cancel-addons-refund">(addons_refund)</dd>
+                </div>
+                if !addon_lines.is_empty() {
+                    <div
+                        id="cancel-addon-refund-lines"
+                        class="space-y-1 border-t border-border pt-1.5 text-xs"
+                    >
+                        for line in addon_lines {
+                            <div
+                                class="flex justify-between gap-2 text-muted-foreground"
+                            >
+                                <dt>
+                                    (format!("{} (paid {})", line.name, line.original))
+                                </dt>
+                                <dd class="tabular-nums">(line.refund)</dd>
+                            </div>
+                        }
+                    </div>
+                }
+            }
+            <div class="flex justify-between border-t border-border pt-1.5 font-medium">
                 <dt>"Refund Total"</dt>
                 <dd>(money(&currency, quote.refund_total))</dd>
             </div>
@@ -620,5 +879,124 @@ mod bookings_location_tests {
         let out = card(cx, booking("Confirmed", Some(POINT))).await;
         assert!(!out.contains("booking-location-"), "{out}");
         assert!(!out.contains("18.012345"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod bookings_addons_tests {
+    use super::*;
+    use chrono::{DateTime, NaiveDate, Utc};
+    use common::addon::AddonPricingUnit;
+    use common::cancellation::AddonRefundLine;
+    use rust_decimal_macros::dec;
+    use topcoat::view::ViewExt;
+
+    #[tokio::test]
+    async fn booking_card_renders_itemized_addons_with_escaped_guest_note()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let addon_id = Uuid::now_v7();
+        let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap_or_default();
+        let mut booking: BookingResponse = serde_json::from_value(serde_json::json!({
+            "id": Uuid::now_v7(),
+            "confirmation_code": "OP-ADDON1",
+            "guest_id": Uuid::now_v7(),
+            "listing_id": Uuid::now_v7(),
+            "status": "confirmed",
+            "date_from": "2030-08-01",
+            "date_to": "2030-08-04",
+            "currency": "USD",
+            "daily_rate": "200",
+            "number_of_persons": 2,
+            "total_days": 3,
+            "sub_total_price": "600",
+            "discount_value": "0",
+            "tax_value": "120",
+            "total_price": "920",
+            "cancellation_policy": "Flexible",
+            "metadata": {"num_adults": 2, "num_children": 0, "num_infants": 0, "num_pets": 0, "is_business_trip": false},
+            "addons_subtotal": "200.00",
+            "taxable_addons_subtotal": "200.00",
+            "created_at": "2030-01-01T00:00:00Z",
+            "updated_at": "2030-01-01T00:00:00Z"
+        }))?;
+        booking.addons = vec![BookingAddonSnapshot {
+            id: addon_id,
+            booking_id: booking.id,
+            listing_addon_id: Some(Uuid::now_v7()),
+            catalogue_id: None,
+            name: "Private Chef".to_string(),
+            pricing_unit: AddonPricingUnit::PerStay,
+            unit_price_listing: dec!(200.00),
+            unit_price_payment: dec!(200.00),
+            quantity: 1,
+            nights: 3,
+            guests: 2,
+            service_date: NaiveDate::from_ymd_opt(2030, 8, 2),
+            guest_note: Some("Allergic to <nuts>".to_string()),
+            is_taxable: true,
+            line_subtotal: dec!(200.00),
+            line_tax: dec!(30.00),
+            created_at: now,
+        }];
+
+        let card_data = BookingCard {
+            booking,
+            listing_name: "Sea Grape".into(),
+            listing_slug: Some("sea-grape".into()),
+            location: "Ocho Rios, Jamaica".into(),
+            pending_change: None,
+        };
+        let cx = &Cx::default();
+        let html = view! { booking_card(card: card_data) }
+            .first()
+            .await
+            .map_err(|e| format!("render failed: {e}"))?
+            .render(cx);
+
+        assert!(html.contains("Add-on Services"), "{html}");
+        assert!(html.contains("Private Chef"), "{html}");
+        assert!(html.contains("Qty 1"), "{html}");
+        assert!(html.contains("2030-08-02"), "{html}");
+        assert!(html.contains("Allergic to &lt;nuts&gt;"), "{html}");
+        assert!(!html.contains("Allergic to <nuts>"), "{html}");
+        assert!(html.contains("USD $200.00"), "{html}");
+        assert!(html.contains("USD $30.00"), "{html}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancellation_quote_details_renders_addon_refund_lines_and_total()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let quote = RefundQuote {
+            policy_pct: dec!(0.50),
+            accommodation_refund: dec!(300.00),
+            cleaning_refund: dec!(50.00),
+            deposit_refund: dec!(0.00),
+            addons_refund: dec!(100.00),
+            tax_refund: dec!(67.50),
+            platform_fee_refund: dec!(0.00),
+            addon_refunds: vec![AddonRefundLine {
+                listing_addon_id: Some(Uuid::now_v7()),
+                name: "Private Chef".to_string(),
+                line_subtotal: dec!(200.00),
+                line_tax: dec!(30.00),
+                refund_amount: dec!(100.00),
+                refund_tax: dec!(15.00),
+            }],
+            refund_total: dec!(517.50),
+            retained_total: dec!(347.50),
+        };
+        let cx = &Cx::default();
+        let html = view! { quote_details(quote: quote, currency: "USD".to_string()) }
+            .first()
+            .await
+            .map_err(|e| format!("render failed: {e}"))?
+            .render(cx);
+
+        assert!(html.contains(r#"id="cancel-addons-refund""#), "{html}");
+        assert!(html.contains(r#"id="cancel-addon-refund-lines""#), "{html}");
+        assert!(html.contains("Private Chef"), "{html}");
+        assert!(html.contains("USD $100.00 (+ USD $15.00 tax)"), "{html}");
+        Ok(())
     }
 }

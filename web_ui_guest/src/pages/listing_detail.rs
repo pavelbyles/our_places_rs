@@ -1,4 +1,5 @@
 use chrono::{Months, NaiveDate};
+use common::addon::ListingAddonDto;
 #[cfg(test)]
 use common::booking_request::BookingMode;
 #[cfg(test)]
@@ -6,13 +7,14 @@ use common::listing_details::{CuratedTestimonial, ServiceAddon, SuiteItem};
 #[cfg(test)]
 use common::models::ListingImageResponse;
 use common::models::{ListingDetails, ListingResponse, ReviewResponse};
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use topcoat::{
     Result,
     context::{Cx, memoize, try_base_url},
     metadata::{Image, Metadata, OpenGraph},
     router::{error::not_found, page, parse_query_params, path_param},
-    view::{View, view},
+    view::{View, component, view},
 };
 use web_client::get_api_client;
 #[cfg(test)]
@@ -30,6 +32,7 @@ use web_ui_common::components::{
 };
 use web_ui_common::site_config::page_title;
 
+use crate::addons::{converted_addon_price, pricing_unit_label};
 use crate::quote::public_quote;
 use crate::support::{display_currency, guests_or_default, jamaica_today};
 use common::app_client::booking_requests::{ApiCallError, api_error_code};
@@ -126,6 +129,52 @@ struct Loaded {
     currency: Option<String>,
     /// The display currency that had no exchange rate, for the notice.
     no_rate_for: Option<String>,
+    /// Currency code used to render `details.addons` prices.
+    addon_currency: String,
+    /// FX multiplier converting `listing.base_currency` -> `addon_currency`.
+    addon_fx_rate: Option<Decimal>,
+}
+
+/// Resolves the currency and FX rate for `details.addons` when a guest display
+/// currency is active.
+async fn resolve_addon_fx(
+    cx: &Cx,
+    slug: &str,
+    details: &ListingDetails,
+    currency: Option<&str>,
+) -> (String, Option<Decimal>) {
+    let listing_currency = details.listing.base_currency.clone();
+    let Some(target) = currency else {
+        return (listing_currency, Some(Decimal::ONE));
+    };
+    let has_fixed_addons = details
+        .addons
+        .iter()
+        .any(|a| a.is_active && !a.pricing_unit.is_quote_on_request() && a.unit_price.is_some());
+    if !has_fixed_addons {
+        return (target.to_string(), Some(Decimal::ONE));
+    }
+    let Ok(base_details) = get_api_client(cx).get_listing_by_id(slug, None).await else {
+        return (listing_currency, None);
+    };
+    if base_details
+        .listing
+        .base_currency
+        .eq_ignore_ascii_case(target)
+    {
+        return (target.to_string(), Some(Decimal::ONE));
+    }
+    match (
+        base_details.listing.price_per_night,
+        details.listing.price_per_night,
+    ) {
+        (Some(base_ppn), Some(conv_ppn))
+            if base_ppn > Decimal::ZERO && conv_ppn > Decimal::ZERO =>
+        {
+            (target.to_string(), Some(conv_ppn / base_ppn))
+        }
+        _ => (base_details.listing.base_currency, Some(Decimal::ONE)),
+    }
 }
 
 /// The active listing in the guest's display currency. With no exchange rate
@@ -139,31 +188,44 @@ struct Loaded {
 async fn load(cx: &Cx, slug: &str) -> Result<Loaded> {
     let currency = display_currency(cx).await;
     let api = get_api_client(cx);
-    let loaded = match api.get_listing_by_id(slug, currency.as_deref()).await {
-        Ok(details) => Loaded {
-            details,
-            currency,
-            no_rate_for: None,
-        },
+    let mut loaded = match api.get_listing_by_id(slug, currency.as_deref()).await {
+        Ok(details) => {
+            let addon_currency = details.listing.base_currency.clone();
+            Loaded {
+                details,
+                currency,
+                no_rate_for: None,
+                addon_currency,
+                addon_fx_rate: Some(Decimal::ONE),
+            }
+        }
         Err(e) if api_error_code(&e) == Some("FX_RATE_UNAVAILABLE") => {
             tracing::warn!(slug, currency = ?currency, error = %e, "no exchange rate for the display currency; showing the listing's own currency");
             let details = api
                 .get_listing_by_id(slug, None)
                 .await
                 .map_err(|e| listing_error(slug, None, e))?;
+            let addon_currency = details.listing.base_currency.clone();
             Loaded {
                 details,
                 currency: None,
                 no_rate_for: currency,
+                addon_currency,
+                addon_fx_rate: Some(Decimal::ONE),
             }
         }
         Err(e) => return Err(listing_error(slug, currency.as_deref(), e)),
     };
-    if loaded.details.listing.is_active {
-        Ok(loaded)
-    } else {
-        Err(not_found().into())
+    if !loaded.details.listing.is_active {
+        return Err(not_found().into());
     }
+    if loaded.currency.is_some() {
+        let (addon_currency, addon_fx_rate) =
+            resolve_addon_fx(cx, slug, &loaded.details, loaded.currency.as_deref()).await;
+        loaded.addon_currency = addon_currency;
+        loaded.addon_fx_rate = addon_fx_rate;
+    }
+    Ok(loaded)
 }
 
 /// The listing's canonical URL, from its slug: a listing also answers at
@@ -236,6 +298,130 @@ fn listing_error(slug: &str, currency: Option<&str>, e: anyhow::Error) -> topcoa
     }
 }
 
+/// Prepared add-on card model for rendering in [`available_addons_section`].
+#[derive(Clone)]
+struct AddonCardDisplay {
+    id: String,
+    name: String,
+    description: String,
+    unit_label: &'static str,
+    price_display: String,
+    is_quote_on_request: bool,
+    note_prompt: Option<String>,
+}
+
+/// Renders the "Available Add-on Services" section from `listing.addons` on
+/// the guest listing detail page.
+#[component]
+pub async fn available_addons_section(
+    cx: &Cx,
+    /// Active listing add-ons configured by the host.
+    addons: Vec<ListingAddonDto>,
+    /// Guest display currency code (e.g. `USD`, `JMD`).
+    currency: String,
+    /// FX multiplier from listing base currency to `currency` (`None` if unavailable).
+    fx_rate: Option<Decimal>,
+) -> Result<impl View> {
+    let _ = cx;
+    let items: Vec<AddonCardDisplay> = addons
+        .into_iter()
+        .filter(|a| a.is_active)
+        .map(|a| {
+            let is_quote = a.pricing_unit.is_quote_on_request() || a.unit_price.is_none();
+            let unit_label = pricing_unit_label(a.pricing_unit);
+            let price_display = if is_quote {
+                "Quote on request".to_string()
+            } else {
+                match (a.unit_price, fx_rate) {
+                    (Some(price), Some(rate)) => converted_addon_price(price, rate, &currency),
+                    _ => format!("Available in {currency} at checkout"),
+                }
+            };
+            AddonCardDisplay {
+                id: a.id.to_string(),
+                name: a.name,
+                description: a.description,
+                unit_label,
+                price_display,
+                is_quote_on_request: is_quote,
+                note_prompt: a.note_prompt.filter(|p| !p.trim().is_empty()),
+            }
+        })
+        .collect();
+    Ok(view! {
+        if !items.is_empty() {
+            <section
+                id="available-addons"
+                aria-labelledby="available-addons-heading"
+                class="page-columns border-t border-border py-12"
+            >
+                <div class="space-y-6">
+                    <div class="space-y-2">
+                        <p
+                            class="text-xs font-medium tracking-[0.22em] text-primary uppercase"
+                        >
+                            "Enhance your stay"
+                        </p>
+                        <h2
+                            id="available-addons-heading"
+                            class="font-serif text-[clamp(28px,3vw,38px)]"
+                        >
+                            "Available Add-on Services"
+                        </h2>
+                        <p class="text-sm text-muted-foreground">
+                            "Select add-on services at checkout or request a custom host quote."
+                        </p>
+                    </div>
+                    <div class="grid gap-4 md:grid-cols-2">
+                        for item in items {
+                            <article
+                                id=(format!("listing-addon-{}", item.id))
+                                class="flex flex-col justify-between gap-3 rounded-[var(--radius-surface,16px)] border border-border bg-card p-5 text-card-foreground"
+                            >
+                                <div class="space-y-2">
+                                    <div class="flex items-start justify-between gap-3">
+                                        <h3 class="font-serif text-xl">(item.name)</h3>
+                                        if item.is_quote_on_request {
+                                            <span
+                                                data-addon-quote-badge=""
+                                                class="inline-flex shrink-0 rounded-full border border-border bg-muted px-3 py-1 text-xs font-medium"
+                                            >
+                                                "Quote on request"
+                                            </span>
+                                        } else {
+                                            <span class="shrink-0 text-right font-medium tabular-nums">
+                                                (item.price_display)
+                                            </span>
+                                        }
+                                    </div>
+                                    <p
+                                        class="text-xs font-medium tracking-wide text-muted-foreground uppercase"
+                                    >
+                                        (item.unit_label)
+                                    </p>
+                                    if !item.description.is_empty() {
+                                        <p class="text-sm text-muted-foreground">
+                                            (item.description)
+                                        </p>
+                                    }
+                                </div>
+                                if let Some(prompt) = item.note_prompt {
+                                    <p
+                                        class="rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
+                                    >
+                                        "Note prompt: "
+                                        (prompt)
+                                    </p>
+                                }
+                            </article>
+                        }
+                    </div>
+                </div>
+            </section>
+        }
+    })
+}
+
 /// Most photos shown on the page; the rest are in the gallery dialog.
 /// Listing detail: gallery, facts, reviews and the booking card.
 #[page("/listings/{slug}", with(Metadata::from_fn(listing_metadata)))]
@@ -245,6 +431,8 @@ pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
         details,
         currency,
         no_rate_for,
+        addon_currency,
+        addon_fx_rate,
     } = load(cx, slug).await?.clone();
     let structured_data = listing_structured_data(cx, &details);
     let q = stay_query(cx);
@@ -259,6 +447,7 @@ pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
     let checkout = checkout_href(&details.listing.slug, &q, currency.as_deref());
     let enquire = enquire_href(&details.listing.slug, &q);
     let breakdown = initial_breakdown(cx, &details, &q, currency.as_deref()).await;
+    let active_addons = details.addons.clone();
     Ok(view! {
         listing_detail_view(
             details: details,
@@ -266,13 +455,15 @@ pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
             calendar: calendar,
             quote: breakdown,
             quote_url: quote_url,
-            cta_mode: CtaMode::Live {
-                checkout_href: checkout,
-                enquire_href: enquire,
-            },
+            cta_mode: CtaMode::Live { checkout_href: checkout, enquire_href: enquire },
             no_rate_for: no_rate_for,
             currency: currency,
             default_guests: default_guests
+        )
+        available_addons_section(
+            addons: active_addons,
+            currency: addon_currency,
+            fx_rate: addon_fx_rate
         )
         if let Some(structured_data) = structured_data {
             json_ld(value: structured_data)
@@ -323,10 +514,7 @@ pub async fn listing_quote(cx: &Cx) -> Result<impl View> {
             slug: slug,
             quote: breakdown,
             mode: mode,
-            cta_mode: CtaMode::Live {
-                checkout_href: href,
-                enquire_href: enquire,
-            },
+            cta_mode: CtaMode::Live { checkout_href: href, enquire_href: enquire },
             rate_unset: rate_unset
         )
     })
@@ -607,3 +795,107 @@ mod tests {
 #[cfg(test)]
 #[path = "listing_detail_seo_tests.rs"]
 mod listing_detail_seo_tests;
+
+#[cfg(test)]
+mod available_addons_tests {
+    use super::*;
+    use chrono::{DateTime, Utc};
+    use common::addon::{AddonDateMode, AddonPricingUnit};
+    use rust_decimal_macros::dec;
+    use topcoat::view::ViewExt;
+    use uuid::Uuid;
+
+    fn make_addon(
+        name: &str,
+        unit: AddonPricingUnit,
+        price: Option<Decimal>,
+        prompt: Option<&str>,
+    ) -> ListingAddonDto {
+        let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap_or_default();
+        ListingAddonDto {
+            id: Uuid::now_v7(),
+            listing_id: Uuid::now_v7(),
+            catalogue_id: None,
+            name: name.to_string(),
+            description: format!("Description for {name}"),
+            pricing_unit: unit,
+            unit_price: price,
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 5,
+            date_mode: AddonDateMode::Optional,
+            note_prompt: prompt.map(str::to_string),
+            is_active: true,
+            sort_order: 0,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn renders_all_pricing_units_converted_currency_and_escaped_fields()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let addons = vec![
+            make_addon(
+                "Airport <Transfer>",
+                AddonPricingUnit::PerTrip,
+                Some(dec!(100.00)),
+                Some("Flight & <script>arrival</script>"),
+            ),
+            make_addon(
+                "Daily Housekeeping",
+                AddonPricingUnit::PerNight,
+                Some(dec!(50.00)),
+                None,
+            ),
+            make_addon(
+                "Snorkel Gear",
+                AddonPricingUnit::PerPerson,
+                Some(dec!(25.00)),
+                None,
+            ),
+            make_addon(
+                "Breakfast Plan",
+                AddonPricingUnit::PerPersonPerNight,
+                Some(dec!(30.00)),
+                None,
+            ),
+            make_addon(
+                "Grocery Pre-Stocking",
+                AddonPricingUnit::PerStay,
+                Some(dec!(80.00)),
+                None,
+            ),
+            make_addon("Private Chef", AddonPricingUnit::QuoteOnRequest, None, None),
+        ];
+
+        let cx = &Cx::default();
+        let handle = view! {
+            available_addons_section(
+                addons: addons,
+                currency: "JMD".to_string(),
+                fx_rate: Some(dec!(158.50))
+            )
+        }
+        .first()
+        .await
+        .map_err(|e| format!("render failed: {e}"))?;
+        let html = handle.render(cx);
+
+        assert!(html.contains("Available Add-on Services"), "{html}");
+        assert!(html.contains("JMD $15,850.00"), "{html}");
+        assert!(html.contains("per trip"), "{html}");
+        assert!(html.contains("per night"), "{html}");
+        assert!(html.contains("per guest"), "{html}");
+        assert!(html.contains("per guest / night"), "{html}");
+        assert!(html.contains("per stay"), "{html}");
+        assert!(html.contains("Quote on request"), "{html}");
+        assert!(html.contains("Airport &lt;Transfer&gt;"), "{html}");
+        assert!(
+            html.contains("Flight &amp; &lt;script&gt;arrival&lt;/script&gt;"),
+            "{html}"
+        );
+        assert!(!html.contains("<script>arrival</script>"), "{html}");
+        Ok(())
+    }
+}

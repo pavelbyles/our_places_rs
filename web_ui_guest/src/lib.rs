@@ -1,6 +1,8 @@
 //! Redesigned Topcoat UI guest portal.
 #![deny(missing_docs)]
 
+/// Shared add-on service presentation and form helpers.
+pub mod addons;
 /// The `/` layout wrapping every page in the guest shell.
 pub mod layout;
 /// Routed pages of the guest portal.
