@@ -11,10 +11,8 @@ This reference provides actionable code patterns, issue code mappings, and confi
 | **DeepSource** | `RS-D1001` | Documentation | Undocumented public struct, enum, function, field, or variant | Every public item, including struct fields and enum variants, must have a `///` doc comment. |
 | **DeepSource** | `RS-W1015` | Bug Risk | String literal used directly in `env` functions | Declare a `static ..._ENV: &str = "...";` constant or use structured configuration. |
 | **DeepSource** | `RS-S1003` | Security | Hardcoded temporary file directory (`/tmp`) | Always use `std::env::temp_dir().join(...)`. |
-| **DeepSource** | `RS-W1079` | Style / Anti Pattern | Empty call to `new()` where `Default` is idiomatic | Use `String::default()` (or `Default::default()`) everywhere outside `const` items. |
-| **DeepSource** | `RS-R1000` | Complexity | High cognitive / cyclomatic complexity | Extract cohesive domain helpers (≤ 12 branches per function) before falling back to `// skipcq: RS-R1000`. |
-| **DeepSource** | `RS-W1213` | Anti Pattern | Multiple `_` wildcards in `let` destructuring | Use `..` (`let (a, b, ..) = ...;`) instead of repeated `_`. |
-| **DeepSource** | `RS-W1024` | Anti Pattern | `assert_eq!` with a boolean literal | Use `assert!(expr)` / `assert!(!expr)`, or `.as_bool()` with `Some(true|false)` for JSON `Value`. |
+| **DeepSource** | `RS-W1079` | Style | Empty call to `new()` where `Default` is idiomatic | Use `String::default()` or `Default::default()`. |
+| **DeepSource** | `RS-R1000` | Complexity | High cognitive / cyclomatic complexity | Refactor into monadic combinators or annotate with `// skipcq: RS-R1000`. |
 | **DeepSource** | `RS-W1072` | Reliability | Use of `.unwrap()` or `.expect()` in production | Always use `?`, `.unwrap_or_default()`, or monadic combinator pipelines. |
 | **SonarCloud** | `Web:S5254` | Accessibility | Missing `lang` attribute on `<html>` tag | Always set `<html lang="en">` on all HTML templates. |
 | **SonarCloud** | `Web:S5148` | Standards | Missing `<head>` and `<title>` elements | Every HTML document must contain `<head><meta charset="utf-8"><title>...</title></head>`. |
@@ -124,26 +122,16 @@ let file_path = email_dir.join(format!("preview_{}.html", id));
 
 ### D. Empty Call to `new()` (`RS-W1079`)
 
-In all non-`const` code (struct literals, closures, test builders, and local initializations), prefer `String::default()` over `String::new()`.
+In closures or default initializations, prefer `String::default()` or `Default::default()`.
 
 #### ❌ Non-Compliant:
 ```rust
-let name = String::new();
-CreateListingAddonRequest {
-    name: "Airport Transfer".to_string(),
-    description: String::new(),
-    ..Default::default()
-}
+serde_json::Value::Null => String::new(),
 ```
 
 #### ✅ Compliant:
 ```rust
-let name = String::default();
-CreateListingAddonRequest {
-    name: "Airport Transfer".to_string(),
-    description: String::default(),
-    ..Default::default()
-}
+serde_json::Value::Null => String::default(),
 ```
 
 ---
@@ -259,63 +247,4 @@ pub async fn update_booking(
 ) -> Result<Booking, AppError> {
     ...
 }
-```
-
----
-
-### H. Splitting Monolithic `match` Functions (`RS-R1000`)
-
-Avoid growing status mappers or dispatchers past ~12 branches; decompose by domain group into small pure helpers.
-
-#### ❌ Non-Compliant:
-```rust
-fn status_code(&self) -> StatusCode {
-    match self {
-        // 25+ flat arms handling every Database sub-variant inline
-    }
-}
-```
-
-#### ✅ Compliant:
-```rust
-fn status_code(&self) -> StatusCode {
-    match self {
-        ApiError::Database(err) => db_error_status_code(err),
-        // Remaining top-level ApiError variants grouped cleanly
-    }
-}
-```
-
----
-
-### I. Multiple Destructuring Wildcards (`RS-W1213`)
-
-Never repeat trailing `_` placeholders in a `let` tuple/struct destructuring pattern.
-
-#### ❌ Non-Compliant:
-```rust
-let (booking_id, host, guest, _, _, _) = seed_confirmed_booking(&pool).await;
-```
-
-#### ✅ Compliant:
-```rust
-let (booking_id, host, guest, ..) = seed_confirmed_booking(&pool).await;
-```
-
----
-
-### J. Boolean Literal Comparisons in Tests (`RS-W1024`)
-
-Avoid `assert_eq!(expr, true)` and `assert_eq!(expr, false)`.
-
-#### ❌ Non-Compliant:
-```rust
-assert_eq!(is_active, true);
-assert_eq!(quoted["requested_addons"][0]["declined"], false);
-```
-
-#### ✅ Compliant:
-```rust
-assert!(is_active);
-assert_eq!(quoted["requested_addons"][0]["declined"].as_bool(), Some(false));
 ```
