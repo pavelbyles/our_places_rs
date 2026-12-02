@@ -284,8 +284,8 @@ run_check() {
         frontend)
           local code
           code=$(get_http_code "http://127.0.0.1:${port}/")
-          # Redirects count as serving (web_ui_admin answers / with 308 to /admin).
-          if [[ "$code" == "200" || "$code" =~ ^30[1278]$ ]]; then
+          # Redirects count as serving (web_ui_admin answers / with 303 to /admin or /admin/turnovers).
+          if [[ "$code" == "200" || "$code" =~ ^30[12378]$ ]]; then
             status="UP"
             details="Serving (HTTP $code OK)"
             count_up=$((count_up + 1))
