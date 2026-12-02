@@ -304,7 +304,6 @@ fn test_statutory_tax_resolution_for_jamaican_and_fallback_countries() {
 #[tokio::test]
 async fn test_get_booking_documents_and_authorization() {
     use actix_web::{App, test, web};
-    use chrono::NaiveDate;
     use rust_decimal_macros::dec;
     use sqlx::types::Json;
     use sqlx_db_tester::TestPg;
@@ -501,8 +500,8 @@ async fn test_get_booking_documents_and_authorization() {
             code,
             guest_id,
             listing.id,
-            NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
-            NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+            chrono::Utc::now().date_naive() + chrono::Duration::days(30),
+            chrono::Utc::now().date_naive() + chrono::Duration::days(33),
             Json(db_core::models::BookingMetadata {
                 num_adults: 2,
                 business_company_name: Some("Test Client".to_string()),

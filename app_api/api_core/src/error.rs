@@ -88,7 +88,9 @@ impl ResponseError for ApiError {
             ApiError::Database(DbError::DateUnavailable) | ApiError::DateUnavailable => {
                 StatusCode::CONFLICT
             }
-            ApiError::Database(DbError::ListingUnavailable) => StatusCode::CONFLICT,
+            ApiError::Database(DbError::ListingUnavailable | DbError::ListingSlugExists) => {
+                StatusCode::CONFLICT
+            }
             ApiError::Database(DbError::BookingNotModifiable(_))
             | ApiError::BookingNotModifiable(_) => StatusCode::CONFLICT,
             ApiError::Database(DbError::ChangeRequestAlreadyPending)
@@ -154,6 +156,9 @@ impl ResponseError for ApiError {
         if let Some(response) = self.calendar_error_response() {
             return response;
         }
+        if let Some(response) = self.booking_and_listing_error_response() {
+            return response;
+        }
         match self {
             ApiError::Database(DbError::RequestRefused(refusal)) => {
                 tracing::warn!(code = refusal.code(), "request action refused");
@@ -197,17 +202,37 @@ impl ResponseError for ApiError {
             ApiError::Database(DbError::ValidationError(msg)) => {
                 HttpResponse::BadRequest().json(serde_json::json!({ "error": msg }))
             }
-            ApiError::Database(DbError::StayInput(refused)) => HttpResponse::BadRequest().json(
-                serde_json::json!({
+            ApiError::Database(DbError::StayInput(refused)) => {
+                HttpResponse::BadRequest().json(serde_json::json!({
                     "code": refused.code(),
                     "message": refused.message()
-                }),
-            ),
-            ApiError::Database(DbError::PromoRefused(refusal)) => HttpResponse::UnprocessableEntity()
-                .json(serde_json::json!({
+                }))
+            }
+            ApiError::Unauthorized(msg) => {
+                HttpResponse::Unauthorized().json(serde_json::json!({ "error": msg }))
+            }
+            ApiError::FeatureDisabled(msg) => {
+                HttpResponse::Forbidden().json(serde_json::json!({ "error": msg }))
+            }
+            ApiError::Forbidden(msg) | ApiError::Database(DbError::Forbidden(msg)) => {
+                HttpResponse::Forbidden().json(serde_json::json!({ "error": msg }))
+            }
+            _ => HttpResponse::build(self.status_code()).finish(),
+        }
+    }
+}
+
+impl ApiError {
+    /// Structured bodies for booking, listing, promo, and turnover domain
+    /// errors; `None` for every other error.
+    fn booking_and_listing_error_response(&self) -> Option<HttpResponse> {
+        let response = match self {
+            ApiError::Database(DbError::PromoRefused(refusal)) => {
+                HttpResponse::UnprocessableEntity().json(serde_json::json!({
                     "code": refusal.code(),
                     "message": refusal.message()
-                })),
+                }))
+            }
             ApiError::Database(DbError::PromoCodeExists) => {
                 HttpResponse::Conflict().json(serde_json::json!({
                     "code": "PROMO_CODE_EXISTS",
@@ -238,13 +263,14 @@ impl ResponseError for ApiError {
                     "message": "This listing is not available for booking."
                 }))
             }
-            ApiError::BookingNotModifiable(msg) => {
+            ApiError::Database(DbError::ListingSlugExists) => {
                 HttpResponse::Conflict().json(serde_json::json!({
-                    "code": "BOOKING_NOT_MODIFIABLE",
-                    "message": msg
+                    "code": "LISTING_SLUG_EXISTS",
+                    "message": "That listing URL is already in use by another listing."
                 }))
             }
-            ApiError::Database(DbError::BookingNotModifiable(msg)) => {
+            ApiError::BookingNotModifiable(msg)
+            | ApiError::Database(DbError::BookingNotModifiable(msg)) => {
                 HttpResponse::Conflict().json(serde_json::json!({
                     "code": "BOOKING_NOT_MODIFIABLE",
                     "message": msg
@@ -262,15 +288,6 @@ impl ResponseError for ApiError {
                     "code": "PAYMENT_SETTLEMENT_FAILED",
                     "message": msg
                 }))
-            }
-            ApiError::Unauthorized(msg) => {
-                HttpResponse::Unauthorized().json(serde_json::json!({ "error": msg }))
-            }
-            ApiError::FeatureDisabled(msg) => {
-                HttpResponse::Forbidden().json(serde_json::json!({ "error": msg }))
-            }
-            ApiError::Forbidden(msg) | ApiError::Database(DbError::Forbidden(msg)) => {
-                HttpResponse::Forbidden().json(serde_json::json!({ "error": msg }))
             }
             ApiError::Database(DbError::TurnoverTransitionForbidden(err)) => {
                 let msg = err.to_string();
@@ -294,12 +311,11 @@ impl ResponseError for ApiError {
                     "actual_status": actual,
                 }))
             }
-            _ => HttpResponse::build(self.status_code()).finish(),
-        }
+            _ => return None,
+        };
+        Some(response)
     }
-}
 
-impl ApiError {
     /// Structured bodies for calendar sync refusals, logged at `warn`; `None`
     /// for every other error.
     fn calendar_error_response(&self) -> Option<HttpResponse> {
@@ -521,6 +537,11 @@ mod error_mapping_tests {
         }
 
         let cases: Vec<(ApiError, StatusCode, &str)> = vec![
+            (
+                ApiError::Database(DbError::ListingSlugExists),
+                StatusCode::CONFLICT,
+                "LISTING_SLUG_EXISTS",
+            ),
             (
                 ApiError::Database(DbError::PromoCodeExists),
                 StatusCode::CONFLICT,
