@@ -1,0 +1,110 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE addon_catalogue\n        SET name = COALESCE($2, name),\n            description = COALESCE($3, description),\n            default_pricing_unit = COALESCE($4, default_pricing_unit),\n            default_is_taxable = COALESCE($5, default_is_taxable),\n            is_active = COALESCE($6, is_active),\n            sort_order = COALESCE($7, sort_order),\n            updated_at = NOW()\n        WHERE id = $1\n        RETURNING\n            id,\n            slug,\n            name,\n            description,\n            default_pricing_unit AS \"default_pricing_unit: AddonPricingUnit\",\n            default_is_taxable,\n            is_active,\n            sort_order,\n            created_at,\n            updated_at\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "slug",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "description",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "default_pricing_unit: AddonPricingUnit",
+        "type_info": {
+          "Custom": {
+            "name": "addon_pricing_unit",
+            "kind": {
+              "Enum": [
+                "per_stay",
+                "per_night",
+                "per_person",
+                "per_person_per_night",
+                "per_trip",
+                "quote_on_request"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "default_is_taxable",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "is_active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "sort_order",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        {
+          "Custom": {
+            "name": "addon_pricing_unit",
+            "kind": {
+              "Enum": [
+                "per_stay",
+                "per_night",
+                "per_person",
+                "per_person_per_night",
+                "per_trip",
+                "quote_on_request"
+              ]
+            }
+          }
+        },
+        "Bool",
+        "Bool",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c57cd73aeda487f667fe2875d32860b965e518c18ba5f43d0813d297ce5b9748"
+}

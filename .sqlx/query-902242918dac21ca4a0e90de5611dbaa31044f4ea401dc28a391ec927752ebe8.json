@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            l.id,\n            l.exchange_rate,\n            l.platform_fee_pct,\n            COALESCE(b.addons_subtotal, 0) AS \"addons_subtotal!\"\n        FROM host_payout_ledger l\n        LEFT JOIN booking b ON b.id = l.booking_id\n        WHERE l.booking_id = $1 AND l.status = 'pending'::payout_status\n        FOR UPDATE OF l\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "exchange_rate",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 2,
+        "name": "platform_fee_pct",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 3,
+        "name": "addons_subtotal!",
+        "type_info": "Numeric"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "902242918dac21ca4a0e90de5611dbaa31044f4ea401dc28a391ec927752ebe8"
+}

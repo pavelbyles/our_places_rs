@@ -230,7 +230,7 @@ Base currency (listing price) --exchange rate--> Payment currency (guest) --GCT-
 ```
 
 1. **Base nightly rate**: comes from `listing.price_per_night`, or a matching `listing_price_overrides` row. Overlapping override date ranges are rejected by a GiST `EXCLUDE` constraint.
-2. **Price the stay**: `BookingCalculator` builds the total in typed steps: seasonal nights plus extra-guest fees → weekly/monthly discount → cleaning fee and deposit → promo code → tax → platform fee → total. The type-state makes the promo step impossible to skip. Tax is charged on the stay and cleaning fee after the promo. The guest platform fee is 5% of the stay after the promo. Neither the platform fee, the refundable deposit nor GCT is discounted. Quotes and holds share `stay_pricing::price_stay`, so they can't disagree, and the listing page and checkout show its total. Its promo-free steps are `common::pricing::price_before_promo`, which listing search also uses for card totals, and `common/testdata/stay_pricing_golden.json` holds both services to the same figures. Dates in the past (by the Jamaica date) and stays over `application.max_stay_nights` are refused with a 400 `INVALID_STAY_DATES`, and stays too large for the booking's money columns with a 400.
+2. **Price the stay**: `BookingCalculator` builds the total in typed steps: seasonal nights plus extra-guest fees → weekly/monthly discount → cleaning fee and deposit → promo code → add-ons → tax → platform fee → total. The type-state makes the promo step impossible to skip. Fixed-price add-on services (`listing_addon`, priced in `listing.base_currency` across `per_stay`, `per_night`, `per_person`, `per_person_per_night`, `per_trip`, or host-quoted `quote_on_request`) are converted using the booking's single locked `exchange_rate` and split into `taxable_addons_subtotal` and `non_taxable_addons_subtotal`. Tax (GCT) is charged on the stay, cleaning fee after the promo, and taxable add-ons (`line_tax` reconciles deterministically to the last taxable add-on line). The guest platform fee is 5% of the stay after the promo (add-ons excluded). Neither the platform fee, the refundable deposit, add-ons, nor GCT is discounted by promo codes. Quotes and holds share `stay_pricing::price_stay`, so they can't disagree, and the listing page and checkout show its total. Its promo-free steps are `common::pricing::price_before_promo`, which listing search also uses for card totals, and `common/testdata/stay_pricing_golden.json` holds both services to the same figures. Dates in the past (by the Jamaica date) and stays over `application.max_stay_nights` are refused with a 400 `INVALID_STAY_DATES`, and stays too large for the booking's money columns with a 400.
 3. **Convert currency**: the result is converted with `db_core::exchange_rate::get_rate`, the single, effective-dated lookup: the latest explicit `base → target` row with `effective_at <= at`, otherwise the latest `target → base` row inverted to 6 dp (banker's rounding, in Rust). There is never a fallback rate or currency: a missing pair is `422 FX_RATE_UNAVAILABLE`. Every caller states a `RateUse`:
    - `NewQuote` (listing search and detail, checkout hold): retired pairs are ignored (also as a derived source) and both currencies must be active.
    - `Settlement` (payout at confirmation, reservation-change payout, tax-document JMD rate, booking display): history is honoured even after retirement or deactivation.
@@ -252,15 +252,15 @@ Base currency (listing price) --exchange rate--> Payment currency (guest) --GCT-
 
 ### 4.2.1. Host Payout
 
-There is one formula, `common::pricing::host_gross`. The host funds every promo discount:
+There is one formula, `common::pricing::host_gross_with_addons` (`common::pricing::host_gross` delegates with zero add-ons). The host funds every promo discount:
 
 ```
-gross      = round((accommodation net of discounts + cleaning fee net of promo) × host rate)
+gross      = round((accommodation net of discounts + cleaning fee net of promo + addons_subtotal) × host rate)
 commission = round(gross × commission_pct)
 net        = max(0, gross − commission)
 ```
 
-On a cancellation the cleaning fee is refunded in full, so a retained payout is accommodation only. It returns the booking's ledger row to `pending`. A payout already `processing`, `paid` or `refunded` isn't changed, and a warning is logged.
+On a cancellation the cleaning fee is refunded in full, while each add-on is refunded by the stay's cancellation percentage (`accommodation_refund_pct`, or 100% on host cancellation), so a retained payout includes the retained share of both accommodation and add-ons. It returns the booking's ledger row to `pending`. A payout already `processing`, `paid` or `refunded` isn't changed, and a warning is logged.
 
 ### 4.2.2. Promo Codes
 

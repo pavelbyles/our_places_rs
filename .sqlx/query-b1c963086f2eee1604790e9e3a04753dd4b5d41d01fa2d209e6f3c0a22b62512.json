@@ -1,0 +1,51 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT is_active, base_currency, booking_mode AS \"booking_mode: common::booking_request::BookingMode\",\n            LEAST(GREATEST(days_between_bookings, 0), 365) as \"gap!\"\n        FROM listing WHERE id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is_active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "base_currency",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "booking_mode: common::booking_request::BookingMode",
+        "type_info": {
+          "Custom": {
+            "name": "booking_mode",
+            "kind": {
+              "Enum": [
+                "instant",
+                "request",
+                "both"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "gap!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "b1c963086f2eee1604790e9e3a04753dd4b5d41d01fa2d209e6f3c0a22b62512"
+}

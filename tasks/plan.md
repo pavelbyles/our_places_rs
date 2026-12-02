@@ -162,7 +162,7 @@
   - **Verification Command:** `cargo test -p web_ui_guest && cargo clippy -p web_ui_guest --all-targets -- -D warnings -D missing_docs`
   - **Dependencies:** Task 10
 
-- [ ] **Task 12: OpenAPI, SQLx Offline Metadata, `ARCHITECTURE.md` & Playwright E2E**
+- [x] **Task 12: OpenAPI, SQLx Offline Metadata, `ARCHITECTURE.md` & Playwright E2E**
   - **Scope:** M
   - **Description:** Regenerate `openapi.yaml`, `openapi-prod.yaml`, and `.sqlx/` (`cargo sqlx prepare --workspace`), update `docs/ARCHITECTURE.md` §4.2 with add-on pricing order, add Playwright E2E tests covering admin catalogue, host add-on setup, guest checkout (fixed + `quote_on_request`), host quoting, post-booking change, and cancellation preview, and run full `CONSTRAINTS.md` sanity checks.
   - **Files Touched:**
