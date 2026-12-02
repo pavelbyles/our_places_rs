@@ -493,7 +493,7 @@ pub async fn listing_addons_panel(
                                         </label>
                                         <label class=(label)>
                                             "Pricing unit"
-                                            <select name="pricing_unit" class=(field)>
+                                            <select name="pricing_unit" data-addon-pricing-unit="" class=(field)>
                                                 for unit in AddonPricingUnit::ALL {
                                                     <option
                                                         value=(unit.as_str())
@@ -509,6 +509,7 @@ pub async fn listing_addons_panel(
                                             <input
                                                 name="unit_price"
                                                 inputmode="decimal"
+                                                data-addon-unit-price=""
                                                 value=(price_input_value)
                                                 placeholder=(if is_quote {
                                                     "Cleared when quote on request"
@@ -671,7 +672,7 @@ pub async fn listing_addons_panel(
                                     </label>
                                     <label class=(label)>
                                         "Pricing unit"
-                                        <select name="pricing_unit" class=(field)>
+                                        <select name="pricing_unit" data-addon-pricing-unit="" class=(field)>
                                             for unit in AddonPricingUnit::ALL {
                                                 <option
                                                     value=(unit.as_str())
@@ -687,7 +688,7 @@ pub async fn listing_addons_panel(
                                         <input
                                             name="unit_price"
                                             inputmode="decimal"
-                                            disabled=(default_quote)
+                                            data-addon-unit-price=""
                                             placeholder=(if default_quote {
                                                 "Quote on request (cleared)"
                                             } else {
@@ -792,6 +793,7 @@ pub async fn listing_addons_panel(
                         <select
                             id="custom-addon-pricing-unit"
                             name="pricing_unit"
+                            data-addon-pricing-unit=""
                             class=(field)
                         >
                             for unit in AddonPricingUnit::ALL {
@@ -805,6 +807,7 @@ pub async fn listing_addons_panel(
                             id="custom-addon-unit-price"
                             name="unit_price"
                             inputmode="decimal"
+                            data-addon-unit-price=""
                             placeholder="Leave blank if quote on request"
                             class=(field)
                         />
@@ -1241,5 +1244,19 @@ mod tests {
             !out.contains(">Pickup <img src=x onerror=alert(1)><"),
             "{out}"
         );
+        assert!(out.contains("data-addon-pricing-unit"), "{out}");
+        assert!(out.contains("data-addon-unit-price"), "{out}");
+
+        // Quote-on-request catalogue forms must not bake `disabled` into SSR HTML;
+        // progressive enhancement in `ui.js` toggles `disabled` dynamically on load and change.
+        if let Some((_, tail)) = out.split_once("enable-catalogue-addon-private_chef")
+            && let Some((form_html, _)) = tail.split_once("</form>")
+        {
+            assert!(form_html.contains("data-addon-pricing-unit"), "{form_html}");
+            assert!(form_html.contains("data-addon-unit-price"), "{form_html}");
+            assert!(!form_html.contains(" disabled"), "{form_html}");
+        } else {
+            panic!("missing enable-catalogue-addon-private_chef form in {out}");
+        }
     }
 }

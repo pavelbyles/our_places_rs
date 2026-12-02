@@ -1259,8 +1259,39 @@
     }
   }
 
+  function syncAddonUnitPrice(select) {
+    var form = select.closest("form");
+    if (!form) return;
+    var priceInput = form.querySelector("[data-addon-unit-price]");
+    if (!priceInput) return;
+    var isQuote = select.value === "quote_on_request";
+    priceInput.disabled = isQuote;
+    if (isQuote) {
+      priceInput.value = "";
+      priceInput.placeholder = "Quote on request (cleared)";
+    } else {
+      priceInput.placeholder = "0.00";
+    }
+  }
+
+  function syncAddonPriceFields(scope) {
+    if (!scope) return;
+    if (scope.matches && scope.matches("[data-addon-pricing-unit]")) {
+      syncAddonUnitPrice(scope);
+    }
+    if (scope.querySelectorAll) {
+      scope.querySelectorAll("[data-addon-pricing-unit]").forEach(syncAddonUnitPrice);
+    }
+  }
+
+  document.addEventListener("change", function (e) {
+    var select = e.target.closest && e.target.closest("[data-addon-pricing-unit]");
+    if (select) syncAddonUnitPrice(select);
+  });
+
   document.addEventListener("htmx:load", function (e) {
     watchMaps(e.target);
+    syncAddonPriceFields(e.target);
   });
 
   // /listings List/Map toggle (phones): the links work without JavaScript;
@@ -1303,6 +1334,7 @@
     storeTimezoneOffset();
     watchSectionNav();
     enhanceListingStudio();
+    syncAddonPriceFields(document);
   }
 
   if (document.readyState === "loading") {
