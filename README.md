@@ -35,6 +35,7 @@ High-performance, full-stack short-term property rental platform for luxury vill
 #### 🏖️ Guest Experience ([`web_ui_guest`](web_ui_guest))
 - **Luxury Villa Catalog & Search**: Browse curated Jamaican luxury villas and apartments with real-time HTMX filtering by destination, guest capacity, and amenities.
 - **Rich Property Detail Pages**: An editorial villa page with a full-width hero, sticky section nav, a highlights ribbon set by the host, room-by-room suites, grouped amenities, staff and paid add-ons, house policies, drive times to nearby places, and a full-size photo viewer with captions from host-set photo names.
+- **Add-on Services**: Browse host-configured add-ons (airport transfers, private chef, grocery stocking, excursions) in the listing's Concierge add-ons section, select fixed-price or quote-on-request add-ons at checkout, modify add-ons on existing bookings, and view itemized add-ons in cancellation previews and tax documents.
 - **Dynamic Pricing & Multi-Currency Quotes**: Instant rate computation supporting multiple guest checkout currencies (USD, JMD, EUR, GBP, CAD) with statutory tax breakdowns (Jamaican GCT 15%).
 - **Frictionless Checkout & Temporary Holds**: Reserve dates with a `pending` hold (2 hours by default, configurable per deploy), preventing dates from being taken during checkout.
 - **Shadow User Guest Checkouts**: Guests can book immediately without prior account registration; temporary shadow accounts can be promoted post-checkout without losing booking state.
@@ -47,6 +48,7 @@ High-performance, full-stack short-term property rental platform for luxury vill
 - **Executive Operations Dashboard**: High-level KPI monitoring, real-time booking statistics, and operational health summaries.
 - **Property Catalog Management**: Create, edit, clone from existing templates, and manage villa listings, descriptions, and amenities.
 - **Listing Page Content**: Set each villa's highlights ribbon (3–6 items), amenity groups, suites (with a photo from the listing's uploads), staff & services, house policies, nearby places and guestbook quotes from the listing form; name each photo for alt text and viewer captions.
+- **Add-on Services & Catalogue**: Curate global add-on service types with inherited taxability (`/admin/addon-catalogue`), enable catalogue or custom add-ons per listing with flexible pricing units (`per_stay`, `per_night`, `per_person`, `per_person_per_night`, `per_trip`, `quote_on_request`), and quote `quote_on_request` lines directly on booking and change requests.
 - **Seasonal Rates & Price Overrides**: Configure custom seasonal pricing rules, holiday surcharges, and promotional rate adjustments with automated priority resolution.
 - **Centralized Reservation Pipeline**: Inspect all bookings across properties, filter by reservation status (`pending_payment`, `confirmed`, `completed`, `cancelled`), and process modifications.
 - **Host Direct Messaging Center**: Unified messaging portal to manage guest communications, view booking context, and respond to inquiries with unread indicators.
@@ -251,6 +253,12 @@ Property catalog management, GCS V4 signed upload URLs, seasonal pricing rules, 
 | `POST` | `/api/v1/listings/{id}/price-overrides` | Create a seasonal or promotional price override rule |
 | `PUT` | `/api/v1/listings/{id}/price-overrides/{override_id}` | Update an existing price override rule |
 | `DELETE` | `/api/v1/listings/{id}/price-overrides/{override_id}` | Delete a price override rule |
+| `GET` | `/api/v1/addon-catalogue` | List global add-on service catalogue entries (host/admin) |
+| `POST` | `/api/v1/admin/addon-catalogue` | Create a global add-on service catalogue entry (admin) |
+| `PATCH` | `/api/v1/admin/addon-catalogue/{id}` | Update or toggle a global add-on service catalogue entry (admin) |
+| `GET` | `/api/v1/listings/{id}/addons` | List active add-on services configured on a listing (`include_inactive=true` for owner/admin) |
+| `POST` | `/api/v1/listings/{id}/addons` | Enable a catalogue add-on or create a custom listing add-on (owner/admin) |
+| `PATCH` | `/api/v1/listings/{id}/addons/{addon_id}` | Update or toggle a listing add-on service (owner/admin) |
 | `GET` | `/api/v1/reviews/token/{token}` | Validate a review invitation token and fetch booking details |
 | `POST` | `/api/v1/reviews/token/{token}` | Submit a verified guest review and ratings |
 | `GET` | `/api/v1/reviews/booking/{booking_id}/token` | Fetch or generate a review invitation token for a completed stay |
@@ -342,6 +350,8 @@ Administrative Topcoat SSR & HTMX portal (default port `3012`). Short aliases (`
 | `GET`, `POST` | `/admin/listings/{id}`, `/admin/listings/{id}/edit` | Page | Listing detail and edit |
 | `POST` | `/admin/listings/{id}/images/presign`, `/admin/listings/{id}/images/remove`, `/admin/listings/{id}/images/name` | HTMX | Photo upload (signed URL, browser PUT to Cloud Storage), removal and naming |
 | `GET`, `POST` | `/admin/listings/{id}/pricing[/add,/remove]` | Page | Seasonal rates and price overrides |
+| `GET`, `POST` | `/admin/addon-catalogue` | Page / HTMX | Global add-on service catalogue management (admin only) |
+| `GET`, `POST` | `/admin/listings/{id}/addons` | Page / HTMX | Listing add-on services configuration (also embedded on `/edit`) |
 | `GET` | `/admin/bookings`, `/admin/bookings/export.csv` | Page | Bookings pipeline and CSV export |
 | `GET` | `/admin/bookings/{id}`, `/admin/bookings/{id}/cancellation-quote`, `/admin/bookings/{id}/documents/{number}` | HTMX / Page | Booking detail dialog, refund quote, tax documents |
 | `POST` | `/admin/bookings/{id}/status`, `/admin/bookings/{id}/door-code` | HTMX | Status changes and door codes |

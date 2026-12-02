@@ -1,6 +1,6 @@
 # Architecture — Our Places (`our_places_rs`)
 
-Last updated: 2026-10-31
+Last updated: 2026-12-02
 
 ## 1. Summary & Architectural Goals
 
@@ -83,7 +83,7 @@ Dependency rules:
 | **`common/`** | lib | Domain DTOs, `rust_decimal` pricing and cancellation math, availability rules, tax documents, reference data (`reference.rs`), exchange-rate and GCS/geocode helpers, a typed HTTP client (`app_client/`, one module per API area) used by `web_client`. | — |
 | **`db_core/`** | lib + bins | SQLx entities and compile-time checked queries, migrations (`db_core/migrations/`), seeds, connection pool. | `common` |
 | **`app_api/api_core/`** | lib | Shared Actix pieces: `ApiError`, JWT extractors (HS256), server startup, `/actuator` health and Prometheus metrics, tracing, the email outbox publisher, settings loader. `calendar/`: the SSRF-guarded feed fetcher and the sync orchestration shared by listing_api and the calendar job. | `common`, `db_core` |
-| **`app_api/listing_api/`** | bin | Listings, search, price overrides, Nominatim geocoding, V4 signed upload URLs, images. Server-side listing ownership checks (`authz`). Calendar sync routes: feeds, "Sync now", blocks, conflicts, overview and the `.ics` export. | `api_core`, `common`, `db_core` |
+| **`app_api/listing_api/`** | bin | Listings, search, price overrides, add-on catalogue and listing add-ons, Nominatim geocoding, V4 signed upload URLs, images. Server-side listing ownership checks (`authz`). Calendar sync routes: feeds, "Sync now", blocks, conflicts, overview and the `.ics` export. | `api_core`, `common`, `db_core` |
 | **`app_api/calendar_sync_job/`** | bin | Cloud Run Job: syncs every due imported calendar, releases unstarted claims at its 9-minute deadline, republishes stuck calendar emails. | `api_core`, `common`, `db_core` |
 | **`app_api/booking_api/`** | bin | Holds and bookings, availability, change requests, cancellation quotes, messaging, host ledger and payouts, tax documents, internal cron sweeps. | `api_core`, `common`, `db_core` |
 | **`app_api/user_api/`** | bin | Registration, login, email verification, profiles, user slugs, admin user management. | `api_core`, `common`, `db_core` |
@@ -92,7 +92,7 @@ Dependency rules:
 | **`web_client/`** | lib | UI-free API client, typed sessions, route guards, short-lived HS256 user JWTs. Adds the service account's Google ID token to every API call. | `common` |
 | **`web_ui_common/`** | lib | Shared Topcoat components (DaisyUI v5 / Tailwind v4), theme tokens, guest and admin shells, security headers (CSP), asset bundler used by the Docker builds. | `web_client`, `common` |
 | **`web_ui_guest/`** | bin | Guest portal: home, search, listing detail, checkout, bookings, change requests, messages, documents, reviews, profile, policy pages. | `web_ui_common`, `web_client`, `common` |
-| **`web_ui_admin/`** | bin | Admin and host portal: dashboard, listings and photos, pricing, bookings, users, payouts, promo codes, exchange rates. | `web_ui_common`, `web_client`, `common` |
+| **`web_ui_admin/`** | bin | Admin and host portal: dashboard, listings and photos, add-on catalogue and listing add-ons, pricing, bookings, users, payouts, promo codes, exchange rates. | `web_ui_common`, `web_client`, `common` |
 
 ### 3.1. Module layout of the largest modules
 
@@ -290,7 +290,7 @@ Hosts can name a photo (`listing_image.name`, nullable, ≤ 80 characters) throu
 
 ### 4.3.1. Structured Listing Content (#122)
 
-The listing page's host-edited sections live in `listing.listing_details` (JSONB), typed by `common::listing_details::StructuredListingDetails`: highlights ribbon, amenity groups, suites, staff & services, house policies, nearby places and guestbook quotes. `validate_listing_details` runs in the admin form and again in `listing_api` on create and update (400 with `INVALID_RIBBON`, `INVALID_AMENITY_GROUPS`, `INVALID_SUITES`, `INVALID_STAFF_SERVICES`, `INVALID_POLICIES`, `INVALID_NEARBY` or `INVALID_TESTIMONIALS`). The guest page parses each section on its own: a malformed section is logged and left out, an empty one is hidden with its nav link, and a missing ribbon falls back to bedrooms / bathrooms / max guests. Spec: [`spec-122`](specs/spec-122-feat-ui-improvements.md).
+The listing page's host-edited sections live in `listing.listing_details` (JSONB), typed by `common::listing_details::StructuredListingDetails`: highlights ribbon, amenity groups, suites, staff & services, house policies, nearby places and guestbook quotes. `validate_listing_details` runs in the admin form and again in `listing_api` on create and update (400 with `INVALID_RIBBON`, `INVALID_AMENITY_GROUPS`, `INVALID_SUITES`, `INVALID_STAFF_SERVICES`, `INVALID_POLICIES`, `INVALID_NEARBY` or `INVALID_TESTIMONIALS`). The guest page parses each section on its own: a malformed section is logged and left out, an empty one is hidden with its nav link, and a missing ribbon falls back to bedrooms / bathrooms / max guests. Spec: [`spec-122`](specs/spec-122-feat-ui-improvements.md). `Concierge add-ons` in `listing_detail_view` renders active `listing_addon` rows ([`spec-104`](specs/spec-104-feat-add-on-services-on-listings.md)) when configured, falling back to `staff_services.addons` in `listing_details` otherwise.
 
 ### 4.4. Transactional Email (Outbox)
 
