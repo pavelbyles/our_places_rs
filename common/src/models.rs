@@ -762,6 +762,9 @@ pub struct UpdatedBookingRequest {
     pub date_to: Option<NaiveDate>,
     /// Updated total guest count (Admin override only).
     pub number_of_persons: Option<i32>,
+    /// Optional cancellation initiator (`"guest"` or `"host"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancelled_by: Option<String>,
 }
 
 /// Request payload to transfer a reservation to a promoted user account.

@@ -129,6 +129,67 @@ pub async fn get_cancellation_quote(id: Uuid) -> Result<crate::cancellation::Ref
         .context("Failed to parse cancellation quote response")
 }
 
+/// What cancelling a booking would refund, as `user_jwt` with an optional
+/// `cancelled_by` initiator (`"guest"` or `"host"`).
+pub async fn get_cancellation_quote_for(
+    id: Uuid,
+    cancelled_by: Option<&str>,
+    user_jwt: Option<&str>,
+) -> Result<crate::cancellation::RefundQuote> {
+    let api_url = booking_api_url();
+    let mut url = format!("{}/api/v1/bookings/{}/cancellation-quote", api_url, id);
+    if let Some(initiator) = cancelled_by.map(str::trim).filter(|s| !s.is_empty()) {
+        url.push_str(&format!(
+            "?cancelled_by={}",
+            crate::query::urlencode(initiator)
+        ));
+    }
+
+    let res = get_client()
+        .user_request(
+            reqwest::Method::GET,
+            &url,
+            &booking_api_audience(),
+            user_jwt,
+        )
+        .await?
+        .send()
+        .await
+        .context("Failed to connect to booking service")?;
+
+    if !res.status().is_success() {
+        let status = res.status();
+        let err_text = res.text().await.unwrap_or_default();
+        bail!(
+            "Failed to get cancellation quote ({}): {}",
+            status,
+            err_text
+        );
+    }
+
+    res.json::<crate::cancellation::RefundQuote>()
+        .await
+        .context("Failed to parse cancellation quote response")
+}
+
+/// Cancels a booking as `user_jwt`, optionally recording `cancelled_by`
+/// (`"guest"` or `"host"`).
+pub async fn cancel_booking(
+    id: Uuid,
+    cancelled_by: Option<&str>,
+    user_jwt: &str,
+) -> Result<BookingResponse> {
+    let req = UpdatedBookingRequest {
+        status: Some("cancelled".to_string()),
+        cancelled_by: cancelled_by
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        ..Default::default()
+    };
+    update_booking_with_auth(id, &req, Some(user_jwt)).await
+}
+
 /// Deletes a booking.
 pub async fn delete_booking(id: Uuid) -> Result<()> {
     let api_url = booking_api_url();

@@ -101,10 +101,11 @@ mod reviews;
 mod turnovers;
 mod users;
 pub use bookings::{
-    create_booking, delete_booking, get_all_bookings, get_booking_by_id,
+    cancel_booking, create_booking, delete_booking, get_all_bookings, get_booking_by_id,
     get_booking_document_by_number, get_booking_messages, get_cancellation_quote,
-    get_listing_bookings, get_user_bookings, list_booking_documents, mark_booking_messages_read,
-    send_booking_message, transfer_booking, update_booking, update_booking_with_auth,
+    get_cancellation_quote_for, get_listing_bookings, get_user_bookings, list_booking_documents,
+    mark_booking_messages_read, send_booking_message, transfer_booking, update_booking,
+    update_booking_with_auth,
 };
 pub use listings::{
     ListingSearchParams, ListingSearchRefusal, create_listing, create_price_override,
@@ -117,9 +118,10 @@ pub use promo::{
     get_preview_stay_quote, get_public_stay_quote, get_stay_quote, promo_refusal_in_error,
 };
 pub use reservation_changes::{
-    approve_reservation_change_request, cancel_reservation_change_request,
-    create_reservation_change_request, decline_reservation_change_request,
-    list_reservation_change_requests, quote_reservation_change,
+    accept_quoted_reservation_change_request, approve_reservation_change_request,
+    cancel_reservation_change_request, create_reservation_change_request,
+    decline_reservation_change_request, list_reservation_change_requests, quote_reservation_change,
+    quote_reservation_change_request,
 };
 pub use reviews::{
     get_booking_review_token, get_listing_reviews, get_review_token_info, submit_host_reply,
