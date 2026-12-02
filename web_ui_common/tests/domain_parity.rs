@@ -5,7 +5,8 @@
 
 use chrono::{TimeZone, Utc};
 use common::tax_document::{
-    InvoiceLineItem, InvoiceTaxCategory, TaxDocumentResponse, TaxDocumentStatus, TaxDocumentType,
+    InvoiceLineItem, InvoiceLineKind, InvoiceTaxCategory, TaxDocumentResponse, TaxDocumentStatus,
+    TaxDocumentType,
 };
 use rust_decimal_macros::dec;
 use topcoat::context::Cx;
@@ -118,9 +119,12 @@ fn doc(kind: TaxDocumentType, status: TaxDocumentStatus, currency: &str) -> TaxD
             tax_rate: dec!(0.1500),
             tax_amount: dec!(292.50),
             total_amount: dec!(1950.00),
+            kind: InvoiceLineKind::Stay,
+            listing_addon_id: None,
         }],
         promo_code: None,
         promo_discount: dec!(0),
+        addons_subtotal: dec!(0),
         created_at: Utc
             .with_ymd_and_hms(2026, 9, 12, 15, 0, 0)
             .single()
