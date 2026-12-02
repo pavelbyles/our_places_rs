@@ -133,7 +133,7 @@
   - **Verification Command:** `cargo test -p booking_api && cargo clippy -p booking_api --all-targets -- -D warnings -D missing_docs`
   - **Dependencies:** Task 3, Task 6
 
-- [ ] **Task 10: Typed API Client & Admin/Host Portal UI (`web_client` + `web_ui_admin`)**
+- [x] **Task 10: Typed API Client & Admin/Host Portal UI (`web_client` + `web_ui_admin`)**
   - **Scope:** M
   - **Description:** Add typed add-on methods to `web_client` and build `/admin/addon-catalogue`, listing edit add-ons panel (catalogue + custom with inherited `is_taxable` badge), Request-to-Book per-line quoting UI (`requests.rs`), reservation change quoting/review (`bookings/`), and itemized booking/payout views (`payouts.rs`) in `web_ui_admin`.
   - **Files Touched:**
@@ -147,7 +147,7 @@
   - **Verification Command:** `cargo test -p web_client -p web_ui_admin && cargo clippy -p web_client -p web_ui_admin --all-targets -- -D warnings -D missing_docs`
   - **Dependencies:** Task 5, Task 7, Task 8, Task 9
 
-- [ ] **Task 11: Guest Portal UI (`web_ui_guest`)**
+- [x] **Task 11: Guest Portal UI (`web_ui_guest`)**
   - **Scope:** M
   - **Description:** Update `listing_detail.rs` (available add-ons with converted prices / `"Quote on request"`), `checkout.rs` (quantity stepper, `[check_in, check_out]` date picker, note input, 300ms debounced HTMX quote refresh excluding `guest_note`, and auto-routing to Request-to-Book when any `quote_on_request` add-on is selected), `requests.rs`, `bookings.rs`, `booking_change.rs` (add/remove + accept quoted change), and `documents.rs` (cancellation refund lines & tax document itemization).
   - **Files Touched:**
