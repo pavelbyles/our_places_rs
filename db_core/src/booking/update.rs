@@ -35,7 +35,15 @@ pub async fn update_booking(
         None => None,
     };
 
-    apply_status_side_effects(&mut tx, &booking, &change, supplier, history_id).await?;
+    apply_status_side_effects(
+        &mut tx,
+        &booking,
+        &change,
+        supplier,
+        history_id,
+        updated_booking.host_cancellation,
+    )
+    .await?;
 
     tx.commit().await?;
 
@@ -318,6 +326,7 @@ async fn apply_status_side_effects(
     change: &BookingChange,
     supplier: &SupplierInfo,
     history_id: Option<Uuid>,
+    host_cancellation: bool,
 ) -> Result<()> {
     if change.became(BookingStatus::Completed) {
         crate::review::create_review_token(&mut *conn, booking.id).await?;
@@ -329,7 +338,15 @@ async fn apply_status_side_effects(
         revise_confirmed_terms(&mut *conn, booking, supplier, history_id).await?;
     }
     if change.became(BookingStatus::Cancelled) {
-        settle_cancellation(&mut *conn, booking, change.from, supplier, history_id).await?;
+        settle_cancellation(
+            &mut *conn,
+            booking,
+            change.from,
+            supplier,
+            history_id,
+            host_cancellation,
+        )
+        .await?;
     }
     if change.became(BookingStatus::Completed) {
         complete_stay(&mut *conn, booking, supplier, history_id).await?;
@@ -353,9 +370,10 @@ async fn start_host_payout(
     crate::tax_document::issue_payment_receipt(&mut *conn, booking, supplier, history_id).await?;
 
     let terms = host_payout_terms(&mut *conn, booking).await?;
-    let gross_amount = common::pricing::host_gross(
+    let gross_amount = common::pricing::host_gross_with_addons(
         booking.accommodation_net(),
         booking.cleaning_net(),
+        booking.addons_subtotal,
         terms.exchange_rate,
     );
     let promo_discount = booking.promo_stay_discount + booking.promo_cleaning_discount;
@@ -366,6 +384,7 @@ async fn start_host_payout(
             gross_amount,
             (booking.cleaning_net() * terms.exchange_rate).round_dp(2),
             (promo_discount * terms.exchange_rate).round_dp(2),
+            (booking.addons_subtotal * terms.exchange_rate).round_dp(2),
         ),
     )
     .await?;
@@ -400,6 +419,7 @@ async fn settle_cancellation(
     from: BookingStatus,
     supplier: &SupplierInfo,
     history_id: Option<Uuid>,
+    host_cancellation: bool,
 ) -> Result<()> {
     crate::reservation_change::cancel_active_change_requests_for_booking(&mut *conn, booking.id)
         .await?;
@@ -409,15 +429,24 @@ async fn settle_cancellation(
         return Ok(());
     }
 
-    let ref_doc =
-        crate::tax_document::issue_refund_receipt(&mut *conn, booking, supplier, history_id)
-            .await?;
+    let ref_doc = crate::tax_document::issue_refund_receipt_with_initiator(
+        &mut *conn,
+        booking,
+        supplier,
+        history_id,
+        host_cancellation,
+    )
+    .await?;
+    let ref_resp: common::tax_document::TaxDocumentResponse = ref_doc.clone().into();
 
     let cancelled_payout =
         crate::payout_ledger::cancel_pending_payout_for_booking(&mut *conn, booking.id).await?;
 
-    // If accommodation was partially retained by host (policy_pct < 1.00), issue adjusted payout
-    let host_retained = (booking.accommodation_net() - ref_doc.accommodation_net).round_dp(2);
+    // If accommodation or add-ons were partially retained by host (policy_pct < 1.00), issue adjusted payout
+    let retained_accommodation =
+        (booking.accommodation_net() - ref_doc.accommodation_net).round_dp(2);
+    let retained_addons = (booking.addons_subtotal - ref_resp.addons_subtotal).round_dp(2);
+    let host_retained = (retained_accommodation + retained_addons).round_dp(2);
     if host_retained <= Decimal::ZERO {
         return Ok(());
     }
@@ -434,9 +463,16 @@ async fn settle_cancellation(
     // already processing, paid or refunded, which only an operator can reconcile.
     let terms = host_payout_terms(&mut *conn, booking).await?;
     let retained_gross = (host_retained * terms.exchange_rate).round_dp(2);
+    let retained_addons_host = (retained_addons * terms.exchange_rate).round_dp(2);
     let inserted = crate::payout_ledger::create_payout_ledger_entry(
         &mut *conn,
-        &terms.pending_payout(booking, retained_gross, Decimal::ZERO, Decimal::ZERO),
+        &terms.pending_payout(
+            booking,
+            retained_gross,
+            Decimal::ZERO,
+            Decimal::ZERO,
+            retained_addons_host,
+        ),
     )
     .await?;
     if inserted == 0 {
@@ -483,6 +519,7 @@ impl HostPayoutTerms {
         gross_amount: Decimal,
         cleaning_fee_amount: Decimal,
         promo_discount_amount: Decimal,
+        addons_subtotal_amount: Decimal,
     ) -> PayoutRecord<PendingPayout> {
         let (platform_fee_amount, net_payout_amount) = common::pricing::calculate_host_payout(
             gross_amount,
@@ -503,7 +540,7 @@ impl HostPayoutTerms {
             net_payout_amount,
             cleaning_fee_amount,
             promo_discount_amount,
-            addons_subtotal: Decimal::ZERO,
+            addons_subtotal: addons_subtotal_amount,
         })
     }
 }

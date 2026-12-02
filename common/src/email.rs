@@ -1,3 +1,5 @@
+use crate::addon::{AddonLineCalculation, BookingAddonSnapshot, round_currency};
+use crate::cancellation::AddonRefundLine;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -195,6 +197,166 @@ impl fmt::Display for EmailTemplate {
 // Strongly-Typed Transactional Email Payloads (Zero-Float Guarantee)
 // ============================================================================
 
+/// Escapes untrusted text for safe interpolation into HTML element content or attributes.
+pub fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
+}
+
+/// Itemized add-on service line included in transactional email payloads.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EmailAddonLine {
+    /// Snapshotted add-on display name.
+    pub name: String,
+    /// Pricing unit identifier (e.g. `per_stay`, `per_night`, `per_trip`).
+    pub pricing_unit: String,
+    /// Selected quantity.
+    pub quantity: i32,
+    /// Optional service date formatted `YYYY-MM-DD`.
+    #[serde(default)]
+    pub service_date: Option<String>,
+    /// Optional guest note attached to this add-on line.
+    #[serde(default)]
+    pub guest_note: Option<String>,
+    /// Pre-tax line subtotal in the email's currency.
+    pub line_subtotal: Decimal,
+    /// Statutory tax charged on this add-on line (`0` when exempt).
+    pub line_tax: Decimal,
+}
+
+impl EmailAddonLine {
+    /// Converts a snapshotted booking add-on into an email line in a target
+    /// currency via `exchange_rate`.
+    pub fn converted(snapshot: &BookingAddonSnapshot, exchange_rate: Decimal) -> Self {
+        let (line_subtotal, line_tax) = if exchange_rate == Decimal::ONE {
+            (snapshot.line_subtotal, snapshot.line_tax)
+        } else {
+            (
+                round_currency(snapshot.line_subtotal * exchange_rate),
+                round_currency(snapshot.line_tax * exchange_rate),
+            )
+        };
+        Self {
+            name: snapshot.name.clone(),
+            pricing_unit: snapshot.pricing_unit.as_str().to_string(),
+            quantity: snapshot.quantity,
+            service_date: snapshot.service_date.map(|d| d.to_string()),
+            guest_note: snapshot.guest_note.clone(),
+            line_subtotal,
+            line_tax,
+        }
+    }
+}
+
+impl From<&BookingAddonSnapshot> for EmailAddonLine {
+    fn from(snapshot: &BookingAddonSnapshot) -> Self {
+        Self::converted(snapshot, Decimal::ONE)
+    }
+}
+
+impl From<&AddonLineCalculation> for EmailAddonLine {
+    fn from(line: &AddonLineCalculation) -> Self {
+        Self {
+            name: line.name.clone(),
+            pricing_unit: line.pricing_unit.as_str().to_string(),
+            quantity: line.quantity,
+            service_date: line.service_date.map(|d| d.to_string()),
+            guest_note: line.guest_note.clone(),
+            line_subtotal: line.line_subtotal,
+            line_tax: line.line_tax,
+        }
+    }
+}
+
+/// Itemized add-on refund line included in cancellation email payloads.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EmailAddonRefundLine {
+    /// Snapshotted add-on display name.
+    pub name: String,
+    /// Original pre-tax line subtotal paid.
+    pub line_subtotal: Decimal,
+    /// Pre-tax amount refunded under the cancellation policy.
+    pub refund_amount: Decimal,
+    /// Proportional statutory tax refunded for this line.
+    pub refund_tax: Decimal,
+}
+
+impl From<&AddonRefundLine> for EmailAddonRefundLine {
+    fn from(line: &AddonRefundLine) -> Self {
+        Self {
+            name: line.name.clone(),
+            line_subtotal: line.line_subtotal,
+            refund_amount: line.refund_amount,
+            refund_tax: line.refund_tax,
+        }
+    }
+}
+
+/// Renders itemized add-on lines as an HTML list with strictly HTML-escaped
+/// add-on names, pricing units, dates, and `guest_note` values.
+///
+/// Returns an empty string when `addons` is empty.
+pub fn render_addon_lines_html(addons: &[EmailAddonLine], currency: &str) -> String {
+    if addons.is_empty() {
+        return String::new();
+    }
+    let cur = escape_html(currency);
+    let mut out = String::from("<ul>");
+    for addon in addons {
+        let name = escape_html(&addon.name);
+        let unit = escape_html(&addon.pricing_unit.replace('_', " "));
+        out.push_str(&format!(
+            "<li><strong>{name}</strong> (x{}, {unit}): {cur} {}",
+            addon.quantity, addon.line_subtotal
+        ));
+        if addon.line_tax > Decimal::ZERO {
+            out.push_str(&format!(" + {cur} {} tax", addon.line_tax));
+        }
+        if let Some(date) = addon.service_date.as_deref()
+            && !date.trim().is_empty()
+        {
+            out.push_str(&format!(" &mdash; Date: {}", escape_html(date)));
+        }
+        if let Some(note) = addon.guest_note.as_deref()
+            && !note.trim().is_empty()
+        {
+            out.push_str(&format!(" &mdash; Note: {}", escape_html(note.trim())));
+        }
+        out.push_str("</li>");
+    }
+    out.push_str("</ul>");
+    out
+}
+
+/// Renders itemized add-on refund lines as an HTML list with strictly
+/// HTML-escaped add-on names.
+///
+/// Returns an empty string when `refunds` is empty.
+pub fn render_addon_refunds_html(refunds: &[EmailAddonRefundLine], currency: &str) -> String {
+    if refunds.is_empty() {
+        return String::new();
+    }
+    let cur = escape_html(currency);
+    let mut out = String::from("<ul>");
+    for line in refunds {
+        let name = escape_html(&line.name);
+        out.push_str(&format!(
+            "<li><strong>{name}</strong>: {cur} {} refunded (of {cur} {})",
+            line.refund_amount, line.line_subtotal
+        ));
+        if line.refund_tax > Decimal::ZERO {
+            out.push_str(&format!(" + {cur} {} tax refunded", line.refund_tax));
+        }
+        out.push_str("</li>");
+    }
+    out.push_str("</ul>");
+    out
+}
+
 /// Payload of [`EmailTemplate::CalendarConflictHost`]. Holds no feed URL.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CalendarConflictHostPayload {
@@ -363,6 +525,15 @@ pub struct BookingConfirmationGuestPayload {
     /// The whole promo discount. Already reflected in the net amounts.
     #[serde(default)]
     pub promo_discount: Option<Decimal>,
+    /// Pre-tax subtotal of selected add-on services.
+    #[serde(default)]
+    pub addons_subtotal: Option<Decimal>,
+    /// Itemized add-on service lines.
+    #[serde(default)]
+    pub addons: Vec<EmailAddonLine>,
+    /// Pre-rendered HTML add-on summary with escaped names and guest notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addons_html: Option<String>,
 }
 
 /// Strongly-typed email payload for host booking confirmation.
@@ -394,6 +565,15 @@ pub struct BookingConfirmationHostPayload {
     /// The whole promo discount the host funded, in `currency`.
     #[serde(default)]
     pub promo_discount: Option<Decimal>,
+    /// Pre-tax subtotal of add-on services included in gross payout, in `currency`.
+    #[serde(default)]
+    pub addons_subtotal: Option<Decimal>,
+    /// Itemized add-on service lines.
+    #[serde(default)]
+    pub addons: Vec<EmailAddonLine>,
+    /// Pre-rendered HTML add-on summary with escaped names and guest notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addons_html: Option<String>,
 }
 
 /// Strongly-typed email payload for guest booking modifications.
@@ -421,6 +601,15 @@ pub struct BookingUpdatedGuestPayload {
     /// Additional balance due or refundable post-revision.
     #[serde(default)]
     pub balance_due: Option<Decimal>,
+    /// Updated pre-tax subtotal of add-on services.
+    #[serde(default)]
+    pub addons_subtotal: Option<Decimal>,
+    /// Itemized add-on service lines.
+    #[serde(default)]
+    pub addons: Vec<EmailAddonLine>,
+    /// Pre-rendered HTML add-on summary with escaped names and guest notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addons_html: Option<String>,
 }
 
 /// Strongly-typed email payload for host booking modifications.
@@ -452,6 +641,15 @@ pub struct BookingUpdatedHostPayload {
     /// The whole promo discount the host funded, in `currency`.
     #[serde(default)]
     pub promo_discount: Option<Decimal>,
+    /// Updated pre-tax subtotal of add-on services in `currency`.
+    #[serde(default)]
+    pub addons_subtotal: Option<Decimal>,
+    /// Itemized add-on service lines.
+    #[serde(default)]
+    pub addons: Vec<EmailAddonLine>,
+    /// Pre-rendered HTML add-on summary with escaped names and guest notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addons_html: Option<String>,
 }
 
 /// Strongly-typed email payload for guest booking cancellation.
@@ -479,6 +677,15 @@ pub struct BookingCancelledGuestPayload {
     /// Total amount retained across accommodation and platform fees.
     #[serde(default)]
     pub retained_amount: Option<Decimal>,
+    /// Pre-tax add-ons subtotal refunded.
+    #[serde(default)]
+    pub addons_refund: Option<Decimal>,
+    /// Itemized add-on refund lines.
+    #[serde(default)]
+    pub addon_refunds: Vec<EmailAddonRefundLine>,
+    /// Pre-rendered HTML add-on refund summary with escaped names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addons_html: Option<String>,
 }
 
 /// Strongly-typed email payload for host booking cancellation.
@@ -502,6 +709,15 @@ pub struct BookingCancelledHostPayload {
     pub payout_impact: Option<Decimal>,
     /// Currency code.
     pub currency: String,
+    /// Retained add-ons subtotal included in `payout_impact`, in `currency`.
+    #[serde(default)]
+    pub retained_addons_subtotal: Option<Decimal>,
+    /// Itemized add-on lines associated with the cancelled booking.
+    #[serde(default)]
+    pub addons: Vec<EmailAddonLine>,
+    /// Pre-rendered HTML add-on summary with escaped names and guest notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addons_html: Option<String>,
 }
 
 /// Notification delivered to guest after completed checkout with final statutory tax invoice link.
@@ -531,6 +747,15 @@ pub struct BookingCompletedGuestPayload {
     pub cleaning_fee: Decimal,
     /// Statutory GCT tax amount.
     pub tax_amount: Decimal,
+    /// Pre-tax subtotal of add-on services.
+    #[serde(default)]
+    pub addons_subtotal: Decimal,
+    /// Itemized add-on service lines.
+    #[serde(default)]
+    pub addons: Vec<EmailAddonLine>,
+    /// Pre-rendered HTML add-on summary with escaped names and guest notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addons_html: Option<String>,
 }
 
 /// Strongly-typed email payload for guest pre-arrival access guide.
@@ -640,6 +865,15 @@ pub struct ReservationChangeRequestedPayload {
     pub reason: Option<String>,
     /// Direct URL to review and approve/decline the change request.
     pub action_url: String,
+    /// Pre-tax subtotal of add-on services on the reservation.
+    #[serde(default)]
+    pub addons_subtotal: Option<Decimal>,
+    /// Itemized add-on service lines.
+    #[serde(default)]
+    pub addons: Vec<EmailAddonLine>,
+    /// Pre-rendered HTML add-on summary with escaped names and guest notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addons_html: Option<String>,
 }
 
 /// Strongly-typed email payload when a reservation change request is approved and settled.
@@ -677,6 +911,15 @@ pub struct ReservationChangeApprovedPayload {
     /// Direct URL to view the revised payment receipt (`REC-YYYY-{code}-R{n}`).
     #[serde(default)]
     pub receipt_url: Option<String>,
+    /// Updated pre-tax subtotal of add-on services.
+    #[serde(default)]
+    pub addons_subtotal: Option<Decimal>,
+    /// Itemized add-on service lines.
+    #[serde(default)]
+    pub addons: Vec<EmailAddonLine>,
+    /// Pre-rendered HTML add-on summary with escaped names and guest notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addons_html: Option<String>,
 }
 
 /// Strongly-typed email payload when a reservation change request is declined.
@@ -937,6 +1180,9 @@ mod tests {
             ),
             promo_code: None,
             promo_discount: None,
+            addons_subtotal: None,
+            addons: Vec::new(),
+            addons_html: None,
         };
         let json = serde_json::to_string(&guest_confirm).unwrap();
         let parsed: BookingConfirmationGuestPayload = serde_json::from_str(&json).unwrap();
@@ -1087,5 +1333,41 @@ mod email_template_request_tests {
             assert_eq!(EmailTemplate::from_str(expected)?, variant);
         }
         Ok(())
+    }
+
+    #[test]
+    fn addon_email_rendering_escapes_html_in_name_and_guest_note() {
+        use rust_decimal_macros::dec;
+
+        let lines = vec![super::EmailAddonLine {
+            name: "<script>alert('xss')</script> Chef".to_string(),
+            pricing_unit: "per_stay".to_string(),
+            quantity: 1,
+            service_date: Some("2030-06-02".to_string()),
+            guest_note: Some("<img src=x onerror=\"alert(1)\"> & no nuts".to_string()),
+            line_subtotal: dec!(200.00),
+            line_tax: dec!(30.00),
+        }];
+        let html = super::render_addon_lines_html(&lines, "USD");
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains("<img"));
+        assert!(html.contains("&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt; Chef"));
+        assert!(html.contains("&lt;img src=x onerror=&quot;alert(1)&quot;&gt; &amp; no nuts"));
+        assert!(html.contains("USD 200.00 + USD 30.00 tax"));
+
+        let refunds = vec![super::EmailAddonRefundLine {
+            name: "<b>Chef</b>".to_string(),
+            line_subtotal: dec!(200.00),
+            refund_amount: dec!(100.00),
+            refund_tax: dec!(15.00),
+        }];
+        let refund_html = super::render_addon_refunds_html(&refunds, "USD");
+        assert!(!refund_html.contains("<b>Chef</b>"));
+        assert!(refund_html.contains("&lt;b&gt;Chef&lt;/b&gt;"));
+        assert!(refund_html.contains("USD 100.00 refunded (of USD 200.00)"));
+        assert!(refund_html.contains("USD 15.00 tax refunded"));
+
+        assert_eq!(super::render_addon_lines_html(&[], "USD"), "");
+        assert_eq!(super::render_addon_refunds_html(&[], "USD"), "");
     }
 }

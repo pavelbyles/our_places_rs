@@ -59,9 +59,15 @@ pub async fn reprice_pending_payout(
 ) -> Result<()> {
     let Some(row) = sqlx::query!(
         r#"
-        SELECT id, exchange_rate, platform_fee_pct FROM host_payout_ledger
-        WHERE booking_id = $1 AND status = 'pending'::payout_status
-        FOR UPDATE
+        SELECT
+            l.id,
+            l.exchange_rate,
+            l.platform_fee_pct,
+            COALESCE(b.addons_subtotal, 0) AS "addons_subtotal!"
+        FROM host_payout_ledger l
+        LEFT JOIN booking b ON b.id = l.booking_id
+        WHERE l.booking_id = $1 AND l.status = 'pending'::payout_status
+        FOR UPDATE OF l
         "#,
         booking_id
     )
@@ -71,8 +77,12 @@ pub async fn reprice_pending_payout(
         return Ok(());
     };
 
-    let gross_amount =
-        common::pricing::host_gross(accommodation_net, cleaning_net, row.exchange_rate);
+    let gross_amount = common::pricing::host_gross_with_addons(
+        accommodation_net,
+        cleaning_net,
+        row.addons_subtotal,
+        row.exchange_rate,
+    );
     let (platform_fee_amount, net_payout_amount) =
         common::pricing::calculate_host_payout(gross_amount, row.platform_fee_pct, Decimal::ZERO);
 
@@ -152,6 +162,10 @@ pub struct BookingPayout {
     pub net_payout_amount: Decimal,
     /// The promo discount the host funded.
     pub promo_discount_amount: Decimal,
+    /// Part of the gross that is add-on services, in `currency`.
+    pub addons_subtotal: Decimal,
+    /// Booking currency to host currency exchange rate locked on the ledger row.
+    pub exchange_rate: Decimal,
     /// Whether the payout is still due.
     pub pending: bool,
 }
@@ -160,9 +174,38 @@ pub struct BookingPayout {
 pub async fn get_booking_payout(pool: &PgPool, booking_id: Uuid) -> Result<Option<BookingPayout>> {
     Ok(sqlx::query!(
         r#"
-        SELECT currency, net_payout_amount, promo_discount_amount,
-            status = 'pending'::payout_status as "pending!"
-        FROM host_payout_ledger WHERE booking_id = $1
+        SELECT
+            l.currency,
+            l.net_payout_amount,
+            l.promo_discount_amount,
+            l.exchange_rate,
+            COALESCE(
+                ROUND(
+                    CASE
+                        WHEN l.status = 'cancelled'::payout_status THEN 0
+                        WHEN b.status = 'cancelled'::booking_status THEN
+                            GREATEST(
+                                0,
+                                COALESCE(b.addons_subtotal, 0) - COALESCE((
+                                    SELECT SUM((item->>'total_amount')::numeric - (item->>'tax_amount')::numeric)
+                                    FROM tax_document td,
+                                         LATERAL jsonb_array_elements(td.line_items) AS item
+                                    WHERE td.booking_id = b.id
+                                      AND td.document_type = 'refund_receipt'::tax_document_type
+                                      AND td.status = 'issued'::tax_document_status
+                                      AND item->>'kind' = 'addon'
+                                ), 0)
+                            )
+                        ELSE COALESCE(b.addons_subtotal, 0)
+                    END * l.exchange_rate,
+                    2
+                ),
+                0
+            ) AS "addons_subtotal!",
+            l.status = 'pending'::payout_status AS "pending!"
+        FROM host_payout_ledger l
+        LEFT JOIN booking b ON b.id = l.booking_id
+        WHERE l.booking_id = $1
         "#,
         booking_id
     )
@@ -172,6 +215,8 @@ pub async fn get_booking_payout(pool: &PgPool, booking_id: Uuid) -> Result<Optio
         currency: row.currency.trim().to_string(),
         net_payout_amount: row.net_payout_amount,
         promo_discount_amount: row.promo_discount_amount,
+        addons_subtotal: row.addons_subtotal,
+        exchange_rate: row.exchange_rate,
         pending: row.pending,
     }))
 }
@@ -212,6 +257,29 @@ pub async fn get_payout_ledger_entries(
             l.exchange_rate,
             l.net_payout_amount,
             l.cleaning_fee_amount,
+            COALESCE(
+                ROUND(
+                    CASE
+                        WHEN l.status = 'cancelled'::payout_status THEN 0
+                        WHEN b.status = 'cancelled'::booking_status THEN
+                            GREATEST(
+                                0,
+                                COALESCE(b.addons_subtotal, 0) - COALESCE((
+                                    SELECT SUM((item->>'total_amount')::numeric - (item->>'tax_amount')::numeric)
+                                    FROM tax_document td,
+                                         LATERAL jsonb_array_elements(td.line_items) AS item
+                                    WHERE td.booking_id = b.id
+                                      AND td.document_type = 'refund_receipt'::tax_document_type
+                                      AND td.status = 'issued'::tax_document_status
+                                      AND item->>'kind' = 'addon'
+                                ), 0)
+                            )
+                        ELSE COALESCE(b.addons_subtotal, 0)
+                    END * l.exchange_rate,
+                    2
+                ),
+                0
+            ) AS "addons_subtotal!",
             l.promo_discount_amount,
             b.promo_terms->>'code' AS "promo_code?",
             l.status AS "status: DbPayoutStatus",
@@ -346,6 +414,29 @@ pub async fn update_payout_status(
             l.exchange_rate,
             l.net_payout_amount,
             l.cleaning_fee_amount,
+            COALESCE(
+                ROUND(
+                    CASE
+                        WHEN l.status = 'cancelled'::payout_status THEN 0
+                        WHEN b.status = 'cancelled'::booking_status THEN
+                            GREATEST(
+                                0,
+                                COALESCE(b.addons_subtotal, 0) - COALESCE((
+                                    SELECT SUM((item->>'total_amount')::numeric - (item->>'tax_amount')::numeric)
+                                    FROM tax_document td,
+                                         LATERAL jsonb_array_elements(td.line_items) AS item
+                                    WHERE td.booking_id = b.id
+                                      AND td.document_type = 'refund_receipt'::tax_document_type
+                                      AND td.status = 'issued'::tax_document_status
+                                      AND item->>'kind' = 'addon'
+                                ), 0)
+                            )
+                        ELSE COALESCE(b.addons_subtotal, 0)
+                    END * l.exchange_rate,
+                    2
+                ),
+                0
+            ) AS "addons_subtotal!",
             l.promo_discount_amount,
             b.promo_terms->>'code' AS "promo_code?",
             l.status AS "status: DbPayoutStatus",
@@ -587,5 +678,119 @@ mod promo_tests {
         assert_eq!(older.promo_code, None);
         assert_eq!(older.cleaning_fee_amount, Decimal::ZERO);
         assert_eq!(older.promo_discount_amount, Decimal::ZERO);
+        assert_eq!(older.addons_subtotal, Decimal::ZERO);
+    }
+
+    #[tokio::test]
+    async fn addons_are_included_in_confirmation_and_retained_payouts() {
+        let test_db = migrated_db();
+        let pool = test_db.get_pool().await;
+
+        let host = raw_user(&pool).await;
+        sqlx::query(r#"UPDATE "user" SET default_currency = 'JMD' WHERE id = $1"#)
+            .bind(host)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let guest = raw_user(&pool).await;
+        let villa = raw_listing(&pool, host).await;
+        sqlx::query("UPDATE listing SET commission_pct = 0.1 WHERE id = $1")
+            .bind(villa)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let chef = crate::addon::create_listing_addon(
+            &pool,
+            villa,
+            &common::addon::CreateListingAddonRequest {
+                catalogue_id: None,
+                name: "Private Chef".to_string(),
+                description: String::new(),
+                pricing_unit: common::addon::AddonPricingUnit::PerStay,
+                unit_price: Some(dec!(200.00)),
+                is_taxable: true,
+                min_quantity: 1,
+                max_quantity: 5,
+                date_mode: common::addon::AddonDateMode::None,
+                note_prompt: None,
+                sort_order: 1,
+            },
+        )
+        .await
+        .unwrap();
+
+        let booking_id = raw_booking(&pool, guest, villa, "pending").await;
+        sqlx::query(
+            "UPDATE booking SET expires_at = NOW() + INTERVAL '1 hour',
+                 date_from = CURRENT_DATE + 3, date_to = CURRENT_DATE + 5, total_days = 2,
+                 sub_total_price = 400.00, discount_value = 0.00, cleaning_fee = 50.00,
+                 damage_deposit = 100.00, platform_fee = 20.00, tax_rate = 0.15, tax_value = 97.50,
+                 addons_subtotal = 200.00, taxable_addons_subtotal = 200.00,
+                 total_price = 867.50, cancellation_policy = 'moderate'::cancellation_policy
+             WHERE id = $1",
+        )
+        .bind(booking_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let chef_line = common::addon::calculate_addon_line(&common::addon::AddonLineInput {
+            listing_addon_id: chef.id,
+            catalogue_id: None,
+            name: chef.name,
+            pricing_unit: chef.pricing_unit,
+            unit_price_listing: chef.unit_price,
+            quantity: 1,
+            nights: 2,
+            guests: 2,
+            service_date: None,
+            guest_note: None,
+            is_taxable: true,
+            exchange_rate: Decimal::ONE,
+            tax_rate: dec!(0.15),
+        })
+        .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        crate::addon::insert_booking_addons(&mut tx, booking_id, &[chef_line])
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        update(&pool, booking_id, set_status(BookingStatus::Confirmed)).await;
+
+        // Gross = (400 + 50 + 200) * 160 = 104,000 JMD; commission 10% = 10,400; net = 93,600
+        let filter = PayoutFilter {
+            host_id: Some(host),
+            ..Default::default()
+        };
+        let (entries, _) = crate::payout_ledger::get_payout_ledger_entries(&pool, &filter)
+            .await
+            .unwrap();
+        let entry = entries
+            .iter()
+            .find(|e| e.booking_id == booking_id)
+            .expect("confirmed ledger entry");
+        assert_eq!(entry.currency.trim(), "JMD");
+        assert_eq!(entry.gross_amount, dec!(104000.00));
+        assert_eq!(entry.net_payout_amount, dec!(93600.00));
+        assert_eq!(entry.addons_subtotal, dec!(32000.00));
+
+        // Partial cancellation (Moderate, 3 days out => 50% refunded, 50% retained)
+        // Retained = 200 (stay) + 100 (addons) = 300 USD -> 48,000 JMD gross; 43,200 JMD net
+        update(&pool, booking_id, set_status(BookingStatus::Cancelled)).await;
+
+        let (entries_after, _) = crate::payout_ledger::get_payout_ledger_entries(&pool, &filter)
+            .await
+            .unwrap();
+        let retained_entry = entries_after
+            .iter()
+            .find(|e| e.booking_id == booking_id)
+            .expect("retained ledger entry");
+        assert_eq!(retained_entry.status, common::payout::PayoutStatus::Pending);
+        assert_eq!(retained_entry.gross_amount, dec!(48000.00));
+        assert_eq!(retained_entry.net_payout_amount, dec!(43200.00));
+        assert_eq!(retained_entry.addons_subtotal, dec!(16000.00));
     }
 }

@@ -366,6 +366,7 @@ async fn complete_stays_through(
             promo_stay_discount: None,
             promo_cleaning_discount: None,
             clear_promo: false,
+            host_cancellation: false,
         };
 
         match db_booking::update_booking(pool, booking.id, &update_params, &supplier).await {

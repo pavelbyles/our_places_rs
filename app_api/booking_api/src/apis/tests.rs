@@ -1742,6 +1742,9 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
         receipt_url: Some("http://localhost:8080/bookings/doc/1".to_string()),
         promo_code: None,
         promo_discount: None,
+        addons_subtotal: None,
+        addons: Vec::new(),
+        addons_html: None,
     };
 
     assert_eq!(
@@ -1770,6 +1773,9 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
         receipt_url: Some("http://localhost:8080/bookings/doc/1".to_string()),
         promo_code: None,
         promo_discount: None,
+        addons_subtotal: None,
+        addons: Vec::new(),
+        addons_html: None,
     };
 
     assert_eq!(

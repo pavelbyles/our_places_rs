@@ -441,6 +441,8 @@ pub struct UpdatedBooking {
     pub promo_cleaning_discount: Option<Decimal>,
     /// Removes the promo and frees its use, because the new stay doesn't qualify.
     pub clear_promo: bool,
+    /// When true, a transition to `Cancelled` is host-initiated (100% refund, zero retained payout).
+    pub host_cancellation: bool,
 }
 
 /// Immutable audit log entry capturing booking status transitions.
@@ -696,6 +698,12 @@ impl From<TaxDocumentRow> for common::tax_document::TaxDocumentResponse {
     fn from(r: TaxDocumentRow) -> Self {
         let line_items: Vec<common::tax_document::InvoiceLineItem> =
             serde_json::from_value(r.line_items).unwrap_or_default();
+        let addons_subtotal = line_items
+            .iter()
+            .filter(|item| item.kind == common::tax_document::InvoiceLineKind::Addon)
+            .fold(Decimal::ZERO, |acc, item| {
+                acc + (item.total_amount - item.tax_amount)
+            });
         Self {
             id: r.id,
             document_type: r.document_type,
@@ -735,7 +743,7 @@ impl From<TaxDocumentRow> for common::tax_document::TaxDocumentResponse {
             line_items,
             promo_code: r.promo_code,
             promo_discount: r.promo_discount,
-            addons_subtotal: Decimal::ZERO,
+            addons_subtotal,
             created_at: r.created_at,
         }
     }
@@ -1438,6 +1446,8 @@ pub struct DbPayoutLedgerEntry {
     pub net_payout_amount: Decimal,
     /// Part of the gross that is the cleaning fee, in this row's currency.
     pub cleaning_fee_amount: Decimal,
+    /// Part of the gross that is add-on services, in this row's currency.
+    pub addons_subtotal: Decimal,
     /// The promo discount the host funded, in this row's currency.
     pub promo_discount_amount: Decimal,
     /// The promo code the booking redeemed, if any.
@@ -1477,7 +1487,7 @@ impl From<DbPayoutLedgerEntry> for common::payout::PayoutLedgerEntry {
             net_payout_amount: e.net_payout_amount,
             cleaning_fee_amount: e.cleaning_fee_amount,
             promo_discount_amount: e.promo_discount_amount,
-            addons_subtotal: Decimal::ZERO,
+            addons_subtotal: e.addons_subtotal,
             promo_code: e.promo_code,
             status: e.status,
             gateway_reference: e.gateway_reference,
