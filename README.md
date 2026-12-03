@@ -47,7 +47,7 @@ High-performance, full-stack short-term property rental platform for luxury vill
 #### 💼 Host & Administrator Experience ([`web_ui_admin`](web_ui_admin))
 - **Executive Operations Dashboard**: High-level KPI monitoring, real-time booking statistics, and operational health summaries.
 - **Property Catalog Management**: Create, edit, clone from existing templates, and manage villa listings, descriptions, and amenities.
-- **Listing Page Content**: Set each villa's highlights ribbon (3–6 items), amenity groups, suites (with up to 10 ordered photos per suite from the listing's uploads), staff & services, house policies, nearby places and guestbook quotes from the listing form; name each photo for alt text and viewer captions.
+- **Listing Page Content**: Set each villa's highlights ribbon (3–6 items), amenity groups, suites (with up to 10 ordered photos per suite from the listing's uploads), staff & services, house policies, nearby places and guestbook quotes from the listing form; reorder uploaded photos via drag-and-drop or move buttons, choose an independent primary card photo, and name each photo for alt text and viewer captions.
 - **Add-on Services & Catalogue**: Curate global add-on service types with inherited taxability (`/admin/addon-catalogue`), enable catalogue or custom add-ons per listing with flexible pricing units (`per_stay`, `per_night`, `per_person`, `per_person_per_night`, `per_trip`, `quote_on_request`), and quote `quote_on_request` lines directly on booking and change requests.
 - **Seasonal Rates & Price Overrides**: Configure custom seasonal pricing rules, holiday surcharges, and promotional rate adjustments with automated priority resolution.
 - **Centralized Reservation Pipeline**: Inspect all bookings across properties, filter by reservation status (`pending_payment`, `confirmed`, `completed`, `cancelled`), and process modifications.
@@ -247,6 +247,8 @@ Property catalog management, GCS V4 signed upload URLs, seasonal pricing rules, 
 | `PATCH` | `/api/v1/listings/{id}` | Update listing details, amenities, or configuration |
 | `DELETE` | `/api/v1/listings/{id}` | Delete a listing record |
 | `POST` | `/api/v1/listings/{id}/images/presign` | Generate Google Cloud Storage (GCS) V4 Signed URLs for direct client uploads |
+| `PUT` | `/api/v1/listings/{id}/images/order` | Reorder processed listing photos (`display_order`) without changing `is_primary` |
+| `PUT` | `/api/v1/listings/{id}/images/{image_id}/primary` | Designate a processed photo as the listing's primary card image |
 | `PATCH` | `/api/v1/listings/{id}/images/{image_id}` | Rename a photo (≤ 80 characters; empty clears the name) |
 | `GET` | `/api/v1/listings/{id}/reviews` | Fetch paginated guest reviews and ratings for a listing |
 | `GET` | `/api/v1/listings/{id}/price-overrides` | List seasonal and custom date-range price override rules |
@@ -348,7 +350,7 @@ Administrative Topcoat SSR & HTMX portal (default port `3012`). Short aliases (`
 | `GET`, `POST` | `/login`, `/register`, `/verify`, `/verify/resend`, `/logout` | Page | Sign in, host sign-up, verification, sign out |
 | `GET`, `POST` | `/admin/listings`, `/admin/listings/new`, `/admin/listings/clone/{slug}` | Page | Listing table, create and clone |
 | `GET`, `POST` | `/admin/listings/{id}`, `/admin/listings/{id}/edit` | Page | Listing detail and edit |
-| `POST` | `/admin/listings/{id}/images/presign`, `/admin/listings/{id}/images/remove`, `/admin/listings/{id}/images/name` | HTMX | Photo upload (signed URL, browser PUT to Cloud Storage), removal and naming |
+| `POST` | `/admin/listings/{id}/images/presign`, `.../remove`, `.../name`, `.../order`, `.../primary`, `.../move` | HTMX | Photo upload (signed URL, browser PUT to Cloud Storage), removal, naming, drag-and-drop/button reordering, and primary selection |
 | `GET`, `POST` | `/admin/listings/{id}/pricing[/add,/remove]` | Page | Seasonal rates and price overrides |
 | `GET`, `POST` | `/admin/addon-catalogue` | Page / HTMX | Global add-on service catalogue management (admin only) |
 | `GET`, `POST` | `/admin/listings/{id}/addons` | Page / HTMX | Listing add-on services configuration (also embedded on `/edit`) |
