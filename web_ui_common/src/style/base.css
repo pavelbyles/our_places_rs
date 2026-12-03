@@ -184,3 +184,38 @@ input[data-date-picker] {
     cursor: not-allowed;
     text-decoration: line-through;
 }
+
+/* Listing photo gallery reordering (admin edit page) */
+#listing-photos [data-photo-frame] img {
+    pointer-events: none;
+    -webkit-user-drag: none;
+    user-select: none;
+}
+
+#listing-photos [data-photo][draggable="true"] [data-photo-drag-handle] {
+    cursor: grab;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+#listing-photos[data-photo-dragging] [data-photo-drag-handle] {
+    cursor: grabbing;
+}
+
+#listing-photos [data-photo][data-dragging] {
+    opacity: 0.45;
+    outline: 2px dashed var(--ring);
+    outline-offset: 2px;
+}
+
+#listing-photos [data-photo][data-drop-target] {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+    border-radius: 0.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #listing-photos [data-photo] {
+        transition: none;
+    }
+}

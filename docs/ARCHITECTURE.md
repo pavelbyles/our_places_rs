@@ -286,7 +286,7 @@ flowchart LR
 
 Image bytes never pass through an API. The portals render `<picture>`/`srcset` from the `listing_image` rows.
 
-Hosts can name a photo (`listing_image.name`, nullable, ≤ 80 characters) through `PATCH /api/v1/listings/{id}/images/{image_id}`. Guests see the name as alt text, and as a caption only in the full-size viewer; unnamed photos show as "Photo N" in admin.
+Hosts can name a photo (`listing_image.name`, nullable, ≤ 80 characters) through `PATCH /api/v1/listings/{id}/images/{image_id}`, reorder processed photos (`display_order`) through `PUT /api/v1/listings/{id}/images/order`, and set an independent primary card photo (`is_primary`) through `PUT /api/v1/listings/{id}/images/{image_id}/primary` ([`spec-131`](specs/spec-131-feat-drag-and-drop-reordering-for-listing-photos.md)). Guests see the name as alt text, and as a caption only in the full-size viewer; unnamed photos show as "Photo N" in admin.
 
 ### 4.3.1. Structured Listing Content (#122)
 

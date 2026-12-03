@@ -524,16 +524,19 @@ mod layout_tests {
                 id: own1,
                 url: "https://storage.googleapis.com/b/listings/1".into(),
                 name: Some("  Ocean balcony  ".into()),
+                is_primary: false,
             },
             ListingImageResponse {
                 id: own2,
                 url: "https://storage.googleapis.com/b/listings/2".into(),
                 name: Some("   ".into()),
+                is_primary: false,
             },
             ListingImageResponse {
                 id: own3,
                 url: "https://storage.googleapis.com/b/listings/3".into(),
                 name: None,
+                is_primary: false,
             },
         ];
         let suite = |name: &str, image_ids: Vec<Uuid>| SuiteItem {

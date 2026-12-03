@@ -484,3 +484,151 @@ test.describe('ui.js admin suite photo picker', () => {
     expect(pageErrors).toEqual([]);
   });
 });
+
+function buildPhotoGridSlotHtml(order: string[]): string {
+  const items = order
+    .map((id, i) => {
+      const total = order.length;
+      const isPrimary = id === 'p1';
+      return `
+      <li data-photo="${id}" draggable="true" style="display:inline-block;width:160px;padding:8px;border:1px solid #ccc;">
+        <div data-photo-frame style="height:80px;background:#eee;">Photo ${id}</div>
+        <div>
+          <span data-photo-drag-handle aria-hidden="true">⋮⋮</span>
+          ${
+            isPrimary
+              ? '<span data-photo-primary-badge>Primary</span>'
+              : `<form method="post" action="/admin/listings/1/images/primary">
+                   <input type="hidden" name="image_id" value="${id}" />
+                   <button type="submit" data-photo-set-primary aria-label="Set photo ${i + 1} as primary">Set primary</button>
+                 </form>`
+          }
+          <form method="post" action="/admin/listings/1/images/move">
+            <input type="hidden" name="image_id" value="${id}" />
+            <input type="hidden" name="direction" value="-1" />
+            <button type="submit" data-photo-move="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move photo ${i + 1} earlier">←</button>
+          </form>
+          <form method="post" action="/admin/listings/1/images/move">
+            <input type="hidden" name="image_id" value="${id}" />
+            <input type="hidden" name="direction" value="1" />
+            <button type="submit" data-photo-move="1" ${i + 1 === total ? 'disabled' : ''} aria-label="Move photo ${i + 1} later">→</button>
+          </form>
+        </div>
+        <form method="post" action="/admin/listings/1/images/remove">
+          <input type="hidden" name="image_id" value="${id}" />
+          <button type="submit" aria-label="Remove photo ${i + 1}">Remove</button>
+        </form>
+        <form data-photo-name-form method="post" action="/admin/listings/1/images/name">
+          <input type="hidden" name="image_id" value="${id}" />
+          <input type="hidden" name="index" value="${i}" />
+          <label for="photo-name-${id}">Name for Photo ${i + 1}</label>
+          <input id="photo-name-${id}" name="name" placeholder="Photo ${i + 1}" value="" />
+        </form>
+      </li>`;
+    })
+    .join('');
+  return `
+    <div id="listing-photos-slot" data-photo-count="${order.length}">
+      <p id="listing-photos-status" role="status" aria-live="polite"></p>
+      <ul id="listing-photos" data-reorder-url="/admin/listings/1/images/order" style="display:flex;gap:8px;list-style:none;padding:0;">
+        ${items}
+      </ul>
+    </div>`;
+}
+
+test.describe('ui.js listing photo drag-and-drop and move controls', () => {
+  test('reorders via drag-and-drop and move buttons, skips self-drop, rolls back on error, and survives slot replacement', async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+
+    let nextStatus = 200;
+    const postedOrders: string[] = [];
+
+    await page.route('https://ui-js.test/**', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/edit') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'text/html',
+          body: `<html><body>${buildPhotoGridSlotHtml(['p1', 'p2', 'p3'])}<div id="toast-region" aria-live="polite"></div></body></html>`,
+        });
+        return;
+      }
+      if (url.pathname === '/admin/listings/1/images/order') {
+        const params = new URLSearchParams(route.request().postData() ?? '');
+        postedOrders.push(params.get('image_ids') ?? '');
+        await route.fulfill({
+          status: nextStatus,
+          contentType: 'text/html',
+          body: nextStatus === 200 ? '<div>ok</div>' : '<div>fail</div>',
+        });
+        return;
+      }
+      await route.fulfill({ status: 404, body: '' });
+    });
+
+    await page.goto('https://ui-js.test/edit');
+    await page.addScriptTag({ path: UI_JS });
+
+    const cards = page.locator('#listing-photos > li[data-photo]');
+    const cardIds = () => cards.evaluateAll((els) => els.map((el) => el.getAttribute('data-photo')));
+
+    // Preserve an unsaved name input on p1 across reorders
+    await page.locator('#photo-name-p1').fill('Unsaved Terrace');
+
+    // Drag p1 (index 0) onto p3 (index 2) -> [p2, p3, p1]
+    await cards.nth(0).locator('[data-photo-frame]').dragTo(cards.nth(2).locator('[data-photo-frame]'));
+    await expect.poll(() => postedOrders.length).toBe(1);
+    expect(postedOrders[0]).toBe('p2,p3,p1');
+    expect(await cardIds()).toEqual(['p2', 'p3', 'p1']);
+    await expect(page.locator('#photo-name-p1')).toHaveValue('Unsaved Terrace');
+    await expect(cards.nth(2).locator('input[name="index"]')).toHaveValue('2');
+    await expect(cards.nth(2).locator('input[name="name"]')).toHaveAttribute('placeholder', 'Photo 3');
+    await expect(cards.nth(0).locator('[data-photo-move="-1"]')).toBeDisabled();
+    await expect(cards.nth(2).locator('[data-photo-move="1"]')).toBeDisabled();
+    await expect(page.locator('#listing-photos-status')).toContainText('Unsaved Terrace');
+    await expect(page.locator('[data-dragging], [data-drop-target]')).toHaveCount(0);
+
+    // Drag p3 (now index 1) back to p2 (index 0) -> [p3, p2, p1]
+    await cards.nth(1).locator('[data-photo-frame]').dragTo(cards.nth(0).locator('[data-photo-frame]'));
+    await expect.poll(() => postedOrders.length).toBe(2);
+    expect(postedOrders[1]).toBe('p3,p2,p1');
+    expect(await cardIds()).toEqual(['p3', 'p2', 'p1']);
+
+    // Drop on self sends no request
+    await cards.nth(0).locator('[data-photo-frame]').dragTo(cards.nth(0).locator('[data-photo-frame]'));
+    await page.waitForTimeout(100);
+    expect(postedOrders.length).toBe(2);
+
+    // Move button click: move index 1 ("p2") earlier -> moves to index 0, focus shifts to Move later since Move earlier disables
+    const p2MoveEarlier = cards.nth(1).locator('[data-photo-move="-1"]');
+    await p2MoveEarlier.focus();
+    await p2MoveEarlier.click();
+    await expect.poll(() => postedOrders.length).toBe(3);
+    expect(postedOrders[2]).toBe('p2,p3,p1');
+    expect(await cardIds()).toEqual(['p2', 'p3', 'p1']);
+    await expect(cards.nth(0).locator('[data-photo-move="1"]')).toBeFocused();
+
+    // Server error rolls back to [p2, p3, p1] and shows an error toast
+    nextStatus = 500;
+    await cards.nth(2).locator('[data-photo-move="-1"]').click();
+    await expect.poll(() => postedOrders.length).toBe(4);
+    await expect.poll(cardIds).toEqual(['p2', 'p3', 'p1']);
+    await expect(page.locator('#toast-region [data-variant="error"]')).toBeVisible();
+
+    // Replace #listing-photos-slot (simulating HTMX / waitForPhotos swap): controls continue working
+    nextStatus = 200;
+    const replacementHtml = buildPhotoGridSlotHtml(['p1', 'p2', 'p3']);
+    await page.evaluate((html) => {
+      const slot = document.getElementById('listing-photos-slot');
+      const fresh = new DOMParser().parseFromString(html, 'text/html').getElementById('listing-photos-slot');
+      if (slot && fresh) slot.replaceWith(fresh);
+    }, replacementHtml);
+    await cards.nth(0).locator('[data-photo-move="1"]').click();
+    await expect.poll(() => postedOrders.length).toBe(5);
+    expect(postedOrders[4]).toBe('p2,p1,p3');
+    expect(await cardIds()).toEqual(['p2', 'p1', 'p3']);
+
+    expect(pageErrors).toEqual([]);
+  });
+});

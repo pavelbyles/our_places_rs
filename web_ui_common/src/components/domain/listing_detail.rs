@@ -1907,6 +1907,7 @@ mod concierge_addons_tests {
                 id: Uuid::now_v7(),
                 url: "https://storage.googleapis.com/b/listings/only.webp".to_string(),
                 name: Some("Pool".to_string()),
+                is_primary: false,
             }],
             host_name: None,
             rating_summary: None,

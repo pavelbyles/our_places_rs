@@ -111,6 +111,50 @@ pub struct RemoveForm {
     pub image_id: Uuid,
 }
 
+/// Photo-reorder form fields (comma-separated UUIDs in display order).
+#[derive(Deserialize)]
+pub struct ReorderForm {
+    /// Ordered photo UUIDs separated by commas.
+    #[serde(default)]
+    pub image_ids: String,
+}
+
+/// Set-primary photo form fields.
+#[derive(Deserialize)]
+pub struct PrimaryForm {
+    /// The photo to mark as primary.
+    pub image_id: Uuid,
+}
+
+/// Non-JS fallback single-step move form fields.
+#[derive(Deserialize)]
+pub struct MoveForm {
+    /// The photo to move.
+    pub image_id: Uuid,
+    /// Step direction (`-1` earlier, `1` later).
+    pub direction: i8,
+}
+
+/// Parses comma-separated photo UUIDs from [`ReorderForm`], rejecting invalid
+/// UUIDs and duplicate entries.
+pub fn parse_reorder_image_ids(raw: &str) -> std::result::Result<Vec<Uuid>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ids = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for part in trimmed.split(',') {
+        let token = part.trim();
+        let uuid = Uuid::parse_str(token).map_err(|_| "Invalid photo ID.".to_string())?;
+        if !seen.insert(uuid) {
+            return Err("Duplicate photo IDs are not allowed.".to_string());
+        }
+        ids.push(uuid);
+    }
+    Ok(ids)
+}
+
 /// A listing's processed photos (empty if the listing cannot be read).
 pub async fn listing_photos(cx: &Cx, listing_id: Uuid) -> Vec<ListingImageResponse> {
     get_api_client(cx)
@@ -205,8 +249,10 @@ pub async fn photo_name_form(
     })
 }
 
-/// The photo grid with a remove button per photo. HTMX swaps it (outerHTML)
-/// after a removal, and ui.js re-reads it from the page after an upload.
+/// The photo grid with drag-and-drop reordering, accessible move buttons,
+/// primary selection, and remove/name controls per photo. HTMX swaps it
+/// (outerHTML) after removal or primary selection, and ui.js re-reads it
+/// after an upload.
 #[component]
 pub async fn photo_grid(
     cx: &Cx,
@@ -216,16 +262,26 @@ pub async fn photo_grid(
     name: String,
     /// Processed photos in display order.
     photos: Vec<ListingImageResponse>,
-    /// Why the last removal failed, if it did.
+    /// Why the last action failed, if it did.
     error: Option<String>,
 ) -> Result<impl View> {
     let remove = format!("/admin/listings/{listing_id}/images/remove");
+    let reorder = format!("/admin/listings/{listing_id}/images/order");
+    let set_primary = format!("/admin/listings/{listing_id}/images/primary");
+    let move_url = format!("/admin/listings/{listing_id}/images/move");
+    let total = photos.len();
     Ok(view! {
         <div
             id="listing-photos-slot"
-            data-photo-count=(photos.len().to_string())
+            data-photo-count=(total.to_string())
             class="space-y-3"
         >
+            <p
+                id="listing-photos-status"
+                role="status"
+                aria-live="polite"
+                class="sr-only"
+            ></p>
             if let Some(error) = error {
                 <p
                     role="alert"
@@ -239,12 +295,17 @@ pub async fn photo_grid(
             } else {
                 <ul
                     id="listing-photos"
+                    data-reorder-url=(reorder)
                     class="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-4"
                 >
                     for (i, photo) in photos.into_iter().enumerate() {
-                        <li data-photo=(photo.id.to_string()) class="relative min-w-0">
+                        <li
+                            data-photo=(photo.id.to_string())
+                            draggable="true"
+                            class="relative min-w-0 rounded-lg"
+                        >
                             // A fixed 4:3 frame: the image fills and is clipped
-                            // to it, so the name form below keeps its place.
+                            // to it, so the controls and name form below keep their place.
                             <div
                                 data-photo-frame=""
                                 class="aspect-[4/3] overflow-hidden rounded-lg bg-photo-placeholder"
@@ -255,7 +316,8 @@ pub async fn photo_grid(
                                         .name
                                         .clone()
                                         .unwrap_or_else(|| format!("{name}, photo {}", i + 1)),
-                                    sizes: Some("(min-width: 640px) 25vw, 50vw".to_string())
+                                    sizes: Some("(min-width: 640px) 25vw, 50vw".to_string()),
+                                    attrs: topcoat::view::attributes! { draggable="false" }
                                 )
                             </div>
                             <form
@@ -280,6 +342,86 @@ pub async fn photo_grid(
                                     "Remove"
                                 </button>
                             </form>
+                            <div
+                                class="mt-2 flex flex-wrap items-center justify-between gap-1.5"
+                            >
+                                <div class="flex min-w-0 items-center gap-1.5">
+                                    <span
+                                        data-photo-drag-handle=""
+                                        aria-hidden="true"
+                                        title="Drag to reorder"
+                                        class="inline-flex h-7 items-center rounded border border-border px-1.5 text-xs text-muted-foreground"
+                                    >
+                                        "⋮⋮"
+                                    </span>
+                                    if photo.is_primary {
+                                        <span
+                                            data-photo-primary-badge=""
+                                            class="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary"
+                                        >
+                                            "Primary"
+                                        </span>
+                                    } else {
+                                        <form
+                                            method="post"
+                                            action=(set_primary.clone())
+                                            hx-post=(set_primary.clone())
+                                            hx-target="#listing-photos-slot"
+                                            hx-swap="outerHTML"
+                                        >
+                                            <input
+                                                type="hidden"
+                                                name="image_id"
+                                                value=(photo.id.to_string())
+                                            />
+                                            <button
+                                                type="submit"
+                                                data-photo-set-primary=""
+                                                aria-label=(format!("Set photo {} as primary", i + 1))
+                                                class="h-7 rounded border border-border px-2 text-[11px] font-medium hover:bg-chip"
+                                            >
+                                                "Set primary"
+                                            </button>
+                                        </form>
+                                    }
+                                </div>
+                                <div class="flex items-center gap-1">
+                                    <form method="post" action=(move_url.clone())>
+                                        <input
+                                            type="hidden"
+                                            name="image_id"
+                                            value=(photo.id.to_string())
+                                        />
+                                        <input type="hidden" name="direction" value="-1" />
+                                        <button
+                                            type="submit"
+                                            data-photo-move="-1"
+                                            disabled=(i == 0)
+                                            aria-label=(format!("Move photo {} earlier", i + 1))
+                                            class="size-7 rounded border border-border text-xs disabled:opacity-40"
+                                        >
+                                            "←"
+                                        </button>
+                                    </form>
+                                    <form method="post" action=(move_url.clone())>
+                                        <input
+                                            type="hidden"
+                                            name="image_id"
+                                            value=(photo.id.to_string())
+                                        />
+                                        <input type="hidden" name="direction" value="1" />
+                                        <button
+                                            type="submit"
+                                            data-photo-move="1"
+                                            disabled=(i + 1 == total)
+                                            aria-label=(format!("Move photo {} later", i + 1))
+                                            class="size-7 rounded border border-border text-xs disabled:opacity-40"
+                                        >
+                                            "→"
+                                        </button>
+                                    </form>
+                                </div>
+                            </div>
                             photo_name_form(
                                 listing_id: listing_id,
                                 image_id: photo.id,
@@ -384,6 +526,172 @@ pub async fn name_image(
             error: error
         )
         if let Some(message) = message {
+            <div hx-swap-oob="beforeend:#toast-region">
+                toast(
+                    message: message,
+                    variant: ToastVariant::Success,
+                    attrs: topcoat::view::attributes! { data-toast-auto="" }
+                )
+            </div>
+        }
+    })
+}
+
+/// Persists a new display order for a listing's processed photos.
+#[page(POST "/admin/listings/{id}/images/order")]
+pub async fn reorder_images(
+    cx: &Cx,
+    /// The reorder form.
+    Form(form): Form<ReorderForm>,
+) -> Result<impl View> {
+    let user = host_or_admin(cx).await?;
+    let raw = id(cx);
+    Uuid::parse_str(raw).map_err(|_| not_found())?;
+    let listing = managed_listing(cx, &user, raw).await?;
+    let ids = parse_reorder_image_ids(&form.image_ids).map_err(|msg| {
+        tracing::warn!(listing_id = %listing.id, error = %msg, "invalid photo reorder payload");
+        web_client::app_error(msg)
+    })?;
+    let saved =
+        common::app_client::reorder_listing_images(listing.id, &ids, &service_token(cx, &user)?)
+            .await
+            .map_err(|e| {
+                tracing::warn!(listing_id = %listing.id, "photo reorder rejected: {e}");
+                web_client::app_error("The photo order could not be saved. Try again.")
+            })?;
+    tracing::info!(listing_id = %listing.id, count = saved.len(), "listing photos reordered");
+    if !topcoat::htmx::hx_request(cx) {
+        return Err(see_other(format!("/admin/listings/{}/edit", listing.id)).into());
+    }
+    let photos = listing_photos(cx, listing.id).await;
+    Ok(view! {
+        photo_grid(
+            listing_id: listing.id,
+            name: listing.name,
+            photos: photos,
+            error: None
+        )
+        <div hx-swap-oob="beforeend:#toast-region">
+            toast(
+                message: "Photo order saved".to_string(),
+                variant: ToastVariant::Success,
+                attrs: topcoat::view::attributes! { data-toast-auto="" }
+            )
+        </div>
+    })
+}
+
+/// Designates one processed photo as the listing's primary card image.
+#[page(POST "/admin/listings/{id}/images/primary")]
+pub async fn set_primary_image(
+    cx: &Cx,
+    /// The primary selection form.
+    Form(form): Form<PrimaryForm>,
+) -> Result<impl View> {
+    let user = host_or_admin(cx).await?;
+    let raw = id(cx);
+    Uuid::parse_str(raw).map_err(|_| not_found())?;
+    let listing = managed_listing(cx, &user, raw).await?;
+    let (error, notice) = match common::app_client::set_primary_listing_image(
+        listing.id,
+        form.image_id,
+        &service_token(cx, &user)?,
+    )
+    .await
+    {
+        Ok(()) => {
+            tracing::info!(listing_id = %listing.id, image_id = %form.image_id, "primary photo updated");
+            (None, Some("Primary photo updated".to_string()))
+        }
+        Err(e) => {
+            tracing::warn!(listing_id = %listing.id, image_id = %form.image_id, "set primary photo rejected: {e}");
+            (
+                Some("The primary photo could not be updated. Try again.".to_string()),
+                None,
+            )
+        }
+    };
+    if !topcoat::htmx::hx_request(cx) && error.is_none() {
+        return Err(see_other(format!("/admin/listings/{}/edit", listing.id)).into());
+    }
+    let photos = listing_photos(cx, listing.id).await;
+    Ok(view! {
+        photo_grid(
+            listing_id: listing.id,
+            name: listing.name,
+            photos: photos,
+            error: error
+        )
+        if let Some(message) = notice {
+            <div hx-swap-oob="beforeend:#toast-region">
+                toast(
+                    message: message,
+                    variant: ToastVariant::Success,
+                    attrs: topcoat::view::attributes! { data-toast-auto="" }
+                )
+            </div>
+        }
+    })
+}
+
+/// Non-JS progressive enhancement fallback that shifts one photo earlier or later.
+#[page(POST "/admin/listings/{id}/images/move")]
+pub async fn move_image(
+    cx: &Cx,
+    /// The move form.
+    Form(form): Form<MoveForm>,
+) -> Result<impl View> {
+    let user = host_or_admin(cx).await?;
+    let raw = id(cx);
+    Uuid::parse_str(raw).map_err(|_| not_found())?;
+    let listing = managed_listing(cx, &user, raw).await?;
+    let mut ids: Vec<Uuid> = listing_photos(cx, listing.id)
+        .await
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    let mut error = None;
+    let mut notice = None;
+    if let Some(pos) = ids.iter().position(|&pid| pid == form.image_id) {
+        let target = match form.direction {
+            -1 => pos.checked_sub(1),
+            1 => pos.checked_add(1).filter(|&next| next < ids.len()),
+            _ => None,
+        };
+        if let Some(other) = target {
+            ids.swap(pos, other);
+            match common::app_client::reorder_listing_images(
+                listing.id,
+                &ids,
+                &service_token(cx, &user)?,
+            )
+            .await
+            {
+                Ok(_) => {
+                    tracing::info!(listing_id = %listing.id, image_id = %form.image_id, direction = form.direction, "photo moved");
+                    notice = Some("Photo order saved".to_string());
+                }
+                Err(e) => {
+                    tracing::warn!(listing_id = %listing.id, "photo move rejected: {e}");
+                    error = Some("The photo order could not be saved. Try again.".to_string());
+                }
+            }
+        }
+    } else {
+        error = Some("The photo could not be found.".to_string());
+    }
+    if !topcoat::htmx::hx_request(cx) && error.is_none() {
+        return Err(see_other(format!("/admin/listings/{}/edit", listing.id)).into());
+    }
+    let photos = listing_photos(cx, listing.id).await;
+    Ok(view! {
+        photo_grid(
+            listing_id: listing.id,
+            name: listing.name,
+            photos: photos,
+            error: error
+        )
+        if let Some(message) = notice {
             <div hx-swap-oob="beforeend:#toast-region">
                 toast(
                     message: message,

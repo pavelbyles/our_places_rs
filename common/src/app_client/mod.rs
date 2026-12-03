@@ -110,8 +110,8 @@ pub use bookings::{
 pub use listings::{
     ListingSearchParams, ListingSearchRefusal, create_listing, create_price_override,
     delete_listing, delete_listing_image, delete_price_override, get_listing_by_id,
-    get_listing_by_id_at, get_price_overrides, rename_listing_image, search_listings,
-    search_listings_at, update_listing,
+    get_listing_by_id_at, get_price_overrides, rename_listing_image, reorder_listing_images,
+    search_listings, search_listings_at, set_primary_listing_image, update_listing,
 };
 pub use payouts::{get_host_payout_ledger, get_host_payout_summary, update_admin_payout_status};
 pub use promo::{

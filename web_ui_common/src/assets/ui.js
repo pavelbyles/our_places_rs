@@ -393,6 +393,317 @@
     setTimeout(poll, 2000);
   }
 
+  // --- Listing photo reordering (admin): event-delegated HTML5 drag-and-drop
+  // and accessible Move earlier/later buttons on #listing-photos. Uses
+  // moveBefore (with appendChild fallback) so unsaved name inputs keep focus
+  // and text, and rolls back DOM order if the server request fails.
+  var draggedPhotoCard = null;
+  var draggedPhotoList = null;
+  var dropTargetCard = null;
+  var lastPhotoPointerTarget = null;
+
+  function photoCards(list) {
+    return Array.prototype.filter.call(list.children, function (el) {
+      return el.matches && el.matches("li[data-photo]");
+    });
+  }
+
+  function reorderPhotoNodes(list, orderedCards) {
+    var canMoveBefore = typeof list.moveBefore === "function";
+    for (var i = 0; i < orderedCards.length; i++) {
+      if (canMoveBefore) list.moveBefore(orderedCards[i], null);
+      else list.appendChild(orderedCards[i]);
+    }
+  }
+
+  function syncPhotoGridIndices(list) {
+    var cards = photoCards(list);
+    var total = cards.length;
+    for (var i = 0; i < total; i++) {
+      var card = cards[i];
+      var idxInput = card.querySelector('input[name="index"]');
+      if (idxInput) idxInput.value = String(i);
+      var nameInput = card.querySelector('input[name="name"]');
+      if (nameInput) nameInput.placeholder = "Photo " + (i + 1);
+      var nameLabel = card.querySelector("[data-photo-name-form] label");
+      if (nameLabel) nameLabel.textContent = "Name for Photo " + (i + 1);
+      var earlierBtn = card.querySelector('[data-photo-move="-1"]');
+      if (earlierBtn) {
+        earlierBtn.disabled = i === 0;
+        earlierBtn.setAttribute(
+          "aria-label",
+          "Move photo " + (i + 1) + " earlier",
+        );
+      }
+      var laterBtn = card.querySelector('[data-photo-move="1"]');
+      if (laterBtn) {
+        laterBtn.disabled = i + 1 === total;
+        laterBtn.setAttribute(
+          "aria-label",
+          "Move photo " + (i + 1) + " later",
+        );
+      }
+      var removeBtn = card.querySelector('button[aria-label^="Remove photo "]');
+      if (removeBtn) {
+        removeBtn.setAttribute("aria-label", "Remove photo " + (i + 1));
+      }
+      var primaryBtn = card.querySelector("[data-photo-set-primary]");
+      if (primaryBtn) {
+        primaryBtn.setAttribute(
+          "aria-label",
+          "Set photo " + (i + 1) + " as primary",
+        );
+      }
+    }
+  }
+
+  function announcePhotoOrder(list, text) {
+    var slot = list.closest("#listing-photos-slot");
+    var status = (slot || document).querySelector("#listing-photos-status");
+    if (!status) return;
+    status.textContent = "";
+    status.textContent = text;
+  }
+
+  function clearPhotoDragState() {
+    if (draggedPhotoCard) draggedPhotoCard.removeAttribute("data-dragging");
+    if (dropTargetCard) dropTargetCard.removeAttribute("data-drop-target");
+    if (draggedPhotoList) {
+      draggedPhotoList.removeAttribute("data-photo-dragging");
+      var stale = draggedPhotoList.querySelectorAll(
+        "[data-dragging], [data-drop-target]",
+      );
+      for (var i = 0; i < stale.length; i++) {
+        stale[i].removeAttribute("data-dragging");
+        stale[i].removeAttribute("data-drop-target");
+      }
+    }
+    draggedPhotoCard = null;
+    draggedPhotoList = null;
+    dropTargetCard = null;
+  }
+
+  function commitPhotoOrder(list, nextCards, movedCard, focusDir) {
+    var previousCards = photoCards(list);
+    if (!list._lastConfirmedPhotoOrder) {
+      list._lastConfirmedPhotoOrder = previousCards.slice();
+    }
+    reorderPhotoNodes(list, nextCards);
+    syncPhotoGridIndices(list);
+
+    if (focusDir === -1 || focusDir === 1) {
+      var preferred = movedCard.querySelector(
+        '[data-photo-move="' + focusDir + '"]',
+      );
+      var fallback = movedCard.querySelector(
+        '[data-photo-move="' + -focusDir + '"]',
+      );
+      var focusTarget =
+        preferred && !preferred.disabled ? preferred : fallback;
+      if (focusTarget && typeof focusTarget.focus === "function") {
+        focusTarget.focus({ preventScroll: true });
+      }
+    }
+
+    var newIndex = nextCards.indexOf(movedCard);
+    var nameInput = movedCard.querySelector('input[name="name"]');
+    var rawName = nameInput ? nameInput.value.trim() : "";
+    var label = rawName || "Photo " + (newIndex + 1);
+    announcePhotoOrder(
+      list,
+      "Moved " +
+        label +
+        " to position " +
+        (newIndex + 1) +
+        " of " +
+        nextCards.length +
+        ".",
+    );
+
+    var url = list.getAttribute("data-reorder-url");
+    if (!url) return;
+    var seq = (list._photoReorderSeq || 0) + 1;
+    list._photoReorderSeq = seq;
+    var ids = nextCards
+      .map(function (c) {
+        return c.getAttribute("data-photo");
+      })
+      .filter(Boolean);
+    var body = new URLSearchParams();
+    body.set("image_ids", ids.join(","));
+
+    fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "HX-Request": "true",
+      },
+      body: body.toString(),
+    })
+      .then(function (res) {
+        if (!res.ok) throw new Error("reorder failed");
+        list._lastConfirmedPhotoOrder = nextCards.slice();
+        if (seq === list._photoReorderSeq) {
+          showToast({ message: "Photo order saved", variant: "success" });
+        }
+      })
+      .catch(function () {
+        if (seq !== list._photoReorderSeq) return;
+        var rollback = (list._lastConfirmedPhotoOrder || previousCards).filter(
+          function (c) {
+            return c.isConnected;
+          },
+        );
+        reorderPhotoNodes(list, rollback);
+        syncPhotoGridIndices(list);
+        announcePhotoOrder(
+          list,
+          "Could not save photo order. Restored previous order.",
+        );
+        showToast({
+          message: "Could not save photo order. Try again.",
+          variant: "error",
+        });
+      });
+  }
+
+  document.addEventListener("pointerdown", function (event) {
+    lastPhotoPointerTarget = event.target instanceof Element ? event.target : null;
+  });
+
+  document.addEventListener("mousedown", function (event) {
+    lastPhotoPointerTarget = event.target instanceof Element ? event.target : null;
+  });
+
+  document.addEventListener("dragstart", function (event) {
+    var target = event.target instanceof Element ? event.target : null;
+    var card = target && target.closest("#listing-photos > li[data-photo]");
+    if (!card) return;
+    if (
+      lastPhotoPointerTarget &&
+      lastPhotoPointerTarget.closest("input, textarea, select, button")
+    ) {
+      event.preventDefault();
+      return;
+    }
+    var list = card.closest("#listing-photos");
+    if (!list || photoCards(list).length <= 1) {
+      event.preventDefault();
+      return;
+    }
+    draggedPhotoCard = card;
+    draggedPhotoList = list;
+    card.setAttribute("data-dragging", "");
+    list.setAttribute("data-photo-dragging", "");
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData(
+        "text/plain",
+        card.getAttribute("data-photo") || "",
+      );
+    }
+  });
+
+  function handlePhotoDragOver(event) {
+    if (!draggedPhotoCard || !draggedPhotoList) return;
+    var target = event.target instanceof Element ? event.target : null;
+    var overCard = target && target.closest("#listing-photos > li[data-photo]");
+    if (!overCard || overCard.closest("#listing-photos") !== draggedPhotoList) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    if (overCard === draggedPhotoCard) {
+      if (dropTargetCard) {
+        dropTargetCard.removeAttribute("data-drop-target");
+        dropTargetCard = null;
+      }
+      return;
+    }
+    if (dropTargetCard && dropTargetCard !== overCard) {
+      dropTargetCard.removeAttribute("data-drop-target");
+    }
+    var cards = photoCards(draggedPhotoList);
+    var dragIdx = cards.indexOf(draggedPhotoCard);
+    var overIdx = cards.indexOf(overCard);
+    dropTargetCard = overCard;
+    overCard.setAttribute(
+      "data-drop-target",
+      dragIdx < overIdx ? "after" : "before",
+    );
+  }
+
+  document.addEventListener("dragenter", handlePhotoDragOver);
+  document.addEventListener("dragover", handlePhotoDragOver);
+
+  document.addEventListener("dragleave", function (event) {
+    if (!dropTargetCard) return;
+    if (
+      event.relatedTarget instanceof Node &&
+      dropTargetCard.contains(event.relatedTarget)
+    ) {
+      return;
+    }
+    if (event.target === dropTargetCard || dropTargetCard.contains(event.target)) {
+      dropTargetCard.removeAttribute("data-drop-target");
+      dropTargetCard = null;
+    }
+  });
+
+  document.addEventListener("drop", function (event) {
+    if (!draggedPhotoCard || !draggedPhotoList) return;
+    var target = event.target instanceof Element ? event.target : null;
+    var targetCard =
+      (target && target.closest("#listing-photos > li[data-photo]")) ||
+      dropTargetCard;
+    var list = draggedPhotoList;
+    var moved = draggedPhotoCard;
+    if (!targetCard || targetCard.closest("#listing-photos") !== list) {
+      clearPhotoDragState();
+      return;
+    }
+    event.preventDefault();
+    clearPhotoDragState();
+    if (targetCard === moved) return;
+    var cards = photoCards(list);
+    var dragIdx = cards.indexOf(moved);
+    var targetIdx = cards.indexOf(targetCard);
+    if (dragIdx === -1 || targetIdx === -1 || dragIdx === targetIdx) return;
+    var nextCards = cards.filter(function (c) {
+      return c !== moved;
+    });
+    var insertAt =
+      nextCards.indexOf(targetCard) + (dragIdx < targetIdx ? 1 : 0);
+    nextCards.splice(insertAt, 0, moved);
+    commitPhotoOrder(list, nextCards, moved, null);
+  });
+
+  document.addEventListener("dragend", function () {
+    clearPhotoDragState();
+  });
+
+  document.addEventListener("click", function (event) {
+    var target = event.target instanceof Element ? event.target : null;
+    var moveBtn = target && target.closest("#listing-photos [data-photo-move]");
+    if (!moveBtn) return;
+    event.preventDefault();
+    if (moveBtn.disabled) return;
+    var list = moveBtn.closest("#listing-photos");
+    var card = moveBtn.closest("li[data-photo]");
+    var dir = Number(moveBtn.getAttribute("data-photo-move"));
+    if (!list || !card || (dir !== -1 && dir !== 1)) return;
+    var cards = photoCards(list);
+    var fromIdx = cards.indexOf(card);
+    var toIdx = fromIdx + dir;
+    if (fromIdx === -1 || toIdx < 0 || toIdx >= cards.length) return;
+    var nextCards = cards.slice();
+    var swapped = nextCards[toIdx];
+    nextCards[toIdx] = nextCards[fromIdx];
+    nextCards[fromIdx] = swapped;
+    commitPhotoOrder(list, nextCards, card, dir);
+  });
+
   // Clear a form after htmx submits it successfully (e.g. the message box).
   document.addEventListener("htmx:afterRequest", function (event) {
     var form = event.target instanceof HTMLFormElement ? event.target : null;

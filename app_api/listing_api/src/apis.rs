@@ -1031,6 +1031,95 @@ async fn rename_listing_image(
     Ok(HttpResponse::Ok().json(serde_json::json!({ "id": image_id, "name": name })))
 }
 
+#[tracing::instrument(skip(claims, pool, body))]
+#[utoipa::path(
+    put,
+    path = "/api/v1/listings/{id}/images/order",
+    tag = "listings",
+    params(
+        ("id" = String, Path, description = "Listing UUID")
+    ),
+    request_body = common::models::ReorderListingImagesRequest,
+    responses(
+        (status = 200, description = "Photos reordered; returns final ordered photo IDs", body = common::models::ReorderListingImagesRequest),
+        (status = 400, description = "INVALID_PHOTO_ORDER: duplicate photo IDs"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Listing or photo ID not found on this listing"),
+        (status = 500, description = "Internal server error")
+    )
+)]
+async fn reorder_listing_images(
+    claims: Claims,
+    pool: web::Data<PgPool>,
+    path: web::Path<Uuid>,
+    body: web::Json<common::models::ReorderListingImagesRequest>,
+) -> Result<impl Responder, ApiError> {
+    let listing_id = path.into_inner();
+    authz::require_listing_manager(pool.get_ref(), &claims, listing_id, "reorder_images").await?;
+    let mut seen = std::collections::HashSet::with_capacity(body.image_ids.len());
+    if body.image_ids.iter().any(|id| !seen.insert(*id)) {
+        tracing::warn!(%listing_id, "duplicate photo IDs in reorder request");
+        let mut errors = validator::ValidationErrors::new();
+        errors.add(
+            "image_ids",
+            validator::ValidationError::new("INVALID_PHOTO_ORDER")
+                .with_message("Duplicate photo IDs are not allowed.".into()),
+        );
+        return Err(ApiError::ValidationError(errors));
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Database(e.into()))?;
+    let final_order =
+        db_listing::reorder_listing_images(&mut tx, listing_id, &body.image_ids).await?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Database(e.into()))?;
+    tracing::info!(%listing_id, count = final_order.len(), "listing photos reordered");
+    Ok(
+        HttpResponse::Ok().json(common::models::ReorderListingImagesRequest {
+            image_ids: final_order,
+        }),
+    )
+}
+
+#[tracing::instrument(skip(claims, pool))]
+#[utoipa::path(
+    put,
+    path = "/api/v1/listings/{id}/images/{image_id}/primary",
+    tag = "listings",
+    params(
+        ("id" = String, Path, description = "Listing UUID"),
+        ("image_id" = String, Path, description = "Photo UUID (the original upload, not a resized variant)")
+    ),
+    responses(
+        (status = 204, description = "Primary listing photo updated"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Photo not found on this listing"),
+        (status = 500, description = "Internal server error")
+    )
+)]
+async fn set_primary_listing_image(
+    claims: Claims,
+    pool: web::Data<PgPool>,
+    path: web::Path<(Uuid, Uuid)>,
+) -> Result<impl Responder, ApiError> {
+    let (listing_id, image_id) = path.into_inner();
+    authz::require_listing_manager(pool.get_ref(), &claims, listing_id, "set_primary_image")
+        .await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Database(e.into()))?;
+    db_listing::set_primary_listing_image(&mut tx, listing_id, image_id).await?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Database(e.into()))?;
+    tracing::info!(%listing_id, %image_id, "listing primary photo updated");
+    Ok(HttpResponse::NoContent().finish())
+}
+
 /// Registers the listing routes.
 pub fn configure_routes(cfg: &mut web::ServiceConfig) {
     #[derive(OpenApi)]
@@ -1045,6 +1134,8 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             presign_batch,
             delete_listing_image,
             rename_listing_image,
+            reorder_listing_images,
+            set_primary_listing_image,
             crate::reviews::get_review_token_info,
             crate::reviews::submit_review,
             crate::reviews::submit_host_reply,
@@ -1090,6 +1181,7 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 common::models::ImagePresignRequest,
                 common::models::ImagePresignResponse,
                 common::models::PendingImageMetadata,
+                common::models::ReorderListingImagesRequest,
                 common::models::ReviewTokenInfoResponse,
                 common::models::NewReviewRequest,
                 common::models::HostReplyRequest,
@@ -1170,6 +1262,18 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 "/{id}/images/presign",
                 web::post()
                     .to(presign_batch)
+                    .wrap(from_fn(content_negotiation_middleware)),
+            )
+            .route(
+                "/{id}/images/order",
+                web::put()
+                    .to(reorder_listing_images)
+                    .wrap(from_fn(content_negotiation_middleware)),
+            )
+            .route(
+                "/{id}/images/{image_id}/primary",
+                web::put()
+                    .to(set_primary_listing_image)
                     .wrap(from_fn(content_negotiation_middleware)),
             )
             .route(

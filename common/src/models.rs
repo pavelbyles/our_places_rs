@@ -424,6 +424,9 @@ pub struct ListingImageResponse {
     /// The host's name for the photo; `None` shows "Photo N".
     #[serde(default)]
     pub name: Option<String>,
+    /// Whether this photo is the listing's primary card image.
+    #[serde(default)]
+    pub is_primary: bool,
 }
 
 /// Renames a listing photo; `None` or blank clears the name.
@@ -432,6 +435,13 @@ pub struct RenameListingImageRequest {
     /// The new name, up to 80 characters.
     #[serde(default)]
     pub name: Option<String>,
+}
+
+/// Ordered list of processed parent photo IDs for a listing.
+#[derive(Debug, Serialize, Deserialize, Clone, ToSchema, PartialEq, Eq, Default)]
+pub struct ReorderListingImagesRequest {
+    /// Photo IDs in their desired display order.
+    pub image_ids: Vec<Uuid>,
 }
 
 /// Detailed listing view incorporating images and host information.
