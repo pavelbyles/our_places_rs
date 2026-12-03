@@ -61,7 +61,7 @@ Task 4 (ui.js DnD/move + CSS + ui-js E2E) ─────┴──► Task 5 (we
   - **Verification Command:** `cargo test -p db_core listing::tests:: && cargo sqlx prepare --workspace --check && SQLX_OFFLINE=true cargo clippy -p db_core --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p db_core --all-features -- -D missing_docs`
   - **Dependencies:** Task 1
 
-- [ ] **Task 3: Listing API Image Order/Primary Endpoints & Client (`app_api/listing_api`, `common`)**
+- [x] **Task 3: Listing API Image Order/Primary Endpoints & Client (`app_api/listing_api`, `common`)**
   - **Scope:** M
   - **Description:** Add `PUT /api/v1/listings/{id}/images/order` (`reorder_listing_images`) and `PUT /api/v1/listings/{id}/images/{image_id}/primary` (`set_primary_listing_image`) in `app_api/listing_api/src/apis.rs`. Both require `Claims` + `authz::require_listing_manager(pool.get_ref(), &claims, listing_id, ...).await?` and execute their `db_core` function inside a transaction. In `reorder_listing_images`, reject duplicate `image_ids` with `400 Bad Request` (`ApiError::ValidationError` with code `"INVALID_PHOTO_ORDER"`) and return `200 OK` `{ "image_ids": final_order }`. In `set_primary_listing_image`, return `204 No Content`. Register `/{id}/images/order` **before** `/{id}/images/{image_id}` in `configure_routes`, and register both handlers plus `common::models::ReorderListingImagesRequest` in `ApiDoc`. Add documented `pub async fn reorder_listing_images(listing_id: Uuid, image_ids: &[Uuid], user_jwt: &str) -> Result<Vec<Uuid>>` and `pub async fn set_primary_listing_image(listing_id: Uuid, image_id: Uuid, user_jwt: &str) -> Result<()>` in `common/src/app_client/listings.rs` and re-export in `common/src/app_client/mod.rs`. Add both routes to `writes(listing)` in `app_api/listing_api/src/authz_tests.rs` and add integration tests in `app_api/listing_api/src/apis_test.rs` verifying `200`/`204`, `400` (`INVALID_PHOTO_ORDER`), `404` unknown/cross-listing ID, `GET /api/v1/listings/{id}` photo order and `is_primary`, and `GET /api/v1/listings` `primary_image_url`.
   - **Files Touched:**
@@ -71,9 +71,9 @@ Task 4 (ui.js DnD/move + CSS + ui-js E2E) ─────┴──► Task 5 (we
     - `common/src/app_client/listings.rs`
     - `common/src/app_client/mod.rs`
   - **Acceptance Criteria:**
-    - [ ] `PUT /api/v1/listings/{id}/images/order` returns `200 OK` `{ "image_ids": [...] }`, `400` (`INVALID_PHOTO_ORDER`) on duplicate IDs, `401` unauthenticated, `403` for Staff/Guest, and `404` for non-owning Host or unknown/cross-listing photo ID.
-    - [ ] `PUT /api/v1/listings/{id}/images/{image_id}/primary` returns `204 No Content`, updates `is_primary` on `GET /api/v1/listings/{id}` and `primary_image_url` on `GET /api/v1/listings` without altering `display_order`, and enforces the same authz/404 matrix.
-    - [ ] `common::app_client::{reorder_listing_images, set_primary_listing_image}` are documented and re-exported.
+    - [x] `PUT /api/v1/listings/{id}/images/order` returns `200 OK` `{ "image_ids": [...] }`, `400` (`INVALID_PHOTO_ORDER`) on duplicate IDs, `401` unauthenticated, `403` for Staff/Guest, and `404` for non-owning Host or unknown/cross-listing photo ID.
+    - [x] `PUT /api/v1/listings/{id}/images/{image_id}/primary` returns `204 No Content`, updates `is_primary` on `GET /api/v1/listings/{id}` and `primary_image_url` on `GET /api/v1/listings` without altering `display_order`, and enforces the same authz/404 matrix.
+    - [x] `common::app_client::{reorder_listing_images, set_primary_listing_image}` are documented and re-exported.
   - **Verification Command:** `cargo test -p listing_api && cargo test -p common && SQLX_OFFLINE=true cargo clippy -p listing_api -p common --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p listing_api -p common --all-features -- -D missing_docs`
   - **Dependencies:** Task 2
 

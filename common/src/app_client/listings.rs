@@ -390,6 +390,76 @@ pub async fn rename_listing_image(
     Ok(())
 }
 
+/// Reorders processed parent photos on a listing and returns the final order.
+pub async fn reorder_listing_images(
+    listing_id: Uuid,
+    image_ids: &[Uuid],
+    user_jwt: &str,
+) -> Result<Vec<Uuid>> {
+    let api_url = listing_api_url();
+    let audience = listing_api_audience();
+    let url = format!("{}/api/v1/listings/{}/images/order", api_url, listing_id);
+
+    let res = get_client()
+        .user_request(reqwest::Method::PUT, &url, &audience, Some(user_jwt))
+        .await?
+        .json(&crate::models::ReorderListingImagesRequest {
+            image_ids: image_ids.to_vec(),
+        })
+        .send()
+        .await
+        .context("Failed to connect to listing service")?;
+
+    if !res.status().is_success() {
+        let status = res.status();
+        let err_text = res.text().await.unwrap_or_default();
+        bail!(
+            "Failed to reorder listing images ({}): {}",
+            status,
+            err_text
+        );
+    }
+
+    let body = res
+        .json::<crate::models::ReorderListingImagesRequest>()
+        .await
+        .context("Failed to parse reorder listing images response")?;
+    Ok(body.image_ids)
+}
+
+/// Designates one processed parent photo on a listing as the primary image.
+pub async fn set_primary_listing_image(
+    listing_id: Uuid,
+    image_id: Uuid,
+    user_jwt: &str,
+) -> Result<()> {
+    let api_url = listing_api_url();
+    let audience = listing_api_audience();
+    let url = format!(
+        "{}/api/v1/listings/{}/images/{}/primary",
+        api_url, listing_id, image_id
+    );
+
+    let res = get_client()
+        .user_request(reqwest::Method::PUT, &url, &audience, Some(user_jwt))
+        .await?
+        .send()
+        .await
+        .context("Failed to connect to listing service")?;
+
+    if !res.status().is_success() {
+        let status = res.status();
+        let err_text = res.text().await.unwrap_or_default();
+        bail!(
+            "Failed to set primary listing image ({}): {}",
+            status,
+            err_text
+        );
+    }
+
+    Ok(())
+}
+
 /// Removes a price override from a listing.
 pub async fn delete_price_override(
     listing_id: Uuid,

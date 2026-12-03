@@ -2345,3 +2345,231 @@ mod last_modified_tests {
         assert_eq!(found[0].last_modified_at, Some(live.last_modified_at));
     }
 }
+
+#[actix_web::test]
+async fn listing_photo_reorder_and_primary_endpoints() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    let db_url = env::var(DATABASE_URL_ENV)?;
+    let test_db = TestPg::new(db_url, Path::new("../../db_core/migrations"));
+    let pool = test_db.get_pool().await;
+    let mut conn = pool.acquire().await?;
+    let host_id = create_test_user(&mut conn).await;
+    let staff_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO "user" (email, password_hash, first_name, last_name, slug, roles, is_active)
+           VALUES ('staff-' || gen_random_uuid() || '@example.com', 'x', 'Staff', 'User',
+                   's-' || replace(gen_random_uuid()::text, '-', ''), ARRAY['staff']::user_role[], TRUE)
+           RETURNING id"#,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+
+    let make_listing = |name: &str| NewListing {
+        name: name.to_string(),
+        user_id: host_id,
+        description: None,
+        listing_structure_id: 5,
+        country: "Jamaica".to_string(),
+        price_per_night: Some(dec!(300.00)),
+        weekly_discount_percentage: None,
+        monthly_discount_percentage: None,
+        max_guests: 4,
+        bedrooms: 2,
+        beds: 2,
+        full_bathrooms: 2,
+        half_bathrooms: 0,
+        square_meters: None,
+        latitude: None,
+        longitude: None,
+        listing_details: None,
+        city: Some("Ocho Rios".to_string()),
+        base_currency: "USD".to_string(),
+        minimum_stay: 1,
+        days_between_bookings: 0,
+        commission_pct: Some(dec!(0.0000)),
+        cleaning_fee: None,
+        damage_deposit: None,
+        guests_included: None,
+        extra_guest_fee: None,
+        is_active: true,
+        location_privacy: None,
+    };
+    let listing =
+        db_listing::create_listing(&mut *conn, &make_listing("Photo Order Villa")).await?;
+    let other_listing =
+        db_listing::create_listing(&mut *conn, &make_listing("Other Villa")).await?;
+
+    let mut photo_ids = Vec::new();
+    for i in 0..3 {
+        let pid: Uuid = sqlx::query_scalar(
+            "INSERT INTO listing_image (listing_id, client_file_id, status, upload_url, display_order, is_primary, name)
+             VALUES ($1, $2, 'Processed', $3, $4, $5, $6)
+             RETURNING id",
+        )
+        .bind(listing.id)
+        .bind(i.to_string())
+        .bind(format!("https://cdn.test/raw-{i}.webp"))
+        .bind(i)
+        .bind(i == 0)
+        .bind(format!("Photo {i}"))
+        .fetch_one(&mut *conn)
+        .await?;
+        sqlx::query(
+            "INSERT INTO listing_image (listing_id, parent_id, client_file_id, resolution, status, upload_url)
+             VALUES ($1, $2, $3, 'Thumbnail400w', 'Processed', $4)",
+        )
+        .bind(listing.id)
+        .bind(pid)
+        .bind(i.to_string())
+        .bind(format!("https://cdn.test/thumb-{i}.webp"))
+        .execute(&mut *conn)
+        .await?;
+        photo_ids.push(pid);
+    }
+    let (p0, p1, p2) = (photo_ids[0], photo_ids[1], photo_ids[2]);
+    let other_photo: Uuid = sqlx::query_scalar(
+        "INSERT INTO listing_image (listing_id, client_file_id, status, upload_url, display_order, is_primary)
+         VALUES ($1, '0', 'Processed', 'https://cdn.test/other.webp', 0, TRUE)
+         RETURNING id",
+    )
+    .bind(other_listing.id)
+    .fetch_one(&mut *conn)
+    .await?;
+
+    let app = test::init_service(
+        App::new()
+            .app_data(crate::location_key::test_key_data())
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(get_test_settings()))
+            .configure(configure_routes),
+    )
+    .await;
+
+    let host_auth = (
+        "Authorization",
+        format!("Bearer {}", api_core::auth::generate_test_jwt(host_id)),
+    );
+    let staff_auth = (
+        "Authorization",
+        format!("Bearer {}", api_core::auth::generate_test_jwt(staff_id)),
+    );
+    let order_uri = format!("/api/v1/listings/{}/images/order", listing.id);
+    let primary_uri = format!("/api/v1/listings/{}/images/{}/primary", listing.id, p1);
+
+    // 403 for Staff
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::put()
+            .uri(&order_uri)
+            .insert_header(staff_auth.clone())
+            .set_json(serde_json::json!({ "image_ids": [p2, p0, p1] }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), actix_web::http::StatusCode::FORBIDDEN);
+
+    // 400 INVALID_PHOTO_ORDER on duplicates
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::put()
+            .uri(&order_uri)
+            .insert_header(host_auth.clone())
+            .set_json(serde_json::json!({ "image_ids": [p0, p0] }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), actix_web::http::StatusCode::BAD_REQUEST);
+    let err_body = String::from_utf8(test::read_body(resp).await.to_vec())?;
+    assert!(err_body.contains("INVALID_PHOTO_ORDER"), "{err_body}");
+
+    // 404 on cross-listing ID
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::put()
+            .uri(&order_uri)
+            .insert_header(host_auth.clone())
+            .set_json(serde_json::json!({ "image_ids": [p0, other_photo] }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), actix_web::http::StatusCode::NOT_FOUND);
+
+    // 200 OK reorder -> p0 keeps is_primary = true
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::put()
+            .uri(&order_uri)
+            .insert_header(host_auth.clone())
+            .set_json(serde_json::json!({ "image_ids": [p2, p0, p1] }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), actix_web::http::StatusCode::OK);
+    let reordered: common::models::ReorderListingImagesRequest = test::read_body_json(resp).await;
+    assert_eq!(reordered.image_ids, vec![p2, p0, p1]);
+
+    let details: common::models::ListingDetails = test::call_and_read_body_json(
+        &app,
+        test::TestRequest::get()
+            .uri(&format!("/api/v1/listings/{}", listing.id))
+            .to_request(),
+    )
+    .await;
+    let got_ids: Vec<Uuid> = details.images.iter().map(|img| img.id).collect();
+    assert_eq!(got_ids, vec![p2, p0, p1]);
+    assert!(!details.images[0].is_primary);
+    assert!(details.images[1].is_primary);
+    assert!(!details.images[2].is_primary);
+
+    // 404 when setting primary on cross-listing photo
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::put()
+            .uri(&format!(
+                "/api/v1/listings/{}/images/{}/primary",
+                listing.id, other_photo
+            ))
+            .insert_header(host_auth.clone())
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), actix_web::http::StatusCode::NOT_FOUND);
+
+    // 204 No Content setting p1 as primary -> order stays [p2, p0, p1], search card uses thumb-1
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::put()
+            .uri(&primary_uri)
+            .insert_header(host_auth)
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status(), actix_web::http::StatusCode::NO_CONTENT);
+
+    let details_after: common::models::ListingDetails = test::call_and_read_body_json(
+        &app,
+        test::TestRequest::get()
+            .uri(&format!("/api/v1/listings/{}", listing.id))
+            .to_request(),
+    )
+    .await;
+    let got_ids_after: Vec<Uuid> = details_after.images.iter().map(|img| img.id).collect();
+    assert_eq!(got_ids_after, vec![p2, p0, p1]);
+    assert!(!details_after.images[0].is_primary);
+    assert!(!details_after.images[1].is_primary);
+    assert!(details_after.images[2].is_primary);
+
+    let search: Vec<ListingResponse> = test::call_and_read_body_json(
+        &app,
+        test::TestRequest::get()
+            .uri(&format!("/api/v1/listings?user_id={host_id}&per_page=100"))
+            .insert_header(("Accept", "application/json"))
+            .to_request(),
+    )
+    .await;
+    let found = search.into_iter().find(|l| l.id == listing.id);
+    assert_eq!(
+        found.and_then(|l| l.primary_image_url).as_deref(),
+        Some("https://cdn.test/thumb-1.webp")
+    );
+    Ok(())
+}

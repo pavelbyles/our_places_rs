@@ -96,6 +96,16 @@ fn writes(listing: Uuid) -> Vec<(Method, String, Option<serde_json::Value>)> {
             Some(serde_json::json!({ "name": "Pool deck" })),
         ),
         (
+            Method::PUT,
+            format!("/api/v1/listings/{listing}/images/order"),
+            Some(serde_json::json!({ "image_ids": [] })),
+        ),
+        (
+            Method::PUT,
+            format!("/api/v1/listings/{listing}/images/{some}/primary"),
+            None,
+        ),
+        (
             Method::POST,
             format!("/api/v1/listings/{listing}/price-overrides"),
             Some(serde_json::json!({
