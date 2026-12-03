@@ -106,16 +106,16 @@ Task 4 (ui.js DnD/move + CSS + ui-js E2E) ─────┴──► Task 5 (we
   - **Verification Command:** `topcoat fmt --check web_ui_admin/src/pages/listings/images.rs && cargo test -p web_ui_admin && SQLX_OFFLINE=true cargo clippy -p web_ui_admin --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p web_ui_admin --all-features -- -D missing_docs`
   - **Dependencies:** Task 1, Task 3, Task 4
 
-- [ ] **Task 6: Full-Stack Playwright E2E Coverage & Workspace Quality Gates (`playwright`, workspace)**
+- [x] **Task 6: Full-Stack Playwright E2E Coverage & Workspace Quality Gates (`playwright`, workspace)**
   - **Scope:** S
   - **Description:** Add end-to-end tests in `playwright/e2e/admin-portal/listing-images.spec.ts` using `createListingCopy()` + `psql` inserting 3 processed photos (with distinct names and `display_order` 0, 1, 2; photo 1 `is_primary = true`): (1) reorder via drag-and-drop (`dragTo`) and via `Move earlier`/`Move later` button, verify `#listing-photos-status` announcement, verify persistence across `page.reload()`, and verify `is_primary` remains on photo 1 after reordering; (2) click `Set primary` on a non-first photo, verify `"Primary"` badge moves without changing gallery order and persists across reload; (3) verify updated gallery order on `/admin/listings/{id}/preview` and on the guest portal (`http://localhost:3010/listings/{slug}`); and (4) verify a non-owning host receives `404` when posting to `/admin/listings/{id}/images/order` or `.../primary`. Run all `CONSTRAINTS.md` §2 Rust sanity gates and Playwright E2E gates.
   - **Files Touched:**
     - `playwright/e2e/admin-portal/listing-images.spec.ts`
   - **Acceptance Criteria:**
-    - [ ] Drag-and-drop and button reordering persist immediately across page reload without changing `is_primary`.
-    - [ ] Setting an independent primary photo persists across reload without altering `display_order`.
-    - [ ] Updated gallery order is reflected on admin preview and guest listing detail pages, and unauthorized hosts are blocked (`404`).
-    - [ ] All `CONSTRAINTS.md` §2 Rust sanity gates and Playwright E2E suites pass with zero regressions.
+    - [x] Drag-and-drop and button reordering persist immediately across page reload without changing `is_primary`.
+    - [x] Setting an independent primary photo persists across reload without altering `display_order`.
+    - [x] Updated gallery order is reflected on admin preview and guest listing detail pages, and unauthorized hosts are blocked (`404`).
+    - [x] All `CONSTRAINTS.md` §2 Rust sanity gates and Playwright E2E suites pass with zero regressions.
   - **Verification Command:**
     - *Rust Sanity Gate:* `cargo fmt --check && topcoat fmt --check web_ui_admin/src/pages/listings/images.rs && SQLX_OFFLINE=true cargo check --workspace --all-features --tests && SQLX_OFFLINE=true cargo clippy --workspace --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy --workspace --all-features -- -D missing_docs && ! git diff 9d29b482 -- app_api/ common/ db_core/ web_client/src web_ui_common/src web_ui_guest/src web_ui_admin/src | rg -q '^\+.*\.(unwrap|expect)\(' && cargo sqlx prepare --workspace --check && cargo test --verbose --workspace --exclude web_client --exclude web_ui_common --exclude web_ui_guest --exclude web_ui_admin && cargo test -p web_client -p web_ui_common -p web_ui_guest -p web_ui_admin --verbose`
     - *Playwright E2E Gate:* `devenv shell test-e2e --project=ui-js-chromium playwright/e2e/ui-js/ui-js.spec.ts && devenv shell test-e2e --project=admin-portal-chromium playwright/e2e/admin-portal/listing-images.spec.ts`
