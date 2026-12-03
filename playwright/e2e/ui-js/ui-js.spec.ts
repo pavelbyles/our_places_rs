@@ -383,3 +383,104 @@ test.describe('ui.js scoped lightbox and suite carousels', () => {
     await expect(page.locator('#hc-counter')).toHaveText('1 / 2');
   });
 });
+
+function buildPickerHtml(): string {
+  const options = Array.from({ length: 12 }, (_, i) => {
+    const id = `00000000-0000-7000-8000-0000000000${String(i + 1).padStart(2, '0')}`;
+    const label = i === 1 ? '<img src=x onerror=alert(1)>' : `Photo ${i + 1}`;
+    const thumb = i === 2 ? 'javascript:alert(1)' : i === 3 ? '//evil.test/x.png' : `/img/${i + 1}.webp`;
+    return `<button type="button" data-suite-photo-option="${id}" data-photo-label="${label.replace(/"/g, '&quot;')}" data-photo-thumb="${thumb}" aria-pressed="false">${label}</button>`;
+  }).join('');
+  const secondOptions = [1, 2].map((n) => {
+    const id = `00000000-0000-7000-8000-00000000000${n}`;
+    return `<button type="button" data-suite-photo-option="${id}" data-photo-label="Photo ${n}" data-photo-thumb="/img/${n}.webp" aria-pressed="false">Photo ${n}</button>`;
+  }).join('');
+  return `<html><body>
+    <div id="picker-1" data-suite-photo-picker data-max-photos="10">
+      <input type="hidden" name="suite_1_images" value='bad"id,unknown-id' data-suite-images-input />
+      <span data-suite-photo-count>0 / 10</span>
+      <p data-suite-selected-empty>No photos selected</p>
+      <ul data-suite-selected-list></ul>
+      <details><summary>Choose photos</summary>${options}</details>
+    </div>
+    <div id="picker-2" data-suite-photo-picker data-max-photos="10">
+      <input type="hidden" name="suite_2_images" value="" data-suite-images-input />
+      <span data-suite-photo-count>0 / 10</span>
+      <p data-suite-selected-empty>No photos selected</p>
+      <ul data-suite-selected-list></ul>
+      <details><summary>Choose photos</summary>${secondOptions}</details>
+    </div>
+  </body></html>`;
+}
+
+test.describe('ui.js admin suite photo picker', () => {
+  test('adds, reorders, removes, enforces 10-photo cap, supports cross-suite reuse, and sanitizes labels/urls', async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+    await page.goto('about:blank');
+    await page.setContent(buildPickerHtml());
+    await page.addScriptTag({ path: UI_JS });
+
+    const p1 = page.locator('#picker-1');
+    const p1Input = p1.locator('[data-suite-images-input]');
+    const p1Count = p1.locator('[data-suite-photo-count]');
+    const p1List = p1.locator('[data-suite-selected-list]');
+    const p1Opts = p1.locator('[data-suite-photo-option]');
+
+    await p1.locator('summary').click();
+
+    // Select photo 1, photo 2 (malicious label), photo 3 (javascript: thumb), photo 4 (//evil thumb)
+    await p1Opts.nth(0).click();
+    await p1Opts.nth(1).click();
+    await p1Opts.nth(2).click();
+    await p1Opts.nth(3).click();
+
+    const id1 = '00000000-0000-7000-8000-000000000001';
+    const id2 = '00000000-0000-7000-8000-000000000002';
+    const id3 = '00000000-0000-7000-8000-000000000003';
+    const id4 = '00000000-0000-7000-8000-000000000004';
+    await expect(p1Input).toHaveValue(`${id1},${id2},${id3},${id4}`);
+    await expect(p1Count).toHaveText('4 / 10');
+    await expect(p1Opts.nth(0)).toHaveAttribute('aria-pressed', 'true');
+    await expect(p1List.locator('[data-suite-selected-item]')).toHaveCount(4);
+    await expect(p1List.locator('[data-suite-selected-item]').nth(0).locator('[data-suite-cover-badge]')).toHaveText('Cover');
+    await expect(p1List.locator('[data-suite-selected-item]').nth(1).locator('[data-suite-cover-badge]')).toHaveCount(0);
+
+    // Malicious label rendered as text, untrusted thumb URLs not assigned
+    await expect(p1List.locator('[data-suite-selected-item]').nth(1)).toContainText('<img src=x onerror=alert(1)>');
+    expect(await p1List.locator('[data-suite-selected-item]').nth(2).locator('img').count()).toBe(0);
+    expect(await p1List.locator('[data-suite-selected-item]').nth(3).locator('img').count()).toBe(0);
+
+    // Move photo 2 left to index 0 -> becomes Cover, boundary disabled states update
+    const secondMoveLeft = p1List.locator('[data-suite-selected-item]').nth(1).locator('[data-suite-photo-move="-1"]');
+    await secondMoveLeft.click();
+    await expect(p1Input).toHaveValue(`${id2},${id1},${id3},${id4}`);
+    await expect(p1List.locator('[data-suite-selected-item]').nth(0).locator('[data-suite-cover-badge]')).toHaveText('Cover');
+    await expect(p1List.locator('[data-suite-selected-item]').nth(0).locator('[data-suite-photo-move="-1"]')).toBeDisabled();
+    await expect(p1List.locator('[data-suite-selected-item]').nth(3).locator('[data-suite-photo-move="1"]')).toBeDisabled();
+
+    // Remove photo 3
+    await p1List.locator('[data-suite-selected-item]').nth(2).locator('[data-suite-photo-remove]').click();
+    await expect(p1Input).toHaveValue(`${id2},${id1},${id4}`);
+    await expect(p1Count).toHaveText('3 / 10');
+
+    // Fill to 10-photo cap -> remaining unselected options disable; deselect re-enables
+    for (let idx = 4; idx < 11; idx++) {
+      await p1Opts.nth(idx).click();
+    }
+    await expect(p1Count).toHaveText('10 / 10');
+    await expect(p1Opts.nth(11)).toBeDisabled();
+    await p1Opts.nth(10).click(); // deselect
+    await expect(p1Count).toHaveText('9 / 10');
+    await expect(p1Opts.nth(11)).toBeEnabled();
+
+    // Second picker works independently and allows reusing id1
+    const p2 = page.locator('#picker-2');
+    await p2.locator('summary').click();
+    await p2.locator('[data-suite-photo-option]').nth(0).click();
+    await expect(p2.locator('[data-suite-images-input]')).toHaveValue(id1);
+    await expect(p2.locator('[data-suite-photo-count]')).toHaveText('1 / 10');
+
+    expect(pageErrors).toEqual([]);
+  });
+});

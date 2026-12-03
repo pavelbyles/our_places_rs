@@ -1241,6 +1241,232 @@
     if (amenities) addReorderButtons(amenities, "[data-amenity-slot]");
   }
 
+  // ----- Listing studio: multi-photo suite picker. Stores ordered UUIDs in
+  // the hidden [data-suite-images-input] CSV field and keeps the selected strip,
+  // option aria-pressed states, and max-photo cap in sync without innerHTML.
+  function isSafeThumbUrl(url) {
+    return (
+      typeof url === "string" &&
+      (/^https?:\/\//.test(url) || (url.startsWith("/") && !url.startsWith("//")))
+    );
+  }
+
+  function suitePickerOptions(picker) {
+    var byId = Object.create(null);
+    var buttons = picker.querySelectorAll("[data-suite-photo-option]");
+    for (var i = 0; i < buttons.length; i++) {
+      var id = buttons[i].getAttribute("data-suite-photo-option");
+      if (!id) continue;
+      byId[id] = {
+        button: buttons[i],
+        id: id,
+        label: buttons[i].getAttribute("data-photo-label") || id,
+        thumb: buttons[i].getAttribute("data-photo-thumb") || "",
+      };
+    }
+    return byId;
+  }
+
+  function suitePickerSelectedIds(picker, optionsById) {
+    var input = picker.querySelector("[data-suite-images-input]");
+    if (!input || !input.value) return [];
+    var seen = Object.create(null);
+    var ids = [];
+    input.value.split(",").forEach(function (raw) {
+      var id = raw.trim();
+      if (!id || seen[id] || !optionsById[id]) return;
+      seen[id] = true;
+      ids.push(id);
+    });
+    return ids;
+  }
+
+  function renderSuitePicker(picker, ids, optionsById, focusSpec) {
+    var max = Math.max(1, Number(picker.getAttribute("data-max-photos")) || 10);
+    var cleanIds = ids.slice(0, max);
+    var selectedSet = Object.create(null);
+    cleanIds.forEach(function (id) { selectedSet[id] = true; });
+
+    var input = picker.querySelector("[data-suite-images-input]");
+    if (input) input.value = cleanIds.join(",");
+
+    var count = picker.querySelector("[data-suite-photo-count]");
+    if (count) count.textContent = cleanIds.length + " / " + max;
+
+    var empty = picker.querySelector("[data-suite-selected-empty]");
+    if (empty) empty.hidden = cleanIds.length > 0;
+
+    var optionButtons = picker.querySelectorAll("[data-suite-photo-option]");
+    for (var i = 0; i < optionButtons.length; i++) {
+      var optId = optionButtons[i].getAttribute("data-suite-photo-option");
+      var pressed = Boolean(optId && selectedSet[optId]);
+      optionButtons[i].setAttribute("aria-pressed", pressed ? "true" : "false");
+      optionButtons[i].disabled = !pressed && cleanIds.length >= max;
+    }
+
+    var list = picker.querySelector("[data-suite-selected-list]");
+    if (!list) return;
+    var nodes = [];
+    var focusTarget = null;
+
+    cleanIds.forEach(function (id, index) {
+      var meta = optionsById[id];
+      if (!meta) return;
+
+      var li = document.createElement("li");
+      li.setAttribute("data-suite-selected-item", "");
+      li.setAttribute("data-photo-id", id);
+      li.className = "flex items-center gap-2 rounded-md border border-border bg-card p-1.5";
+
+      if (isSafeThumbUrl(meta.thumb)) {
+        var img = document.createElement("img");
+        img.src = meta.thumb;
+        img.alt = meta.label;
+        img.loading = "lazy";
+        img.className = "size-10 shrink-0 rounded object-cover bg-photo-placeholder";
+        li.appendChild(img);
+      }
+
+      var labelSpan = document.createElement("span");
+      labelSpan.className = "min-w-0 flex-1 truncate text-xs";
+      labelSpan.textContent = meta.label;
+      li.appendChild(labelSpan);
+
+      if (index === 0) {
+        var cover = document.createElement("span");
+        cover.setAttribute("data-suite-cover-badge", "");
+        cover.className = "shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary";
+        cover.textContent = "Cover";
+        li.appendChild(cover);
+      }
+
+      var moveLeft = document.createElement("button");
+      moveLeft.type = "button";
+      moveLeft.setAttribute("data-suite-photo-move", "-1");
+      moveLeft.setAttribute("data-photo-id", id);
+      moveLeft.setAttribute("aria-label", "Move " + meta.label + " earlier");
+      moveLeft.className = "size-7 shrink-0 rounded border border-border text-xs disabled:opacity-40";
+      moveLeft.textContent = "\u2190";
+      moveLeft.disabled = index === 0;
+      li.appendChild(moveLeft);
+
+      var moveRight = document.createElement("button");
+      moveRight.type = "button";
+      moveRight.setAttribute("data-suite-photo-move", "1");
+      moveRight.setAttribute("data-photo-id", id);
+      moveRight.setAttribute("aria-label", "Move " + meta.label + " later");
+      moveRight.className = "size-7 shrink-0 rounded border border-border text-xs disabled:opacity-40";
+      moveRight.textContent = "\u2192";
+      moveRight.disabled = index + 1 === cleanIds.length;
+      li.appendChild(moveRight);
+
+      var removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.setAttribute("data-suite-photo-remove", "");
+      removeBtn.setAttribute("data-photo-id", id);
+      removeBtn.setAttribute("aria-label", "Remove " + meta.label);
+      removeBtn.className = "size-7 shrink-0 rounded border border-border text-xs text-destructive";
+      removeBtn.textContent = "\u00d7";
+      li.appendChild(removeBtn);
+
+      if (focusSpec) {
+        if (focusSpec.kind === "move" && focusSpec.id === id) {
+          var preferred = focusSpec.dir < 0 ? moveLeft : moveRight;
+          var fallback = focusSpec.dir < 0 ? moveRight : moveLeft;
+          focusTarget = !preferred.disabled
+            ? preferred
+            : !fallback.disabled
+              ? fallback
+              : removeBtn;
+        } else if (focusSpec.kind === "remove" && focusSpec.index === index) {
+          focusTarget = removeBtn;
+        }
+      }
+
+      nodes.push(li);
+    });
+
+    list.replaceChildren.apply(list, nodes);
+
+    if (focusSpec) {
+      if (!focusTarget && focusSpec.kind === "remove" && nodes.length > 0) {
+        focusTarget = nodes[nodes.length - 1].querySelector("[data-suite-photo-remove]");
+      }
+      if (!focusTarget && focusSpec.kind === "remove") {
+        focusTarget = picker.querySelector("summary");
+      }
+      if (focusTarget && typeof focusTarget.focus === "function") {
+        focusTarget.focus();
+      }
+    }
+  }
+
+  document.addEventListener("click", function (event) {
+    var target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+
+    var optionBtn = target.closest("[data-suite-photo-option]");
+    if (optionBtn) {
+      var picker = optionBtn.closest("[data-suite-photo-picker]");
+      if (!picker) return;
+      var id = optionBtn.getAttribute("data-suite-photo-option");
+      if (!id) return;
+      var optionsById = suitePickerOptions(picker);
+      if (!optionsById[id]) return;
+      var max = Math.max(1, Number(picker.getAttribute("data-max-photos")) || 10);
+      var ids = suitePickerSelectedIds(picker, optionsById);
+      var existing = ids.indexOf(id);
+      if (existing !== -1) {
+        ids.splice(existing, 1);
+      } else if (ids.length < max) {
+        ids.push(id);
+      }
+      renderSuitePicker(picker, ids, optionsById, null);
+      return;
+    }
+
+    var moveBtn = target.closest("[data-suite-photo-move]");
+    if (moveBtn) {
+      var movePicker = moveBtn.closest("[data-suite-photo-picker]");
+      if (!movePicker) return;
+      var moveId = moveBtn.getAttribute("data-photo-id");
+      var dir = Number(moveBtn.getAttribute("data-suite-photo-move"));
+      if (!moveId || !Number.isFinite(dir)) return;
+      var moveOptions = suitePickerOptions(movePicker);
+      var moveIds = suitePickerSelectedIds(movePicker, moveOptions);
+      var fromIndex = moveIds.indexOf(moveId);
+      if (fromIndex === -1) return;
+      var toIndex = fromIndex + dir;
+      if (toIndex < 0 || toIndex >= moveIds.length) return;
+      var swapped = moveIds[toIndex];
+      moveIds[toIndex] = moveIds[fromIndex];
+      moveIds[fromIndex] = swapped;
+      renderSuitePicker(movePicker, moveIds, moveOptions, {
+        kind: "move",
+        id: moveId,
+        dir: dir,
+      });
+      return;
+    }
+
+    var removeBtn = target.closest("[data-suite-photo-remove]");
+    if (removeBtn) {
+      var removePicker = removeBtn.closest("[data-suite-photo-picker]");
+      if (!removePicker) return;
+      var removeId = removeBtn.getAttribute("data-photo-id");
+      if (!removeId) return;
+      var removeOptions = suitePickerOptions(removePicker);
+      var removeIds = suitePickerSelectedIds(removePicker, removeOptions);
+      var idx = removeIds.indexOf(removeId);
+      if (idx === -1) return;
+      removeIds.splice(idx, 1);
+      renderSuitePicker(removePicker, removeIds, removeOptions, {
+        kind: "remove",
+        index: idx,
+      });
+    }
+  });
+
   // --- Maps (spec 103 §1.11): nothing map-related is requested until a
   // [data-map] container is within 200px of the viewport. Then the
   // stylesheet, pmtiles.js and map.js load once per page, and map.js builds

@@ -73,16 +73,16 @@ Task 2 (ui.js carousel/lightbox) ─┼─► Task 3 (suite_card + SSR)  │
   - **Verification Command:** `topcoat fmt --check web_ui_common/src/components/suite_card.rs web_ui_common/src/components/domain/listing_detail.rs && cargo test -p web_ui_common -p web_ui_guest && SQLX_OFFLINE=true cargo clippy -p web_ui_common -p web_ui_guest --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p web_ui_common -p web_ui_guest --all-features -- -D missing_docs`
   - **Dependencies:** Task 1, Task 2
 
-- [ ] **Task 4: Admin Suite Photo Picker Client Logic (`web_ui_common`, `playwright/ui-js`)**
+- [x] **Task 4: Admin Suite Photo Picker Client Logic (`web_ui_common`, `playwright/ui-js`)**
   - **Scope:** S
   - **Description:** Add delegated `[data-suite-photo-picker]` click handlers to `web_ui_common/src/assets/ui.js` (strict CSP, zero inline handlers, zero `innerHTML`, zero `querySelector` string interpolation with photo IDs — build an option lookup map by iterating `picker.querySelectorAll("[data-suite-photo-option]")` and reading `getAttribute`). Support toggling `[data-suite-photo-option]` photos up to `data-max-photos` (`10`), reordering via `[data-suite-photo-move="-1"|"1"]` with bounds checking on `targetIndex` (keeping `"Cover"` badge on index 0 and disabling boundary arrows), removing via `[data-suite-photo-remove]`, filtering selected IDs against present option keys, validating `thumbUrl` scheme (`https://`, `http://`, or `/` excluding protocol-relative `//`) before setting `img.src`, setting `btn.type = "button"` on all created move/remove buttons, rebuilding `[data-suite-selected-list]` via `replaceChildren()` + `createElement` + `textContent`, restoring keyboard focus after move/remove, and syncing `[data-suite-images-input]` CSV, `[data-suite-photo-count]` (`N / 10`), `aria-pressed`, and unselected option `disabled` state at cap. Expand `playwright/e2e/ui-js/ui-js.spec.ts` covering add/remove/reorder, 10/10 cap disable & deselect re-enable, two independent pickers on one page (cross-suite reuse), malformed/unknown initial CSV IDs without `DOMException`, and HTML-like photo labels rendered safely as text.
   - **Files Touched:**
     - `web_ui_common/src/assets/ui.js`
     - `playwright/e2e/ui-js/ui-js.spec.ts`
   - **Acceptance Criteria:**
-    - [ ] Clicking `[data-suite-photo-option]` toggles photo membership and updates `[data-suite-images-input]` CSV, `[data-suite-photo-count]`, and `aria-pressed` without selector injection on malformed IDs.
-    - [ ] Reordering via `[data-suite-photo-move]` moves items left/right with bounds checks, keeps `"Cover"` badge on index 0, disables boundary move arrows, and restores keyboard focus.
-    - [ ] Reaching `data-max-photos` (`10`) disables unselected options and deselecting re-enables them; two pickers on one page operate independently; malicious labels and untrusted `thumbUrl` schemes are neutralized.
+    - [x] Clicking `[data-suite-photo-option]` toggles photo membership and updates `[data-suite-images-input]` CSV, `[data-suite-photo-count]`, and `aria-pressed` without selector injection on malformed IDs.
+    - [x] Reordering via `[data-suite-photo-move]` moves items left/right with bounds checks, keeps `"Cover"` badge on index 0, disables boundary move arrows, and restores keyboard focus.
+    - [x] Reaching `data-max-photos` (`10`) disables unselected options and deselecting re-enables them; two pickers on one page operate independently; malicious labels and untrusted `thumbUrl` schemes are neutralized.
   - **Verification Command:** `devenv shell test-e2e --project=ui-js-chromium playwright/e2e/ui-js/ui-js.spec.ts`
   - **Dependencies:** Task 2
 
