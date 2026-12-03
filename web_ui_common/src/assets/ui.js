@@ -122,23 +122,41 @@
   // --- Photo viewer: a [data-lightbox-index] inside a [data-lightbox-group]
   // opens the group's viewer <dialog data-lightbox> (its id is the group's
   // attribute value) on that photo. [data-lightbox-step] buttons and the
-  // left/right arrow keys move through the group, wrapping at the ends.
+  // left/right arrow keys move through the clicked group, wrapping at the ends.
+  var activeLightboxGroup = null;
+
   function viewerItems(viewer) {
-    var group = document.querySelector(
-      '[data-lightbox-group="' + viewer.id + '"]',
-    );
-    return group ? group.querySelectorAll("[data-lightbox-index]") : [];
+    if (
+      activeLightboxGroup &&
+      activeLightboxGroup.isConnected &&
+      activeLightboxGroup.getAttribute("data-lightbox-group") === viewer.id
+    ) {
+      return activeLightboxGroup.querySelectorAll("[data-lightbox-index]");
+    }
+    var groups = document.querySelectorAll("[data-lightbox-group]");
+    for (var i = 0; i < groups.length; i++) {
+      if (groups[i].getAttribute("data-lightbox-group") === viewer.id) {
+        return groups[i].querySelectorAll("[data-lightbox-index]");
+      }
+    }
+    return [];
   }
 
   function showPhoto(viewer, index) {
+    if (!Number.isFinite(index)) return;
     var items = viewerItems(viewer);
     if (!items.length) return;
     var i = ((index % items.length) + items.length) % items.length;
     var img = viewer.querySelector("[data-lightbox-img]");
     var counter = viewer.querySelector("[data-lightbox-counter]");
     var caption = viewer.querySelector("[data-lightbox-caption]");
+    var steppers = viewer.querySelectorAll("[data-lightbox-step]");
     viewer.setAttribute("data-index", String(i));
+    for (var s = 0; s < steppers.length; s++) {
+      steppers[s].hidden = items.length <= 1;
+    }
     if (img) {
+      img.removeAttribute("data-broken");
       // srcset first, so the browser picks a variant fitting the viewer
       // (its `sizes`) instead of fetching the full-size fallback.
       img.srcset = items[i].getAttribute("data-full-srcset") || "";
@@ -151,6 +169,7 @@
   }
 
   function stepPhoto(viewer, delta) {
+    if (viewerItems(viewer).length <= 1) return;
     showPhoto(viewer, Number(viewer.getAttribute("data-index") || 0) + delta);
   }
 
@@ -165,6 +184,7 @@
       document.getElementById(group.getAttribute("data-lightbox-group"));
     if (viewer) {
       event.preventDefault();
+      activeLightboxGroup = group;
       showPhoto(viewer, Number(thumb.getAttribute("data-lightbox-index")));
       if (typeof viewer.showModal === "function" && !viewer.open)
         viewer.showModal();
@@ -676,6 +696,7 @@
     return {
       track: root.querySelector("[data-carousel-track]"),
       arrows: root.querySelectorAll("[data-carousel-step]"),
+      counter: root.querySelector("[data-carousel-counter]"),
     };
   }
 
@@ -690,6 +711,21 @@
       p.arrows[i].disabled = back
         ? p.track.scrollLeft <= 1
         : p.track.scrollLeft >= max - 1;
+    }
+    if (p.counter) {
+      var card = p.track.firstElementChild;
+      var gap = Number.parseFloat(window.getComputedStyle(p.track).columnGap) || 0;
+      var slideWidth = card
+        ? card.getBoundingClientRect().width + gap
+        : p.track.clientWidth;
+      var total = p.track.children.length;
+      if (total > 0 && slideWidth > 0) {
+        var current = Math.min(
+          total,
+          Math.max(1, Math.round(p.track.scrollLeft / slideWidth) + 1),
+        );
+        p.counter.textContent = current + " / " + total;
+      }
     }
   }
 
@@ -706,10 +742,31 @@
     var distance = card
       ? card.getBoundingClientRect().width + gap
       : track.clientWidth;
-    track.scrollBy({
-      left: dir * distance,
-      behavior: reduceMotion && reduceMotion.matches ? "auto" : "smooth",
+    if (distance <= 0) return;
+    var total = track.children.length;
+    var max = Math.max(0, track.scrollWidth - track.clientWidth);
+    var maxIndex = total > 0
+      ? Math.max(0, Math.min(total - 1, Math.ceil(max / distance)))
+      : Math.max(0, Math.ceil(max / distance));
+    var now = Date.now();
+    var baseIndex =
+      typeof root._carouselTarget === "number" &&
+      typeof root._carouselTargetAt === "number" &&
+      now - root._carouselTargetAt < 500
+        ? root._carouselTarget
+        : Math.round(track.scrollLeft / distance);
+    var targetIndex = Math.max(0, Math.min(maxIndex, baseIndex + dir));
+    root._carouselTarget = targetIndex;
+    root._carouselTargetAt = now;
+    var targetLeft = Math.min(max, targetIndex * distance);
+    var instant = Boolean(reduceMotion && reduceMotion.matches);
+    track.scrollTo({
+      left: targetLeft,
+      behavior: instant ? "instant" : "smooth",
     });
+    if (instant) {
+      updateCarousel(root);
+    }
   }
 
   document.addEventListener("click", function (event) {
@@ -739,6 +796,19 @@
         pendingCarousels = [];
         for (var i = 0; i < roots.length; i++) updateCarousel(roots[i]);
       });
+    },
+    true,
+  );
+  // Expanding <details> (e.g. "Show all N suites") gives inner carousels
+  // non-zero dimensions so overflow arrows and counters can initialize.
+  document.addEventListener(
+    "toggle",
+    function (event) {
+      var details =
+        event.target instanceof HTMLDetailsElement ? event.target : null;
+      if (!details || !details.open) return;
+      var roots = details.querySelectorAll("[data-carousel]");
+      for (var i = 0; i < roots.length; i++) updateCarousel(roots[i]);
     },
     true,
   );

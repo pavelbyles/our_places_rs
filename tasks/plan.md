@@ -45,16 +45,16 @@ Task 2 (ui.js carousel/lightbox) ─┼─► Task 3 (suite_card + SSR)  │
   - **Verification Command:** `cargo test -p common && cargo test -p web_ui_common -p web_ui_admin -p web_ui_guest && SQLX_OFFLINE=true cargo check --workspace --all-features --tests && SQLX_OFFLINE=true cargo clippy -p common -p web_ui_common -p web_ui_admin -p web_ui_guest --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p common --all-features -- -D missing_docs`
   - **Dependencies:** None
 
-- [ ] **Task 2: Scoped Lightbox & Scroll-Snap Carousel JS (`web_ui_common`, `playwright/ui-js`)**
+- [x] **Task 2: Scoped Lightbox & Scroll-Snap Carousel JS (`web_ui_common`, `playwright/ui-js`)**
   - **Scope:** S
   - **Description:** Update `web_ui_common/src/assets/ui.js` to: (1) track `activeLightboxGroup` when `[data-lightbox-index]` is clicked inside any `[data-lightbox-group]`, validate `activeLightboxGroup && activeLightboxGroup.isConnected && activeLightboxGroup.getAttribute("data-lightbox-group") === viewer.id` via `getAttribute` (no `querySelector` string interpolation, falling back safely), guard `if (!Number.isFinite(index)) return;` and clear `data-broken` on `#photo-viewer-img` in `showPhoto`, set `stepper.hidden = items.length <= 1`, and short-circuit `stepPhoto` when `items.length <= 1`; (2) in `updateCarousel(root)`, guard `if (total <= 0 || slideWidth <= 0) return;` before updating `[data-carousel-counter]` (`"i / N"`) so closed `<details>` never display `"NaN / N"`; (3) in `stepCarousel(root, dir)`, guard `if (distance <= 0) return;`, compute discrete target slide index (clamped `0..slides.length - 1`, tracking pending target index during smooth scroll so rapid double-clicks under `snap-x snap-mandatory` advance cleanly), and call `track.scrollTo({ left: targetIndex * distance, behavior: reduceMotion && reduceMotion.matches ? "instant" : "smooth" })`; and (4) add a capture-phase `toggle` listener guarding `event.target instanceof HTMLDetailsElement && event.target.open` to run `updateCarousel` on descendant `[data-carousel]` roots. Expand `playwright/e2e/ui-js/ui-js.spec.ts` covering: hero (`N`) ↔ multi-photo suite (`K`) ↔ 1-photo suite (`1`, hidden steppers, `ArrowRight` no-op) ↔ hero (steppers restored) + `data-caption`; clicking `[data-carousel-step]` does not open `#photo-viewer`; closed `<details>` avoids `NaN / N` and reveals arrows when toggled open; rapid clicks advance multiple slides; and `prefers-reduced-motion: reduce` uses `"instant"`.
   - **Files Touched:**
     - `web_ui_common/src/assets/ui.js`
     - `playwright/e2e/ui-js/ui-js.spec.ts`
   - **Acceptance Criteria:**
-    - [ ] Clicking a `[data-lightbox-index]` inside one of multiple `[data-lightbox-group="photo-viewer"]` groups scopes `#photo-viewer` stepping and keyboard navigation to that clicked group only, and restores properly when switching back to another group.
-    - [ ] Opening a 1-photo group hides `[data-lightbox-step]` buttons and ignores `ArrowLeft`/`ArrowRight`; opening a multi-photo group reveals them.
-    - [ ] `[data-carousel]` updates `[data-carousel-counter]` without `NaN` inside closed `<details>`, reveals overflow arrows when `<details>` opens, advances cleanly on rapid clicks, uses `"instant"` under reduced motion, and does not open `#photo-viewer` on arrow clicks.
+    - [x] Clicking a `[data-lightbox-index]` inside one of multiple `[data-lightbox-group="photo-viewer"]` groups scopes `#photo-viewer` stepping and keyboard navigation to that clicked group only, and restores properly when switching back to another group.
+    - [x] Opening a 1-photo group hides `[data-lightbox-step]` buttons and ignores `ArrowLeft`/`ArrowRight`; opening a multi-photo group reveals them.
+    - [x] `[data-carousel]` updates `[data-carousel-counter]` without `NaN` inside closed `<details>`, reveals overflow arrows when `<details>` opens, advances cleanly on rapid clicks, uses `"instant"` under reduced motion, and does not open `#photo-viewer` on arrow clicks.
   - **Verification Command:** `devenv shell test-e2e --project=ui-js-chromium playwright/e2e/ui-js/ui-js.spec.ts`
   - **Dependencies:** None
 

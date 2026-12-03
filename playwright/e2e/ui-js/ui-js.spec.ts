@@ -213,3 +213,173 @@ test.describe('ui.js add-on pricing unit toggle', () => {
     await expect(unitPrice).toHaveAttribute('placeholder', 'Quote on request (cleared)');
   });
 });
+
+const SCOPED_AND_CAROUSEL = `
+<html><head><style>
+  .track { display: flex; overflow-x: auto; width: 200px; scrollbar-width: none; }
+  .slide { flex: 0 0 200px; width: 200px; height: 120px; border: 0; padding: 0; }
+</style></head><body>
+  <div id="hero-group" data-lightbox-group="viewer">
+    <button id="h0" data-lightbox-index="0" data-full-src="/h1.webp" data-alt="Hero 1" data-caption="Hero 1">H1</button>
+    <button id="h1" data-lightbox-index="1" data-full-src="/h2.webp" data-alt="Hero 2">H2</button>
+    <button id="h2" data-lightbox-index="2" data-full-src="/h3.webp" data-alt="Hero 3" data-caption="Hero 3">H3</button>
+  </div>
+
+  <div id="suite-carousel" data-carousel style="width: 200px;">
+    <div class="track" data-carousel-track data-lightbox-group="viewer">
+      <button id="s1a" class="slide" data-lightbox-index="0" data-full-src="/s1a.webp" data-alt="Suite 1A" data-caption="Suite 1A">S1A</button>
+      <button id="s1b" class="slide" data-lightbox-index="1" data-full-src="/s1b.webp" data-alt="Suite 1B" data-caption="Suite 1B">S1B</button>
+      <button id="s1c" class="slide" data-lightbox-index="2" data-full-src="/s1c.webp" data-alt="Suite 1C">S1C</button>
+    </div>
+    <button id="c-prev" type="button" data-carousel-step="-1" hidden>Prev</button>
+    <button id="c-next" type="button" data-carousel-step="1" hidden>Next</button>
+    <span id="c-counter" data-carousel-counter>1 / 3</span>
+  </div>
+
+  <div id="suite-single" data-lightbox-group="viewer">
+    <button id="s2a" data-lightbox-index="0" data-full-src="/s2a.webp" data-alt="Suite 2A" data-caption="Suite 2A">S2A</button>
+  </div>
+
+  <details id="more-suites">
+    <summary>Show all suites</summary>
+    <div id="hidden-carousel" data-carousel style="width: 200px;">
+      <div class="track" data-carousel-track data-lightbox-group="viewer">
+        <button id="s5a" class="slide" data-lightbox-index="0" data-full-src="/s5a.webp" data-alt="Suite 5A">S5A</button>
+        <button id="s5b" class="slide" data-lightbox-index="1" data-full-src="/s5b.webp" data-alt="Suite 5B">S5B</button>
+      </div>
+      <button id="hc-prev" type="button" data-carousel-step="-1" hidden>Prev</button>
+      <button id="hc-next" type="button" data-carousel-step="1" hidden>Next</button>
+      <span id="hc-counter" data-carousel-counter>1 / 2</span>
+    </div>
+  </details>
+
+  <dialog id="viewer" data-lightbox>
+    <img id="img" data-lightbox-img alt="">
+    <button id="prev" data-lightbox-step="-1">Prev</button>
+    <button id="next" data-lightbox-step="1">Next</button>
+    <p id="caption" data-lightbox-caption></p>
+    <p id="counter" data-lightbox-counter></p>
+    <button id="close" data-dialog-close>Close</button>
+  </dialog>
+</body></html>`;
+
+test.describe('ui.js scoped lightbox and suite carousels', () => {
+  test('scopes lightbox per clicked group and hides steppers for 1-photo groups', async ({ page }) => {
+    await page.goto('about:blank');
+    await page.setContent(SCOPED_AND_CAROUSEL);
+    await page.addScriptTag({ path: UI_JS });
+
+    const viewer = page.locator('#viewer');
+    const img = page.locator('#img');
+    const prev = page.locator('#prev');
+    const next = page.locator('#next');
+    const counter = page.locator('#counter');
+    const caption = page.locator('#caption');
+
+    // Multi-photo suite group
+    await page.locator('#s1a').click();
+    await expect(viewer).toHaveAttribute('open', '');
+    await expect(img).toHaveAttribute('src', '/s1a.webp');
+    await expect(caption).toHaveText('Suite 1A');
+    await expect(counter).toHaveText('1 / 3');
+    await expect(prev).toBeVisible();
+    await expect(next).toBeVisible();
+
+    await next.click();
+    await expect(img).toHaveAttribute('src', '/s1b.webp');
+    await expect(caption).toHaveText('Suite 1B');
+    await expect(counter).toHaveText('2 / 3');
+
+    await next.click();
+    await expect(img).toHaveAttribute('src', '/s1c.webp');
+    await expect(caption).toHaveText('');
+    await expect(counter).toHaveText('3 / 3');
+
+    // Wraps within suite group only
+    await next.click();
+    await expect(img).toHaveAttribute('src', '/s1a.webp');
+    await expect(counter).toHaveText('1 / 3');
+
+    await page.locator('#close').click();
+    await expect(viewer).not.toHaveAttribute('open', '');
+
+    // Single-photo suite hides steppers and ignores ArrowRight
+    await page.locator('#s2a').click();
+    await expect(viewer).toHaveAttribute('open', '');
+    await expect(img).toHaveAttribute('src', '/s2a.webp');
+    await expect(caption).toHaveText('Suite 2A');
+    await expect(counter).toHaveText('1 / 1');
+    await expect(prev).toBeHidden();
+    await expect(next).toBeHidden();
+
+    await page.keyboard.press('ArrowRight');
+    await expect(img).toHaveAttribute('src', '/s2a.webp');
+    await expect(counter).toHaveText('1 / 1');
+
+    await page.locator('#close').click();
+
+    // Switching back to hero group restores steppers and hero scope
+    await page.locator('#h1').click();
+    await expect(viewer).toHaveAttribute('open', '');
+    await expect(img).toHaveAttribute('src', '/h2.webp');
+    await expect(caption).toHaveText('');
+    await expect(counter).toHaveText('2 / 3');
+    await expect(prev).toBeVisible();
+    await expect(next).toBeVisible();
+  });
+
+  test('updates carousel counter, handles rapid clicks, guards closed details, and honors reduced motion', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('about:blank');
+    await page.setContent(SCOPED_AND_CAROUSEL);
+    await page.addScriptTag({ path: UI_JS });
+
+    const cPrev = page.locator('#c-prev');
+    const cNext = page.locator('#c-next');
+    const cCounter = page.locator('#c-counter');
+    const viewer = page.locator('#viewer');
+
+    await expect(cCounter).toHaveText('1 / 3');
+    await expect(cPrev).toBeDisabled();
+    await expect(cNext).toBeEnabled();
+
+    // Closed <details> must never become "NaN / 2"
+    await expect(page.locator('#hc-counter')).toHaveText('1 / 2');
+
+    // Spy on scrollTo behavior under reducedMotion: reduce
+    await page.evaluate(() => {
+      const track = document.querySelector('#suite-carousel [data-carousel-track]') as HTMLElement;
+      const origScrollTo = track.scrollTo.bind(track);
+      (window as unknown as { scrollBehaviors: string[] }).scrollBehaviors = [];
+      track.scrollTo = ((opts: ScrollToOptions) => {
+        (window as unknown as { scrollBehaviors: string[] }).scrollBehaviors.push(String(opts?.behavior ?? ''));
+        return origScrollTo(opts);
+      }) as typeof track.scrollTo;
+    });
+
+    // Clicking carousel arrow must not open lightbox
+    await cNext.click();
+    await expect(viewer).not.toHaveAttribute('open', '');
+    await expect(cCounter).toHaveText('2 / 3');
+    await expect(cPrev).toBeEnabled();
+
+    const behaviors = await page.evaluate(() => (window as unknown as { scrollBehaviors: string[] }).scrollBehaviors);
+    expect(behaviors[0]).toBe('instant');
+
+    // Rapid consecutive clicks advance cleanly to the end
+    await page.evaluate(() => {
+      const track = document.querySelector('#suite-carousel [data-carousel-track]') as HTMLElement;
+      track.scrollLeft = 0;
+      (document.querySelector('#c-next') as HTMLButtonElement).click();
+      (document.querySelector('#c-next') as HTMLButtonElement).click();
+    });
+    await expect(cCounter).toHaveText('3 / 3');
+    await expect(cNext).toBeDisabled();
+
+    // Opening <details> initializes hidden carousel arrows without NaN
+    await page.locator('#more-suites summary').click();
+    await expect(page.locator('#hc-next')).toBeVisible();
+    await expect(page.locator('#hc-next')).toBeEnabled();
+    await expect(page.locator('#hc-counter')).toHaveText('1 / 2');
+  });
+});
