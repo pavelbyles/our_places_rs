@@ -1,178 +1,119 @@
-# Implementation Plan: Add-on Services on Listings (#104)
+# Implementation Plan: Support Multiple Photos per Suite and Suite Photo Browsing (#133)
 
-**Spec Reference:** [`docs/specs/spec-104-feat-add-on-services-on-listings.md`](../docs/specs/spec-104-feat-add-on-services-on-listings.md)
-**Baseline Commit:** `86d8d01f`
-**Branch:** `feat/104-add-on-services-on-listings-airport-transfer-chef-exc`
+**Spec Reference:** [`docs/specs/spec-133-feat-support-multiple-photos-per-suite-and-suite-photo-browsing.md`](../docs/specs/spec-133-feat-support-multiple-photos-per-suite-and-suite-photo-browsing.md)
+**Intent Reference:** [`docs/intent/intent-133-feat-support-multiple-photos-per-suite-and-suite-photo-browsing.md`](../intent/intent-133-feat-support-multiple-photos-per-suite-and-suite-photo-browsing.md)
+**Baseline Commit:** `00965307`
+**Branch:** `feat/133-support-multiple-photos-per-suite-and-suite-photo-bro`
+
+> **Engineering Review Status**: LOCKED
+> **Review Date**: 2026-12-02
+> **Review Panel**: Lead Architect, Edge Case Analyst, Security Reviewer, DB Guardian, QA Strategist
 
 ## Cross-Cutting Rules (Apply to Every Task)
-- **Task Gates (`CONSTRAINTS.md`):** After each task run `cargo fmt --check`, `SQLX_OFFLINE=true cargo clippy -p <touched crates> --all-targets --all-features -- -D warnings`, and `SQLX_OFFLINE=true cargo clippy -p <touched crates> --all-features -- -D missing_docs`. Every new public struct, enum, variant, field, and function requires a `///` doc comment.
-- **Financial & Panic Hygiene:** Zero `.unwrap()` / `.expect()` in production crates; zero `f32` / `f64` in financial paths (`rust_decimal::Decimal` only).
-- **Locking & IDOR:** Follow global lock order (`listing -> booking -> promo_code -> reservation_change_request -> booking_addon (ORDER BY id)`) and scope all queries by `listing_id` / `booking_id` / `PartyRole`.
+- **Task Gates (`CONSTRAINTS.md`):** After each task run `cargo fmt --check`, `topcoat fmt --check <modified UI files>` (scoped to modified files so pre-existing formatting drift elsewhere is not touched), `SQLX_OFFLINE=true cargo clippy -p <touched crates> --all-targets --all-features -- -D warnings`, and `SQLX_OFFLINE=true cargo clippy -p <touched crates> --all-features -- -D missing_docs`. Every new public struct, enum, variant, field, and function requires a `///` doc comment.
+- **Panic & CSP Hygiene:** Zero `.unwrap()` or `.expect()` in production crates (`common/`, `web_ui_common/src`, `web_ui_guest/src`, `web_ui_admin/src`) — including inline `#[cfg(test)]` blocks scanned by `CONSTRAINTS.md`; zero inline `onclick`, zero inline `style="..."`, zero `innerHTML` (use `replaceChildren()` + `createElement` + `textContent`), and zero `querySelector` string interpolation with photo/group IDs in `ui.js`.
 
----
+## Dependency DAG
+
+```text
+Task 1 (common SuiteItem) ────────┬──────────────────────────────┐
+                                  ▼                              ▼
+Task 2 (ui.js carousel/lightbox) ─┼─► Task 3 (suite_card + SSR)  │
+         │                        │       │                      │
+         └─► Task 4 (ui.js picker)┼───────┼──────────────────────┼─► Task 5 (web_ui_admin)
+                                          │                      │       │
+                                          └──────────────────────┴───────┴─► Task 6 (E2E + Gates)
+```
 
 ## Tasks
 
-- [x] **Task 1: Database Migrations for Add-on Catalogue, Listing Add-ons & Snapshots (`db_core`)**
-  - **Scope:** S
-  - **Description:** Add timestamped migration(s) in `db_core/migrations/` extending `reservation_change_status` with `'pending_host_quote'` and `'quoted_pending_guest'` (separate enum migration so PostgreSQL allows referencing new values in the partial unique index), creating `addon_pricing_unit` and `addon_date_mode` enums, `addon_catalogue` (with 5 seeded types), `listing_addon` (with `CHECK` constraints and `UNIQUE (listing_id, catalogue_id) WHERE catalogue_id IS NOT NULL`), `booking_addon` (`ON DELETE RESTRICT` on `listing_addon_id` and `catalogue_id`), and adding snapshot/status columns to `booking`, `booking_history`, `booking_request`, and `reservation_change_request` (updating the active change-request partial unique index).
-  - **Files Touched:**
-    - `db_core/migrations/<ts1>_addon_change_status_enums.sql`
-    - `db_core/migrations/<ts2>_listing_addons.sql`
-  - **Acceptance Criteria:**
-    - [ ] `sqlx migrate run` applies cleanly on a fresh and existing DB without modifying prior migrations.
-    - [ ] All `CHECK`, `UNIQUE`, and `ON DELETE RESTRICT` constraints enforce `spec-104` invariants.
-  - **Verification Command:** `sqlx migrate run && cargo test -p db_core --lib`
-  - **Dependencies:** None
-
-- [x] **Task 2: Add-on Domain Models & Pure Line Pricing (`common`)**
-  - **Scope:** S
-  - **Description:** Create `common/src/addon.rs` defining `AddonPricingUnit` (6 variants), `AddonDateMode`, `AddonCatalogueDto`, `ListingAddonDto`, `SelectedAddonInput` (with `expected_unit_price` and `expected_is_taxable`), `BookingAddonSnapshot`, `AddonLineCalculation`, and pure `Decimal` `calculate_addon_line(...)` with overflow checks and validation helpers (`quantity`, `service_date` in `[check_in, check_out]`, `guest_note <= 500`, `unit_price >= 0`, duplicate `listing_addon_id` rejection). Export from `common/src/lib.rs`.
-  - **Files Touched:**
-    - `common/src/addon.rs`
-    - `common/src/lib.rs`
-  - **Acceptance Criteria:**
-    - [ ] All 6 pricing units, boundary validations, and overflow errors are covered by DB-free unit tests.
-    - [ ] Zero `f32`/`f64`, zero `.unwrap()`/`.expect()`, 100% `///` doc comments.
-  - **Verification Command:** `cargo test -p common addon && cargo clippy -p common --all-targets -- -D warnings -D missing_docs`
-  - **Dependencies:** None
-
-- [x] **Task 3: Integrate Add-ons into `BookingCalculator`, Payouts & Cancellation (`common`)**
+- [ ] **Task 1: Backward-Compatible Multi-Photo `SuiteItem` Model (`common`)**
   - **Scope:** M
-  - **Description:** Update `common/src/pricing.rs` (`BookingCalculator` + `host_gross`) to accept add-on lines, include `taxable_addons_subtotal` in GCT with deterministic 1-cent `line_tax` remainder reconciliation, exclude add-ons from promo codes (`min_booking_value` & discount) and 5% `platform_fee`, and include `addons_subtotal` in `host_gross`. Extend `common/src/cancellation.rs` (`AddonRefundLine` using `accommodation_refund_pct`), `common/src/payout.rs`, `common/src/csv.rs`, `common/src/tax_document.rs`, and `common/src/booking_request.rs`.
+  - **Description:** Add `pub const MAX_SUITE_PHOTOS: usize = 10;`, `SuiteError::Photos(usize)`, replace `SuiteItem.image_id: Option<Uuid>` with `pub image_ids: Vec<Uuid>`, add `pub fn cover_image_id(&self) -> Option<Uuid>`, implement custom `Deserialize` via internal `RawSuiteItem` (transparently reading legacy `image_id`, letting explicit `image_ids` take precedence, silently deduplicating UUIDs in first-seen order), keep `Serialize` emitting only canonical `"image_ids"`, and enforce `suite.image_ids.len() <= MAX_SUITE_PHOTOS` in `validate_suites` (`common/src/listing_details/mod.rs`). In `validate_suites_section(details: &Value)`, validate raw JSON array bounds **before** deserializing (reject with `INVALID_SUITES` if raw `"suites"` array has `len() > MAX_SUITES` or any raw suite object's `"image_ids"` array has `raw_len > MAX_SUITE_PHOTOS`) so direct `listing_api` callers cannot bypass the cap with thousands of duplicate UUIDs. Apply minimal 1-line mechanical compile/serde updates across existing callers (`web_ui_common/src/components/domain/listing_detail.rs`, `web_ui_common/tests/components.rs`, `web_ui_admin/src/pages/listings/suite_field.rs`, `web_ui_admin/tests/listing_suites.rs`, `web_ui_guest/src/pages/listing_detail.rs`). Add unit tests in `common` (without `.unwrap()`/`.expect()`) covering legacy/canonical deserialization, `cover_image_id()`, dedupe-preserving-order, `validate_suites` 10-vs-11 cap, `validate_listing_details` rejecting 11 repeated copies of the same UUID (`code == "INVALID_SUITES"`), accepting `["a", "b", "a"]`, and rejecting malformed `image_ids` elements.
   - **Files Touched:**
-    - `common/src/pricing.rs`
-    - `common/src/cancellation.rs`
-    - `common/src/payout.rs`
-    - `common/src/tax_document.rs`
-    - `common/src/booking_request.rs`
+    - `common/src/listing_details/mod.rs`
+    - `web_ui_common/src/components/domain/listing_detail.rs` (mechanical compile adapter)
+    - `web_ui_common/tests/components.rs` (mechanical compile adapter)
+    - `web_ui_admin/src/pages/listings/suite_field.rs` (mechanical compile adapter)
+    - `web_ui_admin/tests/listing_suites.rs` (mechanical compile adapter)
+    - `web_ui_guest/src/pages/listing_detail.rs` (mechanical compile adapter)
   - **Acceptance Criteria:**
-    - [ ] Pure unit tests verify GCT math, `line_tax` reconciliation, promo/5%-fee exclusion, `host_gross` commission, all 5 cancellation policies, and zero-addon regression.
-  - **Verification Command:** `cargo test -p common && cargo clippy -p common --all-targets -- -D warnings -D missing_docs`
-  - **Dependencies:** Task 2
+    - [ ] Legacy `"image_id": "<uuid>"` deserializes into `vec![uuid]`; `"image_id": null` and omitted field deserialize into `Vec::new()`; explicit `"image_ids"` takes precedence over `"image_id"`.
+    - [ ] Duplicate UUIDs in `"image_ids"` are silently deduplicated preserving first-seen order; `Serialize` emits `"image_ids"` only (never `"image_id"`).
+    - [ ] `validate_suites_section` rejects raw `"suites"` arrays `> MAX_SUITES` and raw `"image_ids"` arrays `> MAX_SUITE_PHOTOS` (even when all UUIDs are identical); `validate_suites` accepts `10` distinct UUIDs and rejects `11` with `SuiteError::Photos(n)`.
+    - [ ] Full workspace compiles (`SQLX_OFFLINE=true cargo check --workspace --all-features --tests`) and affected crates pass tests and clippy with zero warnings and zero `.unwrap()`/`.expect()` in `common`.
+  - **Verification Command:** `cargo test -p common && cargo test -p web_ui_common -p web_ui_admin -p web_ui_guest && SQLX_OFFLINE=true cargo check --workspace --all-features --tests && SQLX_OFFLINE=true cargo clippy -p common -p web_ui_common -p web_ui_admin -p web_ui_guest --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p common --all-features -- -D missing_docs`
+  - **Dependencies:** None
 
-- [x] **Task 4: Add-on Repository & Query Helpers (`db_core`)**
+- [ ] **Task 2: Scoped Lightbox & Scroll-Snap Carousel JS (`web_ui_common`, `playwright/ui-js`)**
   - **Scope:** S
-  - **Description:** Create `db_core/src/addon.rs` with compile-time verified `sqlx::query!` / `sqlx::query_as!` functions for `addon_catalogue` CRUD, `listing_addon` CRUD (enforcing `WHERE id = $1 AND listing_id = $2`, `catalogue_id` `is_taxable` inheritance, and 50-item cap), `booking_addon` batch read (`WHERE booking_id = ANY($1)`) and insert helpers. Export from `db_core/src/lib.rs`.
+  - **Description:** Update `web_ui_common/src/assets/ui.js` to: (1) track `activeLightboxGroup` when `[data-lightbox-index]` is clicked inside any `[data-lightbox-group]`, validate `activeLightboxGroup && activeLightboxGroup.isConnected && activeLightboxGroup.getAttribute("data-lightbox-group") === viewer.id` via `getAttribute` (no `querySelector` string interpolation, falling back safely), guard `if (!Number.isFinite(index)) return;` and clear `data-broken` on `#photo-viewer-img` in `showPhoto`, set `stepper.hidden = items.length <= 1`, and short-circuit `stepPhoto` when `items.length <= 1`; (2) in `updateCarousel(root)`, guard `if (total <= 0 || slideWidth <= 0) return;` before updating `[data-carousel-counter]` (`"i / N"`) so closed `<details>` never display `"NaN / N"`; (3) in `stepCarousel(root, dir)`, guard `if (distance <= 0) return;`, compute discrete target slide index (clamped `0..slides.length - 1`, tracking pending target index during smooth scroll so rapid double-clicks under `snap-x snap-mandatory` advance cleanly), and call `track.scrollTo({ left: targetIndex * distance, behavior: reduceMotion && reduceMotion.matches ? "instant" : "smooth" })`; and (4) add a capture-phase `toggle` listener guarding `event.target instanceof HTMLDetailsElement && event.target.open` to run `updateCarousel` on descendant `[data-carousel]` roots. Expand `playwright/e2e/ui-js/ui-js.spec.ts` covering: hero (`N`) ↔ multi-photo suite (`K`) ↔ 1-photo suite (`1`, hidden steppers, `ArrowRight` no-op) ↔ hero (steppers restored) + `data-caption`; clicking `[data-carousel-step]` does not open `#photo-viewer`; closed `<details>` avoids `NaN / N` and reveals arrows when toggled open; rapid clicks advance multiple slides; and `prefers-reduced-motion: reduce` uses `"instant"`.
   - **Files Touched:**
-    - `db_core/src/addon.rs`
-    - `db_core/src/lib.rs`
+    - `web_ui_common/src/assets/ui.js`
+    - `playwright/e2e/ui-js/ui-js.spec.ts`
   - **Acceptance Criteria:**
-    - [ ] DB tests verify `ON DELETE RESTRICT` protection, `is_taxable` inheritance, `listing_id` scoping, and batch loading.
-  - **Verification Command:** `cargo test -p db_core addon && cargo clippy -p db_core --all-targets -- -D warnings -D missing_docs`
+    - [ ] Clicking a `[data-lightbox-index]` inside one of multiple `[data-lightbox-group="photo-viewer"]` groups scopes `#photo-viewer` stepping and keyboard navigation to that clicked group only, and restores properly when switching back to another group.
+    - [ ] Opening a 1-photo group hides `[data-lightbox-step]` buttons and ignores `ArrowLeft`/`ArrowRight`; opening a multi-photo group reveals them.
+    - [ ] `[data-carousel]` updates `[data-carousel-counter]` without `NaN` inside closed `<details>`, reveals overflow arrows when `<details>` opens, advances cleanly on rapid clicks, uses `"instant"` under reduced motion, and does not open `#photo-viewer` on arrow clicks.
+  - **Verification Command:** `devenv shell test-e2e --project=ui-js-chromium playwright/e2e/ui-js/ui-js.spec.ts`
+  - **Dependencies:** None
+
+- [ ] **Task 3: Multi-Photo Suite Cards & Photo Resolution (`web_ui_common`, `web_ui_guest`)**
+  - **Scope:** M
+  - **Description:** Define documented `pub struct SuiteCardPhoto { pub url: String, pub alt: String, pub caption: Option<String> }` in `web_ui_common/src/components/suite_card.rs` and update `suite_card` / `suites_grid`: add `min-w-0` on `<article data-suite="">` (preventing 2-column CSS Grid blowout); 0 photos renders unchanged placeholder; 1 photo renders clickable `data-lightbox-group="photo-viewer"` button without carousel arrows/counter; 2+ photos renders `[data-carousel]` (`min-w-0`) with CSS `scroll-snap` `[data-carousel-track]` (`motion-safe:scroll-smooth`, `data-lightbox-group="photo-viewer"`), slides with `overflow-hidden block border-0 p-0` (preventing `group-hover:scale-105` seam bleed), sibling `[data-carousel-step="-1"|"1"]` arrows (server-rendered `hidden`), and sibling `[data-carousel-counter]` badge (`1 / N`). Update `suites_with_photos` in `web_ui_common/src/components/domain/listing_detail.rs` to index `details.images` once in a `HashMap<Uuid, ...>` ($O(M)$) and resolve ordered `Vec<SuiteCardPhoto>` (skipping missing/deleted IDs, supporting cross-suite reuse, using `photo_label` for `alt` and trimming whitespace-only `ListingImageResponse.name` to `None` for `caption`). Always render prev/next `[data-lightbox-step]` buttons inside `#photo-viewer` so `ui.js` toggles them dynamically per active group. Update component & resolver tests in `web_ui_common/tests/components.rs` (including `#photo-viewer` steppers rendered when `images.len() == 1`) and `web_ui_guest/src/pages/listing_detail.rs` (zero `.unwrap()`/`.expect()`).
+  - **Files Touched:**
+    - `web_ui_common/src/components/suite_card.rs`
+    - `web_ui_common/src/components/domain/listing_detail.rs`
+    - `web_ui_common/tests/components.rs`
+    - `web_ui_guest/src/pages/listing_detail.rs`
+  - **Acceptance Criteria:**
+    - [ ] `suites_with_photos` preserves `suite.image_ids` order, omits unknown/deleted IDs, trims whitespace-only captions to `None`, resolves `alt`, and supports reusing one photo across multiple suites.
+    - [ ] `suite_card` renders placeholder for 0 photos, single lightbox trigger (no carousel chrome) for 1 photo, and `min-w-0` + `motion-safe:scroll-smooth` track + overflow-clipped slides + arrows + `1 / N` counter + lightbox triggers for 2+ photos.
+    - [ ] `#photo-viewer` renders prev/next `[data-lightbox-step]` controls unconditionally (verified even when `images.len() == 1`).
+  - **Verification Command:** `topcoat fmt --check web_ui_common/src/components/suite_card.rs web_ui_common/src/components/domain/listing_detail.rs && cargo test -p web_ui_common -p web_ui_guest && SQLX_OFFLINE=true cargo clippy -p web_ui_common -p web_ui_guest --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p web_ui_common -p web_ui_guest --all-features -- -D missing_docs`
   - **Dependencies:** Task 1, Task 2
 
-- [x] **Task 5: Admin Catalogue & Host Listing Add-on Endpoints (`listing_api`)**
-  - **Scope:** M
-  - **Description:** Implement `addon_catalogue` endpoints (`GET /api/v1/addon-catalogue`, `POST/PATCH /api/v1/admin/addon-catalogue`) and `listing_addon` endpoints (`GET/POST /api/v1/listings/{id}/addons`, `PATCH /api/v1/listings/{id}/addons/{addon_id}`) in `app_api/listing_api`, using `Claims` + `caller`, `is_admin`, `require_listing_manager`, `listing -> listing_addon (ORDER BY id)` locking, and hydrating active add-ons on listing detail responses.
+- [ ] **Task 4: Admin Suite Photo Picker Client Logic (`web_ui_common`, `playwright/ui-js`)**
+  - **Scope:** S
+  - **Description:** Add delegated `[data-suite-photo-picker]` click handlers to `web_ui_common/src/assets/ui.js` (strict CSP, zero inline handlers, zero `innerHTML`, zero `querySelector` string interpolation with photo IDs — build an option lookup map by iterating `picker.querySelectorAll("[data-suite-photo-option]")` and reading `getAttribute`). Support toggling `[data-suite-photo-option]` photos up to `data-max-photos` (`10`), reordering via `[data-suite-photo-move="-1"|"1"]` with bounds checking on `targetIndex` (keeping `"Cover"` badge on index 0 and disabling boundary arrows), removing via `[data-suite-photo-remove]`, filtering selected IDs against present option keys, validating `thumbUrl` scheme (`https://`, `http://`, or `/` excluding protocol-relative `//`) before setting `img.src`, setting `btn.type = "button"` on all created move/remove buttons, rebuilding `[data-suite-selected-list]` via `replaceChildren()` + `createElement` + `textContent`, restoring keyboard focus after move/remove, and syncing `[data-suite-images-input]` CSV, `[data-suite-photo-count]` (`N / 10`), `aria-pressed`, and unselected option `disabled` state at cap. Expand `playwright/e2e/ui-js/ui-js.spec.ts` covering add/remove/reorder, 10/10 cap disable & deselect re-enable, two independent pickers on one page (cross-suite reuse), malformed/unknown initial CSV IDs without `DOMException`, and HTML-like photo labels rendered safely as text.
   - **Files Touched:**
-    - `app_api/listing_api/src/addons.rs` (or `apis.rs`)
-    - `app_api/listing_api/src/lib.rs`
-    - `app_api/listing_api/src/apis_test.rs`
+    - `web_ui_common/src/assets/ui.js`
+    - `playwright/e2e/ui-js/ui-js.spec.ts`
   - **Acceptance Criteria:**
-    - [ ] `403` enforced for non-admins on catalogue mutations, non-owners on listing add-ons, and cross-listing `addon_id` on `PATCH`.
-    - [ ] `is_taxable` inheritance and `unit_price` nullability/non-negativity enforced on create/update.
-  - **Verification Command:** `cargo test -p listing_api && cargo clippy -p listing_api --all-targets -- -D warnings -D missing_docs`
-  - **Dependencies:** Task 4
+    - [ ] Clicking `[data-suite-photo-option]` toggles photo membership and updates `[data-suite-images-input]` CSV, `[data-suite-photo-count]`, and `aria-pressed` without selector injection on malformed IDs.
+    - [ ] Reordering via `[data-suite-photo-move]` moves items left/right with bounds checks, keeps `"Cover"` badge on index 0, disables boundary move arrows, and restores keyboard focus.
+    - [ ] Reaching `data-max-photos` (`10`) disables unselected options and deselecting re-enables them; two pickers on one page operate independently; malicious labels and untrusted `thumbUrl` schemes are neutralized.
+  - **Verification Command:** `devenv shell test-e2e --project=ui-js-chromium playwright/e2e/ui-js/ui-js.spec.ts`
+  - **Dependencies:** Task 2
 
-- [x] **Task 6: Checkout Quote & Instant Hold with Add-ons (`db_core` + `booking_api`)**
+- [ ] **Task 5: Admin Visual Suite Thumbnail Picker, Form Parsing & Clone Safety (`web_ui_admin`)**
   - **Scope:** M
-  - **Description:** Update `stay_pricing.rs`, `db_core/src/booking/hold.rs`, `db_core/src/booking/history.rs`, and `app_api/booking_api/src/apis/bookings.rs` to accept `addons: Vec<SelectedAddonInput>`, validate `listing_id` & `is_active`, reject `quote_on_request` (`400 ADDON_QUOTE_REQUIRED`) and price/tax drift (`409 ADDON_CHANGED`) and missing FX (`422 FX_RATE_UNAVAILABLE`), insert `booking_addon` *before* `record_booking_history`, and use `#[instrument(skip_all)]` on `guest_note`-accepting handlers.
+  - **Description:** Replace `pub type SuitePhoto = (String, String)` in `web_ui_admin/src/pages/listings/suite_field.rs` with documented `pub struct SuitePhoto { pub id: String, pub label: String, pub thumbnail_url: String }`. Update `suite_photo_choices` in `web_ui_admin/src/pages/listings/images.rs` to populate `thumbnail_url` via `variant_url(&p.url, "thumbnail").unwrap_or_else(|| p.url.clone())`. Update `suite_fields` to emit `suite_{n}_images` CSV. Update `parse_suites` to enforce pre-parse bounds (reject raw byte length `> 1024` or raw non-empty token count `> MAX_SUITE_PHOTOS` immediately with `"Suite {n} can have at most 10 photos."`), track `had_invalid` per suite so `"Choose valid photos from the list for suite {n}."` is emitted at most once per suite, and deduplicate UUIDs in order. Update `suite_fieldset` to filter/deduplicate parsed IDs strictly against `photos` **before** rendering `[data-suite-images-input]` (`selected_csv`), `[data-suite-selected-list]`, and `[data-suite-photo-count]` (self-healing deleted/stale IDs on next save), emit SSR `disabled` states on boundary move buttons and at-cap unselected options, use `min-w-0 truncate` on selected labels and `max-h-72 overflow-y-auto` on the `<details>` grid, and omit/disable `suite_{n}_images` when `photos.is_empty()`. Extract pure `ListingFields::for_clone(&source)` in `form.rs` (stripping `suite_*_images` from `slots`) for `clone_listing_page`, and strip `suite_*_images` in `create_listing` (`POST /admin/listings`) in `create.rs`. Update and add `#[tokio::test]` render tests for `suite_fieldset` (validation-error preservation, empty photos, stale-ID filtering) and unit tests for `ListingFields::for_clone` and `parse_suites` bounds in `web_ui_admin/tests/listing_suites.rs` and `web_ui_admin/tests/listing_photo_names.rs`.
   - **Files Touched:**
-    - `db_core/src/booking/hold.rs`
-    - `db_core/src/booking/history.rs`
-    - `app_api/booking_api/src/apis/stay_pricing.rs`
-    - `app_api/booking_api/src/apis/bookings.rs`
-    - `app_api/booking_api/src/apis/quote_api_tests.rs`
+    - `web_ui_admin/src/pages/listings/suite_field.rs`
+    - `web_ui_admin/src/pages/listings/images.rs`
+    - `web_ui_admin/src/pages/listings/form.rs`
+    - `web_ui_admin/src/pages/listings/create.rs`
+    - `web_ui_admin/tests/listing_suites.rs`
+    - `web_ui_admin/tests/listing_photo_names.rs`
   - **Acceptance Criteria:**
-    - [ ] Quotes and holds share pricing/validation; `booking_history.addons_snapshot` accurately records add-ons at hold time.
-    - [ ] Integration tests cover `400 ADDON_QUOTE_REQUIRED`, `409 ADDON_CHANGED`, `422 FX_RATE_UNAVAILABLE`, `400 DUPLICATE_ADDON`, and immutable snapshots.
-  - **Verification Command:** `cargo test -p db_core hold && cargo test -p booking_api quote && cargo clippy -p booking_api --all-targets -- -D warnings -D missing_docs`
-  - **Dependencies:** Task 3, Task 4
+    - [ ] `suite_fields` populates `suite_{n}_images` from both legacy `image_id` and multi-photo `image_ids`; `parse_suites` enforces pre-parse bounds (`<= 1024` bytes, `<= 10` raw tokens), emits at most one invalid-UUID error per suite, and preserves order.
+    - [ ] `suite_fieldset` filters stale/deleted UUIDs from `selected_csv`, `[data-suite-selected-list]`, and `[data-suite-photo-count]`, emits SSR `disabled` boundary/cap attributes, preserves selections on form re-render, and omits/disables `suite_{n}_images` when `photos.is_empty()`.
+    - [ ] `ListingFields::for_clone` and `create_listing` (`POST /admin/listings`) strip `suite_*_images` from `slots`.
+  - **Verification Command:** `topcoat fmt --check web_ui_admin/src/pages/listings/suite_field.rs web_ui_admin/src/pages/listings/images.rs web_ui_admin/src/pages/listings/create.rs web_ui_admin/src/pages/listings/form.rs && cargo test -p web_ui_admin && SQLX_OFFLINE=true cargo clippy -p web_ui_admin --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p web_ui_admin --all-features -- -D missing_docs`
+  - **Dependencies:** Task 1, Task 4
 
-- [x] **Task 7: Request-to-Book Add-on Selection & Per-Line Host Quoting (`db_core` + `booking_api`)**
-  - **Scope:** M
-  - **Description:** Update `db_core/src/booking_request/` (`request.rs`, `quote.rs`, `convert.rs`, `queries.rs`) and `app_api/booking_api/src/apis/booking_requests.rs` to snapshot requested add-ons, allow `BookingMode::Instant` bypass only when an active `quote_on_request` add-on belongs to `listing_id`, enforce `PartyRole::Host | PartyRole::Admin` (`403` for guest) on `POST /api/v1/booking-requests/{id}/quote` with per-line pricing (`unit_price >= 0`) and partial decline/omit, and snapshot included add-ons into `booking_addon` upon conversion.
+- [ ] **Task 6: Playwright E2E Coverage & Full Workspace Quality Gate (`playwright`, workspace)**
+  - **Scope:** S
+  - **Description:** Using `createListingCopy()` + `psql` inserting 3+ processed `listing_image` rows (named + unnamed) so parallel E2E workers never mutate shared `The Courtyard Studio`, add E2E tests in: (1) `playwright/e2e/admin-portal/listings-admin.spec.ts` covering multi-photo Suite 1 selection, cover reordering, save/reload persistence, `/admin/listings/{id}/preview` carousel/lightbox parity, **AC #4 delete-then-save** (delete one assigned photo via `#listing-photos-slot`, save, verify guest/preview renders remaining photos without broken `<img>`), and extending `'pre-fills the studio when cloning'` to verify empty suite photo selections; and (2) `playwright/e2e/guest-portal/listing-detail.spec.ts` covering untouched seeded single-photo suite (no carousel chrome), inline multi-photo suite carousel stepping & counter update (verifying `[data-carousel-step]` does not open `#photo-viewer`), suite-scoped `#photo-viewer` navigation (buttons, `ArrowRight`, `Escape`, captions), mobile (`390x844`) zero horizontal overflow (`scrollWidth === clientWidth`), and zero CSP errors. Execute the isolated CI-mirrored Rust sanity gates (`CONSTRAINTS.md` §2) and Playwright E2E gates separately.
   - **Files Touched:**
-    - `db_core/src/booking_request/request.rs`
-    - `db_core/src/booking_request/quote.rs`
-    - `db_core/src/booking_request/convert.rs`
-    - `app_api/booking_api/src/apis/booking_requests.rs`
-    - `app_api/booking_api/src/apis/request_api_tests.rs`
+    - `playwright/e2e/admin-portal/listings-admin.spec.ts`
+    - `playwright/e2e/guest-portal/listing-detail.spec.ts`
   - **Acceptance Criteria:**
-    - [ ] `BookingMode::Instant` bypass succeeds only with valid active `quote_on_request` add-on on that listing.
-    - [ ] Host can quote each `quote_on_request` line individually or omit declined lines; guest receives `403` on quote endpoint.
-  - **Verification Command:** `cargo test -p db_core booking_request && cargo test -p booking_api request_api && cargo clippy -p booking_api --all-targets -- -D warnings -D missing_docs`
-  - **Dependencies:** Task 6
-
-- [x] **Task 8: Post-Booking Reservation Changes & 3-Step Quote Flow (`db_core` + `booking_api`)**
-  - **Scope:** M
-  - **Description:** Update `db_core/src/reservation_change.rs` and `app_api/booking_api/src/apis/reservation_changes.rs` for adding/removing add-ons, `service_date` updates (`400 INVALID_ADDON_SERVICE_DATE` on out-of-bounds stay shrinking), auto-recomputing `per_night`/`per_person`/`per_person_per_night` on date/guest changes, 3-step `quote_on_request` flow (`pending_host_quote` → `quoted_pending_guest` → guest `accept` with `quote_expires_at`), single-active-change-request enforcement, and strict lock order (`listing -> booking -> promo_code -> reservation_change_request -> booking_addon (ORDER BY id)`).
-  - **Files Touched:**
-    - `db_core/src/reservation_change.rs`
-    - `app_api/booking_api/src/apis/reservation_changes.rs`
-    - `app_api/booking_api/src/apis/routes.rs`
-    - `app_api/booking_api/src/apis/tests.rs`
-  - **Acceptance Criteria:**
-    - [ ] Integration tests verify fixed-price add/remove, 3-step `quote_on_request` flow, stay-change recomputation, `403` role-direction & `booking_id` IDOR checks, and concurrent settlement safety.
-  - **Verification Command:** `cargo test -p db_core reservation_change && cargo test -p booking_api reservation_change && cargo clippy -p booking_api --all-targets -- -D warnings -D missing_docs`
-  - **Dependencies:** Task 6
-
-- [x] **Task 9: Cancellation Refunds, Payout Ledger, Tax Documents & Emails (`common` + `db_core` + `booking_api`)**
-  - **Scope:** M
-  - **Description:** Wire itemized add-ons into `booking_api/src/apis/documents.rs` (`GET /cancellation-quote`), `booking_updates.rs` (`DELETE /bookings/{id}`), `db_core/src/payout_ledger.rs` (including retained payout on partial cancellation), `db_core/src/tax_document.rs`, `common/src/email.rs`, and `booking_api/src/apis/notifications.rs` (HTML-escaped `guest_note`).
-  - **Files Touched:**
-    - `common/src/email.rs`
-    - `db_core/src/payout_ledger.rs`
-    - `db_core/src/tax_document.rs`
-    - `app_api/booking_api/src/apis/documents.rs`
-    - `app_api/booking_api/src/apis/notifications.rs`
-  - **Acceptance Criteria:**
-    - [ ] Cancellation quote & execution return per-add-on refund lines and proportional tax refunds; retained payout includes retained add-on share.
-    - [ ] Tax documents, payout ledger/CSV, and email outbox payloads itemize add-ons cleanly.
-  - **Verification Command:** `cargo test -p booking_api && cargo clippy -p booking_api --all-targets -- -D warnings -D missing_docs`
-  - **Dependencies:** Task 3, Task 6
-
-- [x] **Task 10: Typed API Client & Admin/Host Portal UI (`web_client` + `web_ui_admin`)**
-  - **Scope:** M
-  - **Description:** Add typed add-on methods to `web_client` and build `/admin/addon-catalogue`, listing edit add-ons panel (catalogue + custom with inherited `is_taxable` badge), Request-to-Book per-line quoting UI (`requests.rs`), reservation change quoting/review (`bookings/`), and itemized booking/payout views (`payouts.rs`) in `web_ui_admin`.
-  - **Files Touched:**
-    - `web_client/src/client.rs`
-    - `web_ui_admin/src/pages/addon_catalogue.rs`
-    - `web_ui_admin/src/pages/listings/`
-    - `web_ui_admin/src/pages/requests.rs`
-    - `web_ui_admin/src/pages/payouts.rs`
-  - **Acceptance Criteria:**
-    - [ ] Admin can manage catalogue; hosts can configure listing add-ons and quote `quote_on_request` requests/changes; all SSR templates HTML-escape user/host text.
-  - **Verification Command:** `cargo test -p web_client -p web_ui_admin && cargo clippy -p web_client -p web_ui_admin --all-targets -- -D warnings -D missing_docs`
-  - **Dependencies:** Task 5, Task 7, Task 8, Task 9
-
-- [x] **Task 11: Guest Portal UI (`web_ui_guest`)**
-  - **Scope:** M
-  - **Description:** Update `listing_detail.rs` (available add-ons with converted prices / `"Quote on request"`), `checkout.rs` (quantity stepper, `[check_in, check_out]` date picker, note input, 300ms debounced HTMX quote refresh excluding `guest_note`, and auto-routing to Request-to-Book when any `quote_on_request` add-on is selected), `requests.rs`, `bookings.rs`, `booking_change.rs` (add/remove + accept quoted change), and `documents.rs` (cancellation refund lines & tax document itemization).
-  - **Files Touched:**
-    - `web_ui_guest/src/pages/listing_detail.rs`
-    - `web_ui_guest/src/pages/checkout.rs`
-    - `web_ui_guest/src/pages/booking_change.rs`
-    - `web_ui_guest/src/pages/bookings.rs`
-    - `web_ui_guest/src/pages/documents.rs`
-  - **Acceptance Criteria:**
-    - [ ] Guest checkout updates quotes via 300ms-debounced HTMX and routes `quote_on_request` selections into Request-to-Book.
-    - [ ] Cancellation preview and tax documents display itemized add-on lines.
-  - **Verification Command:** `cargo test -p web_ui_guest && cargo clippy -p web_ui_guest --all-targets -- -D warnings -D missing_docs`
-  - **Dependencies:** Task 10
-
-- [x] **Task 12: OpenAPI, SQLx Offline Metadata, `ARCHITECTURE.md` & Playwright E2E**
-  - **Scope:** M
-  - **Description:** Regenerate `openapi.yaml`, `openapi-prod.yaml`, and `.sqlx/` (`cargo sqlx prepare --workspace`), update `docs/ARCHITECTURE.md` §4.2 with add-on pricing order, add Playwright E2E tests covering admin catalogue, host add-on setup, guest checkout (fixed + `quote_on_request`), host quoting, post-booking change, and cancellation preview, and run full `CONSTRAINTS.md` sanity checks.
-  - **Files Touched:**
-    - `openapi.yaml`
-    - `openapi-prod.yaml`
-    - `.sqlx/`
-    - `docs/ARCHITECTURE.md`
-    - `e2e/` (Playwright specs)
-  - **Acceptance Criteria:**
-    - [ ] `cargo sqlx prepare --workspace --check` passes.
-    - [ ] Full workspace `fmt`, `clippy -D warnings -D missing_docs`, backend tests, Web UI tests, and Playwright E2E tests pass.
-  - **Verification Command:** `cargo sqlx prepare --workspace --check && SQLX_OFFLINE=true cargo clippy --workspace --all-features -- -D warnings -D missing_docs`
-  - **Dependencies:** Task 11
+    - [ ] Admin E2E verifies multi-photo suite selection, cover reordering, save/reload persistence, `/admin/listings/{id}/preview` parity, delete-then-save resiliency (AC #4), and empty suite photos on clone.
+    - [ ] Guest E2E verifies seeded 1-photo suite without carousel chrome, inline suite carousel stepping, suite-scoped lightbox navigation (button + keyboard + Escape), mobile `390x844` zero horizontal overflow, and zero CSP errors.
+    - [ ] All `CONSTRAINTS.md` §2 Rust sanity gates (isolated backend/UI test split, formatting, SQLx offline check/prepare, clippy `-D warnings` and `-D missing_docs`, zero `.unwrap()`/`.expect()` in new production/inline-test diff) and Playwright E2E gates pass.
+  - **Verification Command:**
+    - *Rust Sanity Gate:* `cargo fmt --check && topcoat fmt --check web_ui_common/src/components/suite_card.rs web_ui_common/src/components/domain/listing_detail.rs web_ui_admin/src/pages/listings/suite_field.rs web_ui_admin/src/pages/listings/images.rs web_ui_admin/src/pages/listings/create.rs web_ui_admin/src/pages/listings/form.rs && SQLX_OFFLINE=true cargo check --workspace --all-features --tests && SQLX_OFFLINE=true cargo clippy --workspace --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy --workspace --all-features -- -D missing_docs && ! git diff 00965307 -- app_api/ common/ db_core/ web_client/src web_ui_common/src web_ui_guest/src web_ui_admin/src | rg -q '^\+.*\.(unwrap|expect)\(' && cargo sqlx prepare --workspace --check && cargo test --verbose --workspace --exclude web_client --exclude web_ui_common --exclude web_ui_guest --exclude web_ui_admin && cargo test -p web_client -p web_ui_common -p web_ui_guest -p web_ui_admin --verbose`
+    - *Playwright E2E Gate:* `devenv shell test-e2e --project=ui-js-chromium --project=ui-js-firefox playwright/e2e/ui-js/ui-js.spec.ts && devenv shell test-e2e --project=admin-portal-chromium playwright/e2e/admin-portal/listings-admin.spec.ts && devenv shell test-e2e --project=guest-portal-chromium playwright/e2e/guest-portal/listing-detail.spec.ts`
+  - **Dependencies:** Task 3, Task 5
