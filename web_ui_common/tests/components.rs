@@ -409,12 +409,28 @@ fn suite(name: &str) -> common::listing_details::SuiteItem {
     }
 }
 
+fn suite_photo(
+    url: &str,
+    alt: &str,
+    caption: Option<&str>,
+) -> web_ui_common::components::suite_card::SuiteCardPhoto {
+    web_ui_common::components::suite_card::SuiteCardPhoto {
+        url: url.into(),
+        alt: alt.into(),
+        caption: caption.map(str::to_string),
+    }
+}
+
 #[tokio::test]
 async fn suite_cards_show_beds_guests_bath_and_features() {
     let cx = &Cx::default();
     let suites = vec![(
         suite("Oceanfront Master"),
-        Some("https://example.com/a.jpg".to_string()),
+        vec![suite_photo(
+            "https://example.com/a.jpg",
+            "Oceanfront Master",
+            Some("Bedroom"),
+        )],
     )];
     let out = html(
         view! { web_ui_common::components::suite_card::suites_grid(suites: suites) },
@@ -427,10 +443,17 @@ async fn suite_cards_show_beds_guests_bath_and_features() {
         "2 guests",
         "En-suite, soaking tub",
         "Direct ocean view",
+        r#"data-lightbox-group="photo-viewer""#,
+        r#"data-lightbox-index="0""#,
+        r#"data-caption="Bedroom""#,
     ] {
         assert!(out.contains(text), "{text}: {out}");
     }
     assert!(out.contains(r#"loading="lazy""#), "{out}");
+    assert!(
+        !out.contains("data-carousel-step") && !out.contains("data-carousel-counter"),
+        "single-photo suite omits carousel chrome: {out}"
+    );
     assert!(
         !out.contains("<details"),
         "no Show all for one suite: {out}"
@@ -438,10 +461,66 @@ async fn suite_cards_show_beds_guests_bath_and_features() {
 }
 
 #[tokio::test]
+async fn suite_card_with_zero_photos_renders_placeholder_without_img_or_lightbox() {
+    let cx = &Cx::default();
+    let out = html(
+        view! { web_ui_common::components::suite_card::suite_card(suite: suite("Empty Suite"), photos: vec![]) },
+        cx,
+    )
+    .await;
+    assert!(out.contains("bg-photo-placeholder"), "{out}");
+    assert!(
+        !out.contains("<img")
+            && !out.contains("data-lightbox-group")
+            && !out.contains("data-carousel"),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn suite_card_with_multiple_photos_renders_scroll_snap_carousel_and_lightbox() {
+    let cx = &Cx::default();
+    let photos = vec![
+        suite_photo(
+            "https://example.com/1.jpg",
+            "Master — Bedroom",
+            Some("Bedroom"),
+        ),
+        suite_photo(
+            "https://example.com/2.jpg",
+            "Master — Balcony",
+            Some("Balcony"),
+        ),
+        suite_photo("https://example.com/3.jpg", "Master — Photo 3", None),
+    ];
+    let out = html(
+        view! { web_ui_common::components::suite_card::suite_card(suite: suite("Master"), photos: photos) },
+        cx,
+    )
+    .await;
+    for expected in [
+        "data-carousel",
+        "data-carousel-track",
+        "snap-x",
+        "motion-safe:scroll-smooth",
+        r#"data-lightbox-group="photo-viewer""#,
+        r#"data-lightbox-index="0""#,
+        r#"data-lightbox-index="1""#,
+        r#"data-lightbox-index="2""#,
+        r#"data-carousel-step="-1""#,
+        r#"data-carousel-step="1""#,
+        "data-carousel-counter",
+        "1 / 3",
+    ] {
+        assert!(out.contains(expected), "missing {expected}: {out}");
+    }
+}
+
+#[tokio::test]
 async fn more_than_four_suites_hide_the_rest_behind_show_all() {
     let cx = &Cx::default();
     let suites = (1..=6)
-        .map(|i| (suite(&format!("Suite {i}")), None))
+        .map(|i| (suite(&format!("Suite {i}")), vec![]))
         .collect::<Vec<_>>();
     let out = html(
         view! { web_ui_common::components::suite_card::suites_grid(suites: suites) },

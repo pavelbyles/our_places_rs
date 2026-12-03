@@ -515,34 +515,66 @@ mod layout_tests {
     use uuid::Uuid;
 
     #[test]
-    fn suite_photos_come_only_from_the_listings_own_images() {
-        let own = Uuid::now_v7();
-        let images = vec![ListingImageResponse {
-            id: own,
-            url: "https://storage.googleapis.com/b/listings/own".into(),
-            name: None,
-        }];
-        let suite = |image_id: Option<Uuid>| SuiteItem {
-            name: "Master".into(),
+    fn suite_photos_preserve_order_trim_captions_filter_missing_and_allow_reuse() {
+        let own1 = Uuid::now_v7();
+        let own2 = Uuid::now_v7();
+        let own3 = Uuid::now_v7();
+        let images = vec![
+            ListingImageResponse {
+                id: own1,
+                url: "https://storage.googleapis.com/b/listings/1".into(),
+                name: Some("  Ocean balcony  ".into()),
+            },
+            ListingImageResponse {
+                id: own2,
+                url: "https://storage.googleapis.com/b/listings/2".into(),
+                name: Some("   ".into()),
+            },
+            ListingImageResponse {
+                id: own3,
+                url: "https://storage.googleapis.com/b/listings/3".into(),
+                name: None,
+            },
+        ];
+        let suite = |name: &str, image_ids: Vec<Uuid>| SuiteItem {
+            name: name.into(),
             bed_configuration: "1 king".into(),
             max_guests: 2,
             features: vec![],
             en_suite: None,
-            image_ids: image_id.into_iter().collect(),
+            image_ids,
         };
         let resolved = suites_with_photos(
-            &[suite(Some(own)), suite(Some(Uuid::now_v7())), suite(None)],
+            &[
+                suite("Master", vec![own2, Uuid::now_v7(), own1]),
+                suite("Guest", vec![own1, own3]),
+                suite("Empty", vec![Uuid::now_v7()]),
+            ],
             &images,
         );
-        let photos: Vec<_> = resolved.iter().map(|(_, p)| p.as_deref()).collect();
+        let urls: Vec<Vec<&str>> = resolved
+            .iter()
+            .map(|(_, ps)| ps.iter().map(|p| p.url.as_str()).collect())
+            .collect();
         assert_eq!(
-            photos,
-            [
-                Some("https://storage.googleapis.com/b/listings/own"),
-                None,
-                None
+            urls,
+            vec![
+                vec![
+                    "https://storage.googleapis.com/b/listings/2",
+                    "https://storage.googleapis.com/b/listings/1",
+                ],
+                vec![
+                    "https://storage.googleapis.com/b/listings/1",
+                    "https://storage.googleapis.com/b/listings/3",
+                ],
+                vec![],
             ]
         );
+        let captions: Vec<Option<&str>> =
+            resolved[0].1.iter().map(|p| p.caption.as_deref()).collect();
+        assert_eq!(captions, [None, Some("Ocean balcony")]);
+        assert_eq!(resolved[0].1[0].alt, "Master — Photo 2");
+        assert_eq!(resolved[0].1[1].alt, "Master — Ocean balcony");
     }
 
     #[test]

@@ -58,7 +58,7 @@ Task 2 (ui.js carousel/lightbox) ─┼─► Task 3 (suite_card + SSR)  │
   - **Verification Command:** `devenv shell test-e2e --project=ui-js-chromium playwright/e2e/ui-js/ui-js.spec.ts`
   - **Dependencies:** None
 
-- [ ] **Task 3: Multi-Photo Suite Cards & Photo Resolution (`web_ui_common`, `web_ui_guest`)**
+- [x] **Task 3: Multi-Photo Suite Cards & Photo Resolution (`web_ui_common`, `web_ui_guest`)**
   - **Scope:** M
   - **Description:** Define documented `pub struct SuiteCardPhoto { pub url: String, pub alt: String, pub caption: Option<String> }` in `web_ui_common/src/components/suite_card.rs` and update `suite_card` / `suites_grid`: add `min-w-0` on `<article data-suite="">` (preventing 2-column CSS Grid blowout); 0 photos renders unchanged placeholder; 1 photo renders clickable `data-lightbox-group="photo-viewer"` button without carousel arrows/counter; 2+ photos renders `[data-carousel]` (`min-w-0`) with CSS `scroll-snap` `[data-carousel-track]` (`motion-safe:scroll-smooth`, `data-lightbox-group="photo-viewer"`), slides with `overflow-hidden block border-0 p-0` (preventing `group-hover:scale-105` seam bleed), sibling `[data-carousel-step="-1"|"1"]` arrows (server-rendered `hidden`), and sibling `[data-carousel-counter]` badge (`1 / N`). Update `suites_with_photos` in `web_ui_common/src/components/domain/listing_detail.rs` to index `details.images` once in a `HashMap<Uuid, ...>` ($O(M)$) and resolve ordered `Vec<SuiteCardPhoto>` (skipping missing/deleted IDs, supporting cross-suite reuse, using `photo_label` for `alt` and trimming whitespace-only `ListingImageResponse.name` to `None` for `caption`). Always render prev/next `[data-lightbox-step]` buttons inside `#photo-viewer` so `ui.js` toggles them dynamically per active group. Update component & resolver tests in `web_ui_common/tests/components.rs` (including `#photo-viewer` steppers rendered when `images.len() == 1`) and `web_ui_guest/src/pages/listing_detail.rs` (zero `.unwrap()`/`.expect()`).
   - **Files Touched:**
@@ -67,9 +67,9 @@ Task 2 (ui.js carousel/lightbox) ─┼─► Task 3 (suite_card + SSR)  │
     - `web_ui_common/tests/components.rs`
     - `web_ui_guest/src/pages/listing_detail.rs`
   - **Acceptance Criteria:**
-    - [ ] `suites_with_photos` preserves `suite.image_ids` order, omits unknown/deleted IDs, trims whitespace-only captions to `None`, resolves `alt`, and supports reusing one photo across multiple suites.
-    - [ ] `suite_card` renders placeholder for 0 photos, single lightbox trigger (no carousel chrome) for 1 photo, and `min-w-0` + `motion-safe:scroll-smooth` track + overflow-clipped slides + arrows + `1 / N` counter + lightbox triggers for 2+ photos.
-    - [ ] `#photo-viewer` renders prev/next `[data-lightbox-step]` controls unconditionally (verified even when `images.len() == 1`).
+    - [x] `suites_with_photos` preserves `suite.image_ids` order, omits unknown/deleted IDs, trims whitespace-only captions to `None`, resolves `alt`, and supports reusing one photo across multiple suites.
+    - [x] `suite_card` renders placeholder for 0 photos, single lightbox trigger (no carousel chrome) for 1 photo, and `min-w-0` + `motion-safe:scroll-smooth` track + overflow-clipped slides + arrows + `1 / N` counter + lightbox triggers for 2+ photos.
+    - [x] `#photo-viewer` renders prev/next `[data-lightbox-step]` controls unconditionally (verified even when `images.len() == 1`).
   - **Verification Command:** `topcoat fmt --check web_ui_common/src/components/suite_card.rs web_ui_common/src/components/domain/listing_detail.rs && cargo test -p web_ui_common -p web_ui_guest && SQLX_OFFLINE=true cargo clippy -p web_ui_common -p web_ui_guest --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p web_ui_common -p web_ui_guest --all-features -- -D missing_docs`
   - **Dependencies:** Task 1, Task 2
 

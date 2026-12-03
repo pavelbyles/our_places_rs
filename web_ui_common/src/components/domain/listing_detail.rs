@@ -1,11 +1,13 @@
 //! Shared listing detail presentation helpers, map, and booking/preview CTAs
 //! used by both `web_ui_guest` and `web_ui_admin`'s listing preview.
 
+use std::collections::HashMap;
+
 use common::addon::{AddonPricingUnit, ListingAddonDto};
 use common::booking_request::BookingMode;
 use common::listing_details::{
     CuratedTestimonial, Ribbon, ServiceAddon, StructuredListingDetails, SuiteItem,
-    amenity_groups_for, drive_time,
+    amenity_groups_for, drive_time, photo_label,
 };
 use common::location::LocationPrecision;
 use common::models::{ListingDetails, ListingImageResponse, ListingResponse, ReviewResponse};
@@ -27,7 +29,7 @@ use crate::components::listing_hero::listing_hero;
 use crate::components::map::{MapKind, MapPoint, map_container};
 use crate::components::section_nav::{PILL, PILL_SM, section_nav};
 use crate::components::star_rating::star_rating;
-use crate::components::suite_card::suites_grid;
+use crate::components::suite_card::{SuiteCardPhoto, suites_grid};
 use crate::map_config::map_config;
 
 /// Maximum gallery tiles shown in the hero grid.
@@ -206,22 +208,40 @@ pub fn paragraphs(description: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// Each suite with its photo: the listing image its `image_id` names. An
-/// id that isn't one of this listing's images gives no photo.
+/// Each suite with its resolved photos in host order. Any ID that isn't one of
+/// this listing's own images is omitted.
 pub fn suites_with_photos(
     suites: &[SuiteItem],
     images: &[ListingImageResponse],
-) -> Vec<(SuiteItem, Option<String>)> {
+) -> Vec<(SuiteItem, Vec<SuiteCardPhoto>)> {
+    let by_id: HashMap<_, _> = images
+        .iter()
+        .enumerate()
+        .map(|(i, image)| (image.id, (i, image)))
+        .collect();
     suites
         .iter()
         .map(|suite| {
-            let photo = suite.cover_image_id().and_then(|id| {
-                images
-                    .iter()
-                    .find(|image| image.id == id)
-                    .map(|image| image.url.clone())
-            });
-            (suite.clone(), photo)
+            let photos = suite
+                .image_ids
+                .iter()
+                .filter_map(|id| by_id.get(id))
+                .map(|&(idx, image)| {
+                    let label = photo_label(image.name.as_deref(), idx);
+                    let caption = image
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_string);
+                    SuiteCardPhoto {
+                        url: image.url.clone(),
+                        alt: format!("{} — {label}", suite.name),
+                        caption,
+                    }
+                })
+                .collect();
+            (suite.clone(), photos)
         })
         .collect()
 }
@@ -413,7 +433,9 @@ pub async fn location_map(
             } else {
                 <div
                     aria-hidden="true"
-                    class=(format!("{BOX} bg-linear-to-br from-chip to-photo-placeholder"))
+                    class=(format!(
+                        "{BOX} bg-linear-to-br from-chip to-photo-placeholder",
+                    ))
                 >
                     <span
                         class="absolute top-1/2 left-1/2 size-14 -translate-1/2 rounded-full bg-primary/20"
@@ -425,7 +447,10 @@ pub async fn location_map(
             }
         } else {
             <div class=(format!("{BOX} grid place-items-center bg-muted"))>
-                <p data-testid="location-not-mapped" class="text-sm text-muted-foreground">
+                <p
+                    data-testid="location-not-mapped"
+                    class="text-sm text-muted-foreground"
+                >
                     "Location not mapped"
                 </p>
             </div>
@@ -668,7 +693,10 @@ pub async fn listing_detail_view(
                 rating: rating,
                 review_count: review_count,
                 photo: images.first().map(|(src, _)| src.clone()),
-                photo_alt: images.first().map(|(_, alt)| alt.clone()).unwrap_or_default(),
+                photo_alt: images
+                    .first()
+                    .map(|(_, alt)| alt.clone())
+                    .unwrap_or_default(),
                 photo_count: images.len()
             )
             <div
@@ -708,7 +736,11 @@ pub async fn listing_detail_view(
                         aria-labelledby="overview-heading"
                         class=(format!(
                             "grid scroll-mt-24 items-center gap-10 pt-10 lg:gap-14 lg:pt-16 {}",
-                            if intro_photo.is_some() { "lg:grid-cols-[1.05fr_1fr]" } else { "" },
+                            if intro_photo.is_some() {
+                                "lg:grid-cols-[1.05fr_1fr]"
+                            } else {
+                                ""
+                            },
                         ))
                     >
                         <div class="min-w-0">
@@ -800,7 +832,12 @@ pub async fn listing_detail_view(
                                 <h2 id="amenities-heading" class="font-serif text-2xl">
                                     "What this place offers"
                                 </h2>
-                                <p id="listing-facts" class="text-sm text-muted-foreground">(facts)</p>
+                                <p
+                                    id="listing-facts"
+                                    class="text-sm text-muted-foreground"
+                                >
+                                    (facts)
+                                </p>
                                 amenity_groups(groups: groups)
                             </section>
                             if has_services {
@@ -850,9 +887,7 @@ pub async fn listing_detail_view(
                                                                 concierge_addon_item_body(row: row)
                                                             </li>
                                                         } else {
-                                                            <li class="py-2.5">
-                                                                concierge_addon_item_body(row: row)
-                                                            </li>
+                                                            <li class="py-2.5">concierge_addon_item_body(row: row)</li>
                                                         }
                                                     }
                                                 </ul>
@@ -865,7 +900,9 @@ pub async fn listing_detail_view(
                                                         type="button"
                                                         disabled=(true)
                                                         aria-disabled="true"
-                                                        class=(format!("{PILL_SM} w-fit cursor-not-allowed opacity-60"))
+                                                        class=(format!(
+                                                            "{PILL_SM} w-fit cursor-not-allowed opacity-60",
+                                                        ))
                                                     >
                                                         "Ask us to arrange"
                                                     </button>
@@ -937,7 +974,10 @@ pub async fn listing_detail_view(
                                         </h2>
                                     </div>
                                     if reviews.is_empty() {
-                                        <div data-testid="guestbook" class="grid gap-6 sm:grid-cols-2">
+                                        <div
+                                            data-testid="guestbook"
+                                            class="grid gap-6 sm:grid-cols-2"
+                                        >
                                             for quote in guestbook {
                                                 <figure
                                                     class="m-0 grid content-start gap-2.5 border-l-2 border-primary py-1 pl-5"
@@ -947,9 +987,13 @@ pub async fn listing_detail_view(
                                                     >
                                                         (format!("\u{201c}{}\u{201d}", quote.quote.trim()))
                                                     </blockquote>
-                                                    <figcaption class="flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
+                                                    <figcaption
+                                                        class="flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground"
+                                                    >
                                                         (guestbook_credit(&quote))
-                                                        star_rating(rating: Some(f64::from(quote.rating.clamp(1, 5))))
+                                                        star_rating(
+                                                            rating: Some(f64::from(quote.rating.clamp(1, 5)))
+                                                        )
                                                     </figcaption>
                                                 </figure>
                                             }
@@ -1010,11 +1054,16 @@ pub async fn listing_detail_view(
                                     <div class="grid gap-6 md:grid-cols-[1.2fr_1fr]">
                                         location_map(point: map_point)
                                         if !nearby.is_empty() {
-                                            <ul data-testid="drive-times" class="divide-y divide-divider text-sm">
+                                            <ul
+                                                data-testid="drive-times"
+                                                class="divide-y divide-divider text-sm"
+                                            >
                                                 for (name, time) in nearby {
                                                     <li class="flex justify-between gap-3 py-3">
                                                         <span>(name)</span>
-                                                        <span class="shrink-0 font-medium tabular-nums">(time)</span>
+                                                        <span class="shrink-0 font-medium tabular-nums">
+                                                            (time)
+                                                        </span>
                                                     </li>
                                                 }
                                             </ul>
@@ -1103,11 +1152,18 @@ pub async fn listing_detail_view(
                                     >
                                         "Gallery"
                                     </p>
-                                    <h2 id="photos-heading" class="font-serif text-[clamp(28px,3vw,38px)]">
+                                    <h2
+                                        id="photos-heading"
+                                        class="font-serif text-[clamp(28px,3vw,38px)]"
+                                    >
                                         "Around the house"
                                     </h2>
                                 </div>
-                                <button type="button" data-dialog-open="gallery-dialog" class=(PILL_SM)>
+                                <button
+                                    type="button"
+                                    data-dialog-open="gallery-dialog"
+                                    class=(PILL_SM)
+                                >
                                     (format!("All {} photos", images.len()))
                                 </button>
                             </div>
@@ -1215,24 +1271,22 @@ pub async fn listing_detail_view(
                                     alt=""
                                     class="max-h-[88dvh] max-w-[92vw] object-contain"
                                 />
-                                if images.len() > 1 {
-                                    <button
-                                        type="button"
-                                        data-lightbox-step="-1"
-                                        aria-label="Previous photo"
-                                        class="absolute top-1/2 left-3 size-12 -translate-y-1/2 rounded-full bg-white/15 text-3xl leading-none hover:bg-white/25"
-                                    >
-                                        "‹"
-                                    </button>
-                                    <button
-                                        type="button"
-                                        data-lightbox-step="1"
-                                        aria-label="Next photo"
-                                        class="absolute top-1/2 right-3 size-12 -translate-y-1/2 rounded-full bg-white/15 text-3xl leading-none hover:bg-white/25"
-                                    >
-                                        "›"
-                                    </button>
-                                }
+                                <button
+                                    type="button"
+                                    data-lightbox-step="-1"
+                                    aria-label="Previous photo"
+                                    class="absolute top-1/2 left-3 size-12 -translate-y-1/2 rounded-full bg-white/15 text-3xl leading-none hover:bg-white/25"
+                                >
+                                    "‹"
+                                </button>
+                                <button
+                                    type="button"
+                                    data-lightbox-step="1"
+                                    aria-label="Next photo"
+                                    class="absolute top-1/2 right-3 size-12 -translate-y-1/2 rounded-full bg-white/15 text-3xl leading-none hover:bg-white/25"
+                                >
+                                    "›"
+                                </button>
                                 <p
                                     id="photo-viewer-caption"
                                     data-lightbox-caption=""
@@ -1265,7 +1319,9 @@ pub async fn listing_detail_view(
                         <div
                             class="bleed-inner grid justify-items-center gap-5 py-16 text-center lg:py-24"
                         >
-                            <p class="text-xs font-medium tracking-[0.22em] uppercase opacity-80">
+                            <p
+                                class="text-xs font-medium tracking-[0.22em] uppercase opacity-80"
+                            >
                                 "Plan your stay"
                             </p>
                             <h2
@@ -1489,7 +1545,7 @@ mod quote_panel_tests {
                     quote: None,
                     mode: BookingMode::Instant,
                     cta_mode: CtaMode::Preview,
-                    rate_unset: true,
+                    rate_unset: true
                 )
             },
             cx,
@@ -1524,7 +1580,7 @@ mod quote_panel_tests {
                         checkout_href: "/checkout/active-villa".to_string(),
                         enquire_href: "/listings/active-villa/enquire".to_string(),
                     },
-                    rate_unset: false,
+                    rate_unset: false
                 )
             },
             cx,
@@ -1760,13 +1816,15 @@ mod concierge_addons_tests {
                     quote_url: "/listings/the-courtyard-studio/quote".to_string(),
                     cta_mode: CtaMode::Live {
                         checkout_href: "/checkout/the-courtyard-studio".to_string(),
-                        enquire_href: "/listings/the-courtyard-studio/enquire".to_string(),
+                        enquire_href: "/listings/the-courtyard-studio/enquire".to_string(
+
+                        ),
                     },
                     no_rate_for: None,
                     currency: Some("JMD".to_string()),
                     addon_currency: "JMD".to_string(),
                     addon_fx_rate: Some(dec!(158.50)),
-                    default_guests: 2,
+                    default_guests: 2
                 )
             },
             cx,
@@ -1826,7 +1884,7 @@ mod concierge_addons_tests {
                     currency: None,
                     addon_currency: "USD".to_string(),
                     addon_fx_rate: Some(dec!(1.00)),
-                    default_guests: 1,
+                    default_guests: 1
                 )
             },
             cx,
@@ -1839,5 +1897,45 @@ mod concierge_addons_tests {
         assert!(out.contains("Pre-arrival grocery stocking"), "{out}");
         assert!(out.contains("On request"), "{out}");
         assert!(!out.contains("Inactive Only"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn listing_detail_view_renders_photo_viewer_steppers_even_with_one_listing_image() {
+        let details = ListingDetails {
+            listing: base_listing(None),
+            images: vec![common::models::ListingImageResponse {
+                id: Uuid::now_v7(),
+                url: "https://storage.googleapis.com/b/listings/only.webp".to_string(),
+                name: Some("Pool".to_string()),
+            }],
+            host_name: None,
+            rating_summary: None,
+            addons: Vec::new(),
+        };
+
+        let cx = &Cx::default();
+        let out = render(
+            view! {
+                listing_detail_view(
+                    details: details,
+                    reviews: Vec::new(),
+                    calendar: calendar(),
+                    quote: None,
+                    quote_url: "/listings/the-courtyard-studio/quote".to_string(),
+                    cta_mode: CtaMode::Preview,
+                    no_rate_for: None,
+                    currency: None,
+                    addon_currency: "USD".to_string(),
+                    addon_fx_rate: Some(dec!(1.00)),
+                    default_guests: 1
+                )
+            },
+            cx,
+        )
+        .await;
+
+        assert!(out.contains(r#"id="photo-viewer""#), "{out}");
+        assert!(out.contains(r#"data-lightbox-step="-1""#), "{out}");
+        assert!(out.contains(r#"data-lightbox-step="1""#), "{out}");
     }
 }
