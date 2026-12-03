@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE listing_image AS li\n            SET display_order = v.ord, updated_at = NOW()\n            FROM UNNEST($2::uuid[], $3::int4[]) AS v(id, ord)\n            WHERE li.id = v.id AND li.listing_id = $1 AND li.parent_id IS NULL\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d037c143a5f33658b6848ff11347995d619347eae8a71686fc61e0fbcdcb7a16"
+}

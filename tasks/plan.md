@@ -45,7 +45,7 @@ Task 4 (ui.js DnD/move + CSS + ui-js E2E) ─────┴──► Task 5 (we
   - **Verification Command:** `cargo test -p common -p api_core && SQLX_OFFLINE=true cargo check --workspace --all-features --tests && SQLX_OFFLINE=true cargo clippy -p common -p api_core --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p common -p api_core --all-features -- -D missing_docs`
   - **Dependencies:** None
 
-- [ ] **Task 2: Database Photo Reordering & Primary Selection (`db_core`)**
+- [x] **Task 2: Database Photo Reordering & Primary Selection (`db_core`)**
   - **Scope:** S
   - **Description:** Implement and document `pub async fn reorder_listing_images(tx: &mut sqlx::PgConnection, listing_id: Uuid, image_ids: &[Uuid]) -> Result<Vec<Uuid>>` and `pub async fn set_primary_listing_image(tx: &mut sqlx::PgConnection, listing_id: Uuid, image_id: Uuid) -> Result<()>` in `db_core/src/listing/images.rs`, and re-export both in `db_core/src/listing/mod.rs`. Both functions bump `UPDATE listing SET updated_at = NOW() WHERE id = $1` first (enforcing `listing` -> `listing_image` lock order to prevent deadlocks and keep `listing_last_modified` accurate). `reorder_listing_images` locks processed parent rows (`WHERE listing_id = $1 AND parent_id IS NULL AND status = 'Processed' ORDER BY display_order ASC, created_at ASC FOR UPDATE`), rejects duplicate IDs with `DbError::ValidationError`, rejects unknown/cross-listing/variant/non-processed IDs with `DbError::Sqlx(sqlx::Error::RowNotFound)` without modifying rows, appends any newly processed locked parent IDs not in `image_ids` preserving their existing order, executes a single `UNNEST($2::uuid[], $3::int4[])` batch `UPDATE` (skipping when `final_order.is_empty()`), and returns `final_order`. `set_primary_listing_image` verifies the target is a processed parent photo on `listing_id` (`FOR UPDATE`, returning `RowNotFound` otherwise) and updates all parent photos on `listing_id` via `UPDATE listing_image SET is_primary = (id = $2), updated_at = NOW() WHERE listing_id = $1 AND parent_id IS NULL`. Run `cargo sqlx prepare --workspace` if compile-time `query!` macros are added. Add PostgreSQL integration tests in `db_core/src/listing/tests.rs`.
   - **Files Touched:**
@@ -54,10 +54,10 @@ Task 4 (ui.js DnD/move + CSS + ui-js E2E) ─────┴──► Task 5 (we
     - `db_core/src/listing/tests.rs`
     - `.sqlx/` (if `sqlx::query!` / `sqlx::query_scalar!` metadata updated)
   - **Acceptance Criteria:**
-    - [ ] `reorder_listing_images` updates `display_order` sequentially (`0..n`), preserves `is_primary`, appends concurrently processed parent photos at the end, and bumps `listing.updated_at`.
-    - [ ] `reorder_listing_images` rejects duplicate UUIDs (`DbError::ValidationError`) and cross-listing, unknown, non-processed, or variant (`parent_id IS NOT NULL`) UUIDs (`RowNotFound`) without modifying any rows.
-    - [ ] `set_primary_listing_image` sets `is_primary = true` on the target and `false` on all other parent photos on that listing without changing `display_order`, and returns `RowNotFound` for missing/cross-listing/variant/non-processed IDs.
-    - [ ] `cargo sqlx prepare --workspace --check` passes.
+    - [x] `reorder_listing_images` updates `display_order` sequentially (`0..n`), preserves `is_primary`, appends concurrently processed parent photos at the end, and bumps `listing.updated_at`.
+    - [x] `reorder_listing_images` rejects duplicate UUIDs (`DbError::ValidationError`) and cross-listing, unknown, non-processed, or variant (`parent_id IS NOT NULL`) UUIDs (`RowNotFound`) without modifying any rows.
+    - [x] `set_primary_listing_image` sets `is_primary = true` on the target and `false` on all other parent photos on that listing without changing `display_order`, and returns `RowNotFound` for missing/cross-listing/variant/non-processed IDs.
+    - [x] `cargo sqlx prepare --workspace --check` passes.
   - **Verification Command:** `cargo test -p db_core listing::tests:: && cargo sqlx prepare --workspace --check && SQLX_OFFLINE=true cargo clippy -p db_core --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p db_core --all-features -- -D missing_docs`
   - **Dependencies:** Task 1
 

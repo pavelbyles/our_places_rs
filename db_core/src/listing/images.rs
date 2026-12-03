@@ -238,3 +238,124 @@ where
     .await?;
     Ok(())
 }
+
+/// Reorders processed parent photos on `listing_id` according to `image_ids`.
+///
+/// Rejects duplicate IDs with [`crate::error::DbError::ValidationError`], and
+/// rejects unknown, cross-listing, variant, or non-processed IDs with
+/// `RowNotFound` without modifying any rows. Newly processed parent photos not
+/// present in `image_ids` are appended sequentially at the end.
+#[tracing::instrument(skip(tx))]
+pub async fn reorder_listing_images(
+    tx: &mut sqlx::PgConnection,
+    listing_id: Uuid,
+    image_ids: &[Uuid],
+) -> Result<Vec<Uuid>> {
+    // Bump listing first so the lock order matches delete_listing_image
+    // (`listing` -> `listing_image`) and keeps `listing_last_modified` accurate.
+    sqlx::query!(
+        "UPDATE listing SET updated_at = NOW() WHERE id = $1",
+        listing_id
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    let existing_ids: Vec<Uuid> = sqlx::query_scalar!(
+        r#"
+        SELECT id
+        FROM listing_image
+        WHERE listing_id = $1 AND parent_id IS NULL AND status = 'Processed'
+        ORDER BY display_order ASC, created_at ASC
+        FOR UPDATE
+        "#,
+        listing_id
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let existing_set: std::collections::HashSet<Uuid> = existing_ids.iter().copied().collect();
+    let mut seen = std::collections::HashSet::with_capacity(image_ids.len());
+    for &id in image_ids {
+        if !seen.insert(id) {
+            return Err(crate::error::DbError::ValidationError(
+                "Duplicate photo IDs are not allowed.".to_string(),
+            ));
+        }
+        if !existing_set.contains(&id) {
+            return Err(crate::error::DbError::Sqlx(sqlx::Error::RowNotFound));
+        }
+    }
+
+    let mut final_order = Vec::with_capacity(existing_ids.len());
+    final_order.extend_from_slice(image_ids);
+    for id in existing_ids {
+        if !seen.contains(&id) {
+            final_order.push(id);
+        }
+    }
+
+    if !final_order.is_empty() {
+        let orders: Vec<i32> = (0..final_order.len())
+            .map(|i| i32::try_from(i).unwrap_or(i32::MAX))
+            .collect();
+        sqlx::query!(
+            r#"
+            UPDATE listing_image AS li
+            SET display_order = v.ord, updated_at = NOW()
+            FROM UNNEST($2::uuid[], $3::int4[]) AS v(id, ord)
+            WHERE li.id = v.id AND li.listing_id = $1 AND li.parent_id IS NULL
+            "#,
+            listing_id,
+            &final_order,
+            &orders
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    Ok(final_order)
+}
+
+/// Designates a processed parent photo on `listing_id` as the primary card
+/// image without altering `display_order`. Returns `RowNotFound` if `image_id`
+/// is missing, belongs to another listing, is a variant, or is not processed.
+#[tracing::instrument(skip(tx))]
+pub async fn set_primary_listing_image(
+    tx: &mut sqlx::PgConnection,
+    listing_id: Uuid,
+    image_id: Uuid,
+) -> Result<()> {
+    sqlx::query!(
+        "UPDATE listing SET updated_at = NOW() WHERE id = $1",
+        listing_id
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    let _verified: Uuid = sqlx::query_scalar!(
+        r#"
+        SELECT id
+        FROM listing_image
+        WHERE id = $1 AND listing_id = $2 AND parent_id IS NULL AND status = 'Processed'
+        FOR UPDATE
+        "#,
+        image_id,
+        listing_id
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query!(
+        r#"
+        UPDATE listing_image
+        SET is_primary = (id = $2), updated_at = NOW()
+        WHERE listing_id = $1 AND parent_id IS NULL
+        "#,
+        listing_id,
+        image_id
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    Ok(())
+}
