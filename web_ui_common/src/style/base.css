@@ -186,6 +186,12 @@ input[data-date-picker] {
 }
 
 /* Listing photo gallery reordering (admin edit page) */
+#listing-photos [data-photo-frame] img {
+    pointer-events: none;
+    -webkit-user-drag: none;
+    user-select: none;
+}
+
 #listing-photos [data-photo][draggable="true"] [data-photo-drag-handle] {
     cursor: grab;
     -webkit-user-select: none;

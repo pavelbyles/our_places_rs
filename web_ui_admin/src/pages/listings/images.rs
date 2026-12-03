@@ -316,7 +316,8 @@ pub async fn photo_grid(
                                         .name
                                         .clone()
                                         .unwrap_or_else(|| format!("{name}, photo {}", i + 1)),
-                                    sizes: Some("(min-width: 640px) 25vw, 50vw".to_string())
+                                    sizes: Some("(min-width: 640px) 25vw, 50vw".to_string()),
+                                    attrs: topcoat::view::attributes! { draggable="false" }
                                 )
                             </div>
                             <form
