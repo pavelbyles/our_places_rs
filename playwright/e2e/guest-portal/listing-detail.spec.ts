@@ -188,3 +188,86 @@ test.describe('Guest Portal - Photo names (#122)', () => {
   });
 });
 
+test.describe('Guest Portal - Multi-photo suites and suite photo browsing (#133)', () => {
+  test('renders seeded legacy single-photo suite without carousel chrome', async ({ page }) => {
+    await page.goto(`/listings/${KNOWN_LISTINGS.courtyardStudio.slug}`);
+    const firstSuite = page.getByTestId('suites').locator('[data-suite]').first();
+    await expect(firstSuite.locator('[data-lightbox-group="photo-viewer"]')).toBeVisible();
+    await expect(firstSuite.locator('[data-carousel-step]')).toHaveCount(0);
+    await expect(firstSuite.locator('[data-carousel-counter]')).toHaveCount(0);
+  });
+
+  test('browses multi-photo suite via inline scroll-snap carousel and suite-scoped lightbox', { tag: '@new-only' }, async ({ page }) => {
+    const cspAndPageErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error' && /Content Security Policy|CSP/i.test(msg.text())) {
+        cspAndPageErrors.push(msg.text());
+      }
+    });
+    page.on('pageerror', (err) => {
+      cspAndPageErrors.push(err.message);
+    });
+
+    const copy = createListingCopy();
+    const suffix = Date.now();
+    const inserted = psql(
+      `INSERT INTO listing_image (listing_id, client_file_id, status, upload_url, display_order, is_primary, name) VALUES
+         ('${copy.id}', 'gst-1-${suffix}', 'Processed', 'https://storage.googleapis.com/our-places-e2e/listings/gst1-${suffix}', 0, true, 'Ocean balcony'),
+         ('${copy.id}', 'gst-2-${suffix}', 'Processed', 'https://storage.googleapis.com/our-places-e2e/listings/gst2-${suffix}', 1, false, NULL),
+         ('${copy.id}', 'gst-3-${suffix}', 'Processed', 'https://storage.googleapis.com/our-places-e2e/listings/gst3-${suffix}', 2, false, 'Garden terrace')
+       RETURNING id;`,
+    )
+      .split('\n')
+      .map((s) => s.trim())
+      .filter((s) => /^[0-9a-f-]{36}$/i.test(s));
+    expect(inserted).toHaveLength(3);
+    const [img1, img2] = inserted;
+
+    psql(
+      `UPDATE listing
+       SET listing_details = jsonb_set(
+         COALESCE(listing_details, '{}'::jsonb),
+         '{suites}',
+         jsonb_build_array(
+           jsonb_build_object(
+             'name', 'Master Suite',
+             'bed_configuration', '1 king',
+             'max_guests', 2,
+             'image_ids', jsonb_build_array('${img1}', '${img2}')
+           )
+         )
+       )
+       WHERE id = '${copy.id}';`,
+    );
+
+    await page.goto(`/listings/${copy.slug}`);
+    const suiteCard = page.getByTestId('suites').locator('[data-suite]').first();
+    const counter = suiteCard.locator('[data-carousel-counter]');
+    const viewer = page.locator('#photo-viewer');
+
+    await expect(counter).toHaveText('1 / 2');
+    await suiteCard.locator('[data-carousel-step="1"]').click();
+    await expect(viewer).not.toHaveAttribute('open', '');
+    await expect(counter).toHaveText('2 / 2');
+
+    // Clicking slide 2 opens #photo-viewer scoped strictly to Suite 1 (2 photos, not 3)
+    await suiteCard.locator('[data-lightbox-index="1"]').click();
+    await expect(viewer).toHaveAttribute('open', '');
+    await expect(page.locator('#photo-viewer-counter')).toHaveText('2 / 2');
+    await expect(page.locator('#photo-viewer-caption')).toHaveText('');
+
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('#photo-viewer-counter')).toHaveText('1 / 2');
+    await expect(page.locator('#photo-viewer-caption')).toHaveText('Ocean balcony');
+
+    await page.keyboard.press('Escape');
+    await expect(viewer).not.toHaveAttribute('open', '');
+
+    // Mobile viewport keeps zero horizontal overflow with multi-photo suite carousel
+    await page.setViewportSize({ width: 390, height: 844 });
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow).toBe(0);
+    expect(cspAndPageErrors).toEqual([]);
+  });
+});
+

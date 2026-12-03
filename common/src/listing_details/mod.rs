@@ -7,9 +7,11 @@
 pub mod amenities;
 pub mod ribbon;
 
+use std::collections::HashSet;
+
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -39,7 +41,7 @@ pub const NEARBY_KEY: &str = "nearby";
 pub const TESTIMONIALS_KEY: &str = "curated_testimonials";
 
 /// One bedroom or suite.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SuiteItem {
     /// Suite name, e.g. "Oceanfront Master".
     pub name: String,
@@ -53,13 +55,66 @@ pub struct SuiteItem {
     /// En-suite description, e.g. "En-suite, soaking tub"; `None` means a shared bath.
     #[serde(default)]
     pub en_suite: Option<String>,
-    /// One of the listing's own uploaded images.
+    /// Ordered listing image IDs for this suite (first is the cover photo).
     #[serde(default)]
-    pub image_id: Option<Uuid>,
+    pub image_ids: Vec<Uuid>,
+}
+
+impl SuiteItem {
+    /// The suite's cover photo, if any.
+    pub fn cover_image_id(&self) -> Option<Uuid> {
+        self.image_ids.first().copied()
+    }
+}
+
+/// Deduplicates UUIDs while preserving first-seen order.
+fn dedupe_uuids(ids: Vec<Uuid>) -> Vec<Uuid> {
+    let mut seen = HashSet::with_capacity(ids.len());
+    ids.into_iter().filter(|id| seen.insert(*id)).collect()
+}
+
+/// Wire representation accepting both canonical `image_ids` and legacy `image_id`.
+#[derive(Deserialize)]
+struct RawSuiteItem {
+    name: String,
+    bed_configuration: String,
+    max_guests: i32,
+    #[serde(default)]
+    features: Vec<String>,
+    #[serde(default)]
+    en_suite: Option<String>,
+    #[serde(default)]
+    image_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    image_id: Option<Uuid>,
+}
+
+impl<'de> Deserialize<'de> for SuiteItem {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawSuiteItem::deserialize(deserializer)?;
+        let image_ids = match (raw.image_ids, raw.image_id) {
+            (Some(ids), _) => dedupe_uuids(ids),
+            (None, Some(id)) => vec![id],
+            (None, None) => Vec::new(),
+        };
+        Ok(Self {
+            name: raw.name,
+            bed_configuration: raw.bed_configuration,
+            max_guests: raw.max_guests,
+            features: raw.features,
+            en_suite: raw.en_suite,
+            image_ids,
+        })
+    }
 }
 
 /// Most suites a listing can describe.
 pub const MAX_SUITES: usize = 8;
+/// Most photos one suite can show.
+pub const MAX_SUITE_PHOTOS: usize = 10;
 /// Longest suite name, in characters.
 pub const MAX_SUITE_NAME_CHARS: usize = 48;
 /// Longest bed configuration, in characters.
@@ -94,6 +149,9 @@ pub enum SuiteError {
     /// The en-suite description is over 60 characters.
     #[error("Suite {0}'s bathroom description is longer than 60 characters.")]
     Bath(usize),
+    /// More than 10 photos in one suite.
+    #[error("Suite {0} can have at most 10 photos.")]
+    Photos(usize),
 }
 
 /// Checks suites as saved.
@@ -125,6 +183,8 @@ pub fn validate_suites(suites: &[SuiteItem]) -> Result<(), SuiteError> {
             .is_some_and(|b| chars(b) > MAX_SUITE_BATH_CHARS)
         {
             Err(SuiteError::Bath(n))
+        } else if suite.image_ids.len() > MAX_SUITE_PHOTOS {
+            Err(SuiteError::Photos(n))
         } else {
             Ok(())
         }
@@ -567,12 +627,32 @@ fn validate_amenity_groups_section(details: &Value) -> Result<(), validator::Val
         })
 }
 
-/// The suites section, if present, must pass [`validate_suites`].
+/// The suites section, if present, must pass raw array bounds and [`validate_suites`].
 fn validate_suites_section(details: &Value) -> Result<(), validator::ValidationError> {
     details
         .get(SUITES_KEY)
         .filter(|v| !v.is_null())
         .map_or(Ok(()), |v| {
+            if let Some(arr) = v.as_array() {
+                if arr.len() > MAX_SUITES {
+                    return Err(invalid(
+                        "INVALID_SUITES",
+                        SuiteError::Count(arr.len()).to_string(),
+                    ));
+                }
+                for (i, item) in arr.iter().enumerate() {
+                    if item
+                        .get("image_ids")
+                        .and_then(Value::as_array)
+                        .is_some_and(|ids| ids.len() > MAX_SUITE_PHOTOS)
+                    {
+                        return Err(invalid(
+                            "INVALID_SUITES",
+                            SuiteError::Photos(i + 1).to_string(),
+                        ));
+                    }
+                }
+            }
             serde_json::from_value::<Vec<SuiteItem>>(v.clone())
                 .map_err(|_| {
                     invalid(
@@ -715,7 +795,7 @@ mod tests {
             max_guests: guests,
             features: vec![],
             en_suite: None,
-            image_id: None,
+            image_ids: vec![],
         }
     }
 
@@ -746,6 +826,126 @@ mod tests {
         let mut bath = suite("Master", "1 king", 2);
         bath.en_suite = Some("x".repeat(61));
         assert_eq!(validate_suites(&[bath]), Err(SuiteError::Bath(1)));
+        let mut ten_photos = suite("Master", "1 king", 2);
+        ten_photos.image_ids = (0..10).map(|_| Uuid::now_v7()).collect();
+        assert_eq!(validate_suites(&[ten_photos]), Ok(()));
+        let mut eleven_photos = suite("Master", "1 king", 2);
+        eleven_photos.image_ids = (0..11).map(|_| Uuid::now_v7()).collect();
+        assert_eq!(
+            validate_suites(&[eleven_photos]),
+            Err(SuiteError::Photos(1))
+        );
+    }
+
+    #[test]
+    fn suite_photos_support_legacy_image_id_dedupe_and_raw_cap() {
+        let a = Uuid::now_v7();
+        let b = Uuid::now_v7();
+        let legacy = serde_json::from_value::<SuiteItem>(json!({
+            "name": "Master",
+            "bed_configuration": "1 king",
+            "max_guests": 2,
+            "image_id": a
+        }))
+        .map_err(|e| e.to_string());
+        assert_eq!(
+            legacy.as_ref().map(|s| s.image_ids.as_slice()),
+            Ok([a].as_slice())
+        );
+        assert_eq!(
+            legacy.as_ref().ok().and_then(SuiteItem::cover_image_id),
+            Some(a)
+        );
+
+        let legacy_null = serde_json::from_value::<SuiteItem>(json!({
+            "name": "Master",
+            "bed_configuration": "1 king",
+            "max_guests": 2,
+            "image_id": null
+        }))
+        .map_err(|e| e.to_string());
+        assert_eq!(
+            legacy_null.as_ref().map(|s| s.image_ids.as_slice()),
+            Ok([].as_slice())
+        );
+        assert_eq!(
+            legacy_null
+                .as_ref()
+                .ok()
+                .and_then(SuiteItem::cover_image_id),
+            None
+        );
+
+        let omitted = serde_json::from_value::<SuiteItem>(json!({
+            "name": "Master",
+            "bed_configuration": "1 king",
+            "max_guests": 2
+        }))
+        .map_err(|e| e.to_string());
+        assert_eq!(
+            omitted.as_ref().map(|s| s.image_ids.as_slice()),
+            Ok([].as_slice())
+        );
+
+        let both_and_dupes = serde_json::from_value::<SuiteItem>(json!({
+            "name": "Master",
+            "bed_configuration": "1 king",
+            "max_guests": 2,
+            "image_id": Uuid::now_v7(),
+            "image_ids": [a, b, a]
+        }))
+        .map_err(|e| e.to_string());
+        assert_eq!(
+            both_and_dupes.as_ref().map(|s| s.image_ids.as_slice()),
+            Ok([a, b].as_slice())
+        );
+
+        let serialized = both_and_dupes
+            .as_ref()
+            .ok()
+            .and_then(|s| serde_json::to_value(s).ok())
+            .unwrap_or_default();
+        assert_eq!(serialized["image_ids"], json!([a, b]));
+        assert!(serialized.get("image_id").is_none(), "{serialized}");
+
+        let dupes_valid = json!({
+            "suites": [{
+                "name": "Master",
+                "bed_configuration": "1 king",
+                "max_guests": 2,
+                "image_ids": [a, b, a]
+            }]
+        });
+        assert!(validate_listing_details(&dupes_valid).is_ok());
+
+        let eleven_same = vec![a; 11];
+        let raw_overflow = json!({
+            "suites": [{
+                "name": "Master",
+                "bed_configuration": "1 king",
+                "max_guests": 2,
+                "image_ids": eleven_same
+            }]
+        });
+        let err = validate_listing_details(&raw_overflow).err();
+        assert_eq!(
+            err.as_ref().map(|e| e.code.to_string()),
+            Some("INVALID_SUITES".into())
+        );
+        assert_eq!(
+            err.as_ref().and_then(|e| e.message.as_deref()),
+            Some("Suite 1 can have at most 10 photos.")
+        );
+
+        let malformed = json!({
+            "suites": [{
+                "name": "Master",
+                "bed_configuration": "1 king",
+                "max_guests": 2,
+                "image_ids": ["not-a-uuid"]
+            }]
+        });
+        assert!(validate_listing_details(&malformed).is_err());
     }
 
     #[test]

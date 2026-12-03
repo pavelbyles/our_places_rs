@@ -22,10 +22,11 @@ use topcoat::{
 };
 use uuid::Uuid;
 use web_client::get_api_client;
-use web_ui_common::components::domain::responsive_image::responsive_image;
+use web_ui_common::components::domain::responsive_image::{responsive_image, variant_url};
 use web_ui_common::components::toast::{ToastVariant, toast};
 
 use super::managed_listing;
+use super::suite_field::SuitePhoto;
 use crate::support::{host_or_admin, service_token};
 
 path_param!(id);
@@ -132,12 +133,16 @@ pub struct NameForm {
     pub name: String,
 }
 
-/// The listing's photos as suite photo choices: (id, name or "Photo N").
-pub fn suite_photo_choices(photos: &[ListingImageResponse]) -> Vec<(String, String)> {
+/// The listing's photos as suite photo choices.
+pub fn suite_photo_choices(photos: &[ListingImageResponse]) -> Vec<SuitePhoto> {
     photos
         .iter()
         .enumerate()
-        .map(|(i, p)| (p.id.to_string(), photo_label(p.name.as_deref(), i)))
+        .map(|(i, p)| SuitePhoto {
+            id: p.id.to_string(),
+            label: photo_label(p.name.as_deref(), i),
+            thumbnail_url: variant_url(&p.url, "thumbnail").unwrap_or_else(|| p.url.clone()),
+        })
         .collect()
 }
 
@@ -232,7 +237,10 @@ pub async fn photo_grid(
             if photos.is_empty() {
                 <p class="text-sm text-muted-foreground">"No processed photos yet."</p>
             } else {
-                <ul id="listing-photos" class="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-4">
+                <ul
+                    id="listing-photos"
+                    class="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-4"
+                >
                     for (i, photo) in photos.into_iter().enumerate() {
                         <li data-photo=(photo.id.to_string()) class="relative min-w-0">
                             // A fixed 4:3 frame: the image fills and is clipped

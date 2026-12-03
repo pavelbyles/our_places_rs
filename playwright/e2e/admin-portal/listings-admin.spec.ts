@@ -76,6 +76,8 @@ test.describe('Admin Portal - Listings Management', () => {
     await page.goto(`/admin/listings/clone/${KNOWN_LISTINGS.courtyardStudio.slug}`);
     await expect(page.locator('#listing-name')).toHaveValue(`Copy of ${KNOWN_LISTINGS.courtyardStudio.name}`);
     await expect(page.locator('input[name="price_per_night"]')).toHaveValue('650');
+    await expect(page.locator('#suites-editor [data-suite-images-input]')).toHaveCount(0);
+    await expect(page.locator('#suites-editor [data-suite-photo-picker]')).toHaveCount(0);
   });
 
   test("keeps hosts out of another host's listing", { tag: '@new-only' }, async ({ browser }) => {
@@ -359,5 +361,72 @@ test.describe('Admin Portal - Listings Management', () => {
     await expect(page.locator('#listing-slug-error')).toContainText(/already in use/i);
     expect(psql(`SELECT slug FROM listing WHERE id = '${listing.id}';`)).toBe(manualSlug);
     expect(psql(`SELECT price_per_night FROM listing WHERE id = '${listing.id}';`)).toBe(priceBefore);
+  });
+
+  test('assigns, reorders, previews, and delete-then-saves multiple photos per suite (#133)', { tag: '@new-only' }, async ({ authenticatedAdminPage: page }) => {
+    const listing = createListingCopy();
+    const suffix = Date.now();
+    const inserted = psql(
+      `INSERT INTO listing_image (listing_id, client_file_id, status, upload_url, display_order, is_primary, name) VALUES
+         ('${listing.id}', 'adm-1-${suffix}', 'Processed', 'https://storage.googleapis.com/our-places-e2e/listings/adm1-${suffix}', 0, true, 'Ocean balcony'),
+         ('${listing.id}', 'adm-2-${suffix}', 'Processed', 'https://storage.googleapis.com/our-places-e2e/listings/adm2-${suffix}', 1, false, NULL),
+         ('${listing.id}', 'adm-3-${suffix}', 'Processed', 'https://storage.googleapis.com/our-places-e2e/listings/adm3-${suffix}', 2, false, 'Garden terrace')
+       RETURNING id;`,
+    )
+      .split('\n')
+      .map((s) => s.trim())
+      .filter((s) => /^[0-9a-f-]{36}$/i.test(s));
+    expect(inserted).toHaveLength(3);
+    const [id1, id2] = inserted;
+
+    await page.goto(`/admin/listings/${listing.id}/edit`);
+    const slot1 = page.locator('[data-suite-slot="1"]');
+    await slot1.locator('details summary').click();
+    const opts = slot1.locator('[data-suite-photo-option]');
+    await opts.nth(0).click();
+    await opts.nth(1).click();
+
+    await expect(slot1.locator('[data-suite-photo-count]')).toHaveText('2 / 10');
+    await expect(slot1.locator('[data-suite-images-input]')).toHaveValue(`${id1},${id2}`);
+
+    // Promote second photo to Cover
+    await slot1.locator('[data-suite-selected-item]').nth(1).locator('[data-suite-photo-move="-1"]').click();
+    await expect(slot1.locator('[data-suite-images-input]')).toHaveValue(`${id2},${id1}`);
+    await expect(slot1.locator('[data-suite-selected-item]').nth(0).locator('[data-suite-cover-badge]')).toHaveText('Cover');
+
+    await page.locator('#btn-save-listing').click();
+    await expect(page).toHaveURL(new RegExp(`/admin/listings/${listing.id}$`));
+
+    // Verify order persisted on /edit reload
+    await page.goto(`/admin/listings/${listing.id}/edit`);
+    await expect(slot1.locator('[data-suite-images-input]')).toHaveValue(`${id2},${id1}`);
+    await expect(slot1.locator('[data-suite-selected-item]').nth(0).locator('[data-suite-cover-badge]')).toHaveText('Cover');
+
+    // Verify /preview parity: inline carousel + suite-scoped lightbox (2 photos, not 3)
+    await page.goto(`/admin/listings/${listing.id}/preview`);
+    const previewSuite1 = page.getByTestId('suites').locator('[data-suite]').first();
+    await expect(previewSuite1.locator('[data-carousel-counter]')).toHaveText('1 / 2');
+    await previewSuite1.locator('[data-carousel-step="1"]').click();
+    await expect(previewSuite1.locator('[data-carousel-counter]')).toHaveText('2 / 2');
+    await previewSuite1.locator('[data-lightbox-index="1"]').click();
+    await expect(page.locator('#photo-viewer')).toHaveAttribute('open', '');
+    await expect(page.locator('#photo-viewer-counter')).toHaveText('2 / 2');
+    await expect(page.locator('#photo-viewer-caption')).toHaveText('Ocean balcony');
+
+    // AC #4: Delete one assigned photo via #listing-photos-slot, then click Save changes without error
+    await page.goto(`/admin/listings/${listing.id}/edit`);
+    page.once('dialog', (dialog) => dialog.accept());
+    const photoCard = page.locator(`#listing-photos-slot [data-photo="${id2}"]`);
+    await photoCard.getByRole('button', { name: /Remove photo/i }).click();
+    await expect(page.locator('#listing-photos-slot [data-photo]')).toHaveCount(2);
+
+    await page.locator('#btn-save-listing').click();
+    await expect(page).toHaveURL(new RegExp(`/admin/listings/${listing.id}$`));
+
+    // Preview now renders the single remaining photo cleanly without carousel chrome
+    await page.goto(`/admin/listings/${listing.id}/preview`);
+    const updatedSuite1 = page.getByTestId('suites').locator('[data-suite]').first();
+    await expect(updatedSuite1.locator('[data-carousel-step]')).toHaveCount(0);
+    await expect(updatedSuite1.locator('[data-lightbox-index="0"]')).toBeVisible();
   });
 });

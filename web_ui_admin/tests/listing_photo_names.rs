@@ -77,12 +77,20 @@ async fn a_refused_name_keeps_the_text_and_says_why() {
 
 #[test]
 fn the_suite_picker_uses_names_with_a_photo_n_fallback() {
-    let photos = vec![photo(None), photo(Some("Master suite")), photo(Some("  "))];
-    let labels: Vec<_> = suite_photo_choices(&photos)
-        .into_iter()
-        .map(|(_, l)| l)
-        .collect();
+    let mut optimized = photo(Some("Master suite"));
+    optimized.url = "https://storage.googleapis.com/b/optimized/desktop/1_2.webp".into();
+    let photos = vec![photo(None), optimized, photo(Some("  "))];
+    let choices = suite_photo_choices(&photos);
+    let labels: Vec<_> = choices.iter().map(|c| c.label.as_str()).collect();
     assert_eq!(labels, ["Photo 1", "Master suite", "Photo 3"]);
+    assert_eq!(
+        choices[0].thumbnail_url,
+        "https://storage.googleapis.com/b/listings/x"
+    );
+    assert_eq!(
+        choices[1].thumbnail_url,
+        "https://storage.googleapis.com/b/optimized/thumbnail/1_2.webp"
+    );
 }
 
 #[test]
