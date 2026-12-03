@@ -1109,7 +1109,44 @@ mod tests {
         let r: Result<crate::models::ListingImageResponse, _> = serde_json::from_value(json!({
             "id": "018f3a5e-6b9c-7000-8000-000000000002", "url": "https://x/y"
         }));
-        assert_eq!(r.ok().and_then(|r| r.name), None);
+        let parsed = match r {
+            Ok(val) => val,
+            Err(e) => panic!("expected ListingImageResponse to deserialize: {e}"),
+        };
+        assert_eq!(parsed.name, None);
+        assert!(!parsed.is_primary);
+
+        let primary: Result<crate::models::ListingImageResponse, _> =
+            serde_json::from_value(json!({
+                "id": "018f3a5e-6b9c-7000-8000-000000000002",
+                "url": "https://x/y",
+                "is_primary": true
+            }));
+        let primary = match primary {
+            Ok(val) => val,
+            Err(e) => panic!("expected primary ListingImageResponse to deserialize: {e}"),
+        };
+        assert!(primary.is_primary);
+    }
+
+    #[test]
+    fn reorder_listing_images_request_round_trips() {
+        let id1 = Uuid::now_v7();
+        let id2 = Uuid::now_v7();
+        let req = crate::models::ReorderListingImagesRequest {
+            image_ids: vec![id1, id2],
+        };
+        let encoded = match serde_json::to_value(&req) {
+            Ok(val) => val,
+            Err(e) => panic!("serialize failed: {e}"),
+        };
+        assert_eq!(encoded, json!({ "image_ids": [id1, id2] }));
+        let decoded: crate::models::ReorderListingImagesRequest =
+            match serde_json::from_value(encoded) {
+                Ok(val) => val,
+                Err(e) => panic!("deserialize failed: {e}"),
+            };
+        assert_eq!(decoded, req);
     }
 
     #[test]

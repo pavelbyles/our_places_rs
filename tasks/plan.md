@@ -27,7 +27,7 @@ Task 4 (ui.js DnD/move + CSS + ui-js E2E) ─────┴──► Task 5 (we
 
 ## Tasks
 
-- [ ] **Task 1: Photo Primary Flag & Reorder Request DTOs (`common`, `app_api/api_core`)**
+- [x] **Task 1: Photo Primary Flag & Reorder Request DTOs (`common`, `app_api/api_core`)**
   - **Scope:** S
   - **Description:** Extend `ListingImageResponse` in `common/src/models.rs` with documented `#[serde(default)] pub is_primary: bool`, and add documented `ReorderListingImagesRequest { pub image_ids: Vec<Uuid> }` (`#[derive(Debug, Serialize, Deserialize, Clone, ToSchema, PartialEq, Eq, Default)]`). Update `photo_images` in `app_api/api_core/src/models.rs` to set `is_primary: photo.is_primary`. Apply minimal mechanical compile adapters (`is_primary: false`) to existing test literals in `web_ui_common/src/components/domain/listing_detail.rs`, `web_ui_guest/src/pages/listing_detail.rs`, and `web_ui_admin/tests/listing_photo_names.rs`. Add unit tests (zero `.unwrap()`/`.expect()`) verifying backward-compatible `ListingImageResponse` deserialization (missing `is_primary` defaults to `false`), `ReorderListingImagesRequest` JSON round-trip, and `photo_images` propagating `is_primary`.
   - **Files Touched:**
@@ -38,10 +38,10 @@ Task 4 (ui.js DnD/move + CSS + ui-js E2E) ─────┴──► Task 5 (we
     - `web_ui_guest/src/pages/listing_detail.rs` (mechanical compile adapter)
     - `web_ui_admin/tests/listing_photo_names.rs` (mechanical compile adapter)
   - **Acceptance Criteria:**
-    - [ ] `ListingImageResponse` without `"is_primary"` deserializes with `is_primary == false`, and with `"is_primary": true` deserializes with `true`.
-    - [ ] `ReorderListingImagesRequest` serializes/deserializes `{ "image_ids": [...] }` cleanly and derives `ToSchema`.
-    - [ ] `api_core::models::photo_images` maps `photo.is_primary` from `db_core::models::ListingImage`.
-    - [ ] Full workspace compiles (`SQLX_OFFLINE=true cargo check --workspace --all-features --tests`) with zero clippy/doc warnings.
+    - [x] `ListingImageResponse` without `"is_primary"` deserializes with `is_primary == false`, and with `"is_primary": true` deserializes with `true`.
+    - [x] `ReorderListingImagesRequest` serializes/deserializes `{ "image_ids": [...] }` cleanly and derives `ToSchema`.
+    - [x] `api_core::models::photo_images` maps `photo.is_primary` from `db_core::models::ListingImage`.
+    - [x] Full workspace compiles (`SQLX_OFFLINE=true cargo check --workspace --all-features --tests`) with zero clippy/doc warnings.
   - **Verification Command:** `cargo test -p common -p api_core && SQLX_OFFLINE=true cargo check --workspace --all-features --tests && SQLX_OFFLINE=true cargo clippy -p common -p api_core --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p common -p api_core --all-features -- -D missing_docs`
   - **Dependencies:** None
 

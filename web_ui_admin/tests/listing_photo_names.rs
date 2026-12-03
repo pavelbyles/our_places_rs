@@ -21,6 +21,7 @@ fn photo(name: Option<&str>) -> ListingImageResponse {
         id: Uuid::now_v7(),
         url: "https://storage.googleapis.com/b/listings/x".into(),
         name: name.map(str::to_string),
+        is_primary: false,
     }
 }
 

@@ -87,6 +87,7 @@ pub fn photo_images(
                     id: photo.id,
                     url,
                     name: photo.name.clone(),
+                    is_primary: photo.is_primary,
                 })
         })
         .collect()
@@ -359,6 +360,20 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, photo);
         assert_eq!(listed[0].url, "desktop");
+        assert!(!listed[0].is_primary);
+    }
+
+    #[test]
+    fn photo_images_propagates_is_primary() {
+        let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
+        let mut p1 = image(first, None, ImageResolution::Raw, "first");
+        p1.is_primary = false;
+        let mut p2 = image(second, None, ImageResolution::Raw, "second");
+        p2.is_primary = true;
+        let listed = photo_images(&[p1, p2]);
+        assert_eq!(listed.len(), 2);
+        assert!(!listed[0].is_primary);
+        assert!(listed[1].is_primary);
     }
 
     #[test]
