@@ -86,7 +86,7 @@ Task 2 (ui.js carousel/lightbox) ─┼─► Task 3 (suite_card + SSR)  │
   - **Verification Command:** `devenv shell test-e2e --project=ui-js-chromium playwright/e2e/ui-js/ui-js.spec.ts`
   - **Dependencies:** Task 2
 
-- [ ] **Task 5: Admin Visual Suite Thumbnail Picker, Form Parsing & Clone Safety (`web_ui_admin`)**
+- [x] **Task 5: Admin Visual Suite Thumbnail Picker, Form Parsing & Clone Safety (`web_ui_admin`)**
   - **Scope:** M
   - **Description:** Replace `pub type SuitePhoto = (String, String)` in `web_ui_admin/src/pages/listings/suite_field.rs` with documented `pub struct SuitePhoto { pub id: String, pub label: String, pub thumbnail_url: String }`. Update `suite_photo_choices` in `web_ui_admin/src/pages/listings/images.rs` to populate `thumbnail_url` via `variant_url(&p.url, "thumbnail").unwrap_or_else(|| p.url.clone())`. Update `suite_fields` to emit `suite_{n}_images` CSV. Update `parse_suites` to enforce pre-parse bounds (reject raw byte length `> 1024` or raw non-empty token count `> MAX_SUITE_PHOTOS` immediately with `"Suite {n} can have at most 10 photos."`), track `had_invalid` per suite so `"Choose valid photos from the list for suite {n}."` is emitted at most once per suite, and deduplicate UUIDs in order. Update `suite_fieldset` to filter/deduplicate parsed IDs strictly against `photos` **before** rendering `[data-suite-images-input]` (`selected_csv`), `[data-suite-selected-list]`, and `[data-suite-photo-count]` (self-healing deleted/stale IDs on next save), emit SSR `disabled` states on boundary move buttons and at-cap unselected options, use `min-w-0 truncate` on selected labels and `max-h-72 overflow-y-auto` on the `<details>` grid, and omit/disable `suite_{n}_images` when `photos.is_empty()`. Extract pure `ListingFields::for_clone(&source)` in `form.rs` (stripping `suite_*_images` from `slots`) for `clone_listing_page`, and strip `suite_*_images` in `create_listing` (`POST /admin/listings`) in `create.rs`. Update and add `#[tokio::test]` render tests for `suite_fieldset` (validation-error preservation, empty photos, stale-ID filtering) and unit tests for `ListingFields::for_clone` and `parse_suites` bounds in `web_ui_admin/tests/listing_suites.rs` and `web_ui_admin/tests/listing_photo_names.rs`.
   - **Files Touched:**
@@ -97,9 +97,9 @@ Task 2 (ui.js carousel/lightbox) ─┼─► Task 3 (suite_card + SSR)  │
     - `web_ui_admin/tests/listing_suites.rs`
     - `web_ui_admin/tests/listing_photo_names.rs`
   - **Acceptance Criteria:**
-    - [ ] `suite_fields` populates `suite_{n}_images` from both legacy `image_id` and multi-photo `image_ids`; `parse_suites` enforces pre-parse bounds (`<= 1024` bytes, `<= 10` raw tokens), emits at most one invalid-UUID error per suite, and preserves order.
-    - [ ] `suite_fieldset` filters stale/deleted UUIDs from `selected_csv`, `[data-suite-selected-list]`, and `[data-suite-photo-count]`, emits SSR `disabled` boundary/cap attributes, preserves selections on form re-render, and omits/disables `suite_{n}_images` when `photos.is_empty()`.
-    - [ ] `ListingFields::for_clone` and `create_listing` (`POST /admin/listings`) strip `suite_*_images` from `slots`.
+    - [x] `suite_fields` populates `suite_{n}_images` from both legacy `image_id` and multi-photo `image_ids`; `parse_suites` enforces pre-parse bounds (`<= 1024` bytes, `<= 10` raw tokens), emits at most one invalid-UUID error per suite, and preserves order.
+    - [x] `suite_fieldset` filters stale/deleted UUIDs from `selected_csv`, `[data-suite-selected-list]`, and `[data-suite-photo-count]`, emits SSR `disabled` boundary/cap attributes, preserves selections on form re-render, and omits/disables `suite_{n}_images` when `photos.is_empty()`.
+    - [x] `ListingFields::for_clone` and `create_listing` (`POST /admin/listings`) strip `suite_*_images` from `slots`.
   - **Verification Command:** `topcoat fmt --check web_ui_admin/src/pages/listings/suite_field.rs web_ui_admin/src/pages/listings/images.rs web_ui_admin/src/pages/listings/create.rs web_ui_admin/src/pages/listings/form.rs && cargo test -p web_ui_admin && SQLX_OFFLINE=true cargo clippy -p web_ui_admin --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p web_ui_admin --all-features -- -D missing_docs`
   - **Dependencies:** Task 1, Task 4
 

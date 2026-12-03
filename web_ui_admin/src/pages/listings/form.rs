@@ -30,7 +30,9 @@ use super::guestbook_field::{guestbook_fields, guestbook_fieldset, parse_guestbo
 use super::policies_field::{parse_policies, policies_fields, policies_fieldset};
 use super::ribbon_field::{parse_ribbon, ribbon_fields, ribbon_fieldset};
 use super::services_field::{parse_services, services_fields, services_fieldset};
-use super::suite_field::{SuitePhoto, parse_suites, suite_fields, suite_fieldset};
+use super::suite_field::{
+    SUITE_SLOTS, SuitePhoto, parse_suites, suite_fields, suite_fieldset, suite_key,
+};
 
 /// Listing structures known to `listing_api`.
 pub const STRUCTURES: [&str; 5] = ["Villa", "House", "Apartment", "Townhouse", "Studio"];
@@ -179,6 +181,21 @@ impl ListingFields {
                 .chain(policies_fields(l.listing_details.as_ref()))
                 .chain(guestbook_fields(l.listing_details.as_ref()))
                 .collect(),
+        }
+    }
+
+    /// Prefills the form for cloning an existing listing (clearing any suite
+    /// photo IDs because cloned listings start with zero uploaded photos).
+    pub fn for_clone(l: &ListingResponse) -> Self {
+        let mut fields = Self::from_listing(l);
+        fields.clear_suite_images();
+        fields
+    }
+
+    /// Removes any `suite_{n}_images` entries from `slots`.
+    pub fn clear_suite_images(&mut self) {
+        for n in 1..=SUITE_SLOTS {
+            self.slots.remove(&suite_key(n, "images"));
         }
     }
 
