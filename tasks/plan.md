@@ -77,7 +77,7 @@ Task 4 (ui.js DnD/move + CSS + ui-js E2E) ─────┴──► Task 5 (we
   - **Verification Command:** `cargo test -p listing_api && cargo test -p common && SQLX_OFFLINE=true cargo clippy -p listing_api -p common --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p listing_api -p common --all-features -- -D missing_docs`
   - **Dependencies:** Task 2
 
-- [ ] **Task 4: Client-Side Drag-and-Drop Controller & Visual Feedback (`web_ui_common`, `playwright/ui-js`)**
+- [x] **Task 4: Client-Side Drag-and-Drop Controller & Visual Feedback (`web_ui_common`, `playwright/ui-js`)**
   - **Scope:** S
   - **Description:** Add an event-delegated photo reorder controller to `web_ui_common/src/assets/ui.js` (strict CSP, zero inline handlers, zero `innerHTML`, zero `querySelector` string interpolation with UUIDs). Handle HTML5 drag-and-drop (`dragstart`, `dragover`, `dragenter`, `dragleave`, `drop`, `dragend`) on `#listing-photos > li[data-photo]` and clicks on `#listing-photos [data-photo-move]` buttons. Guard `dragstart` against drags initiated inside `input, textarea, select, button` so photo name inputs stay selectable/editable. Use DOM-index comparison (`dragIndex < overIndex` -> insert after, `dragIndex > overIndex` -> insert before) for deterministic 2D grid & Playwright `dragTo()` placement, skipping no-op drops on the card's own position. Reorder existing `<li>` nodes atomically using `list.moveBefore(node, null)` with `list.appendChild(node)` fallback (preserving unsaved `<input name="name">` values and image state). Re-index `input[name="index"]`, `input[name="name"]` placeholder (`"Photo N"`), name `<label>`, move button `disabled`/`aria-label`, remove `aria-label`, and set-primary `aria-label` in place. Restore keyboard focus after button moves (staying on the activated move button or shifting to the opposite move button when reaching a boundary). Announce moves once via `#listing-photos-status`. Persist immediately via `POST` (`application/x-www-form-urlencoded`, `HX-Request: true`) to `data-reorder-url`, tracking a monotonic sequence counter and last-confirmed DOM order to roll back cleanly with an error toast on failure. Add drag-handle (`cursor: grab`/`grabbing`, `-webkit-user-select: none; user-select: none`), `[data-dragging]`, and `[data-drop-target]` styles respecting `prefers-reduced-motion` in `web_ui_common/src/style/base.css`. Add isolated Playwright `ui-js` tests in `playwright/e2e/ui-js/ui-js.spec.ts`.
   - **Files Touched:**
@@ -85,11 +85,11 @@ Task 4 (ui.js DnD/move + CSS + ui-js E2E) ─────┴──► Task 5 (we
     - `web_ui_common/src/style/base.css`
     - `playwright/e2e/ui-js/ui-js.spec.ts`
   - **Acceptance Criteria:**
-    - [ ] Dragging card A onto card B reorders DOM nodes via `moveBefore`/fallback, sets `[data-dragging]`/`[data-drop-target]` during drag and cleans them up on drop/cancel, posts ordered `image_ids` to `data-reorder-url`, updates `index`/placeholders/labels/boundary `disabled` states, preserves unsaved name input values, and announces in `#listing-photos-status`.
-    - [ ] Dropping a card onto itself sends zero network requests.
-    - [ ] Clicking `[data-photo-move="-1"|"1"]` reorders, persists, announces, and shifts focus cleanly at boundaries.
-    - [ ] Failed `POST` rolls back DOM order and indices to the last confirmed order and displays an error toast in `#toast-region`.
-    - [ ] Replacing `#listing-photos-slot` in the DOM leaves drag-and-drop and move controls working immediately via document delegation.
+    - [x] Dragging card A onto card B reorders DOM nodes via `moveBefore`/fallback, sets `[data-dragging]`/`[data-drop-target]` during drag and cleans them up on drop/cancel, posts ordered `image_ids` to `data-reorder-url`, updates `index`/placeholders/labels/boundary `disabled` states, preserves unsaved name input values, and announces in `#listing-photos-status`.
+    - [x] Dropping a card onto itself sends zero network requests.
+    - [x] Clicking `[data-photo-move="-1"|"1"]` reorders, persists, announces, and shifts focus cleanly at boundaries.
+    - [x] Failed `POST` rolls back DOM order and indices to the last confirmed order and displays an error toast in `#toast-region`.
+    - [x] Replacing `#listing-photos-slot` in the DOM leaves drag-and-drop and move controls working immediately via document delegation.
   - **Verification Command:** `devenv shell test-e2e --project=ui-js-chromium playwright/e2e/ui-js/ui-js.spec.ts`
   - **Dependencies:** None
 
