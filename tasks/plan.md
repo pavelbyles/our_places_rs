@@ -93,16 +93,16 @@ Task 4 (ui.js DnD/move + CSS + ui-js E2E) ─────┴──► Task 5 (we
   - **Verification Command:** `devenv shell test-e2e --project=ui-js-chromium playwright/e2e/ui-js/ui-js.spec.ts`
   - **Dependencies:** None
 
-- [ ] **Task 5: Admin Photo Grid Controls & Reorder/Primary Handlers (`web_ui_admin`)**
+- [x] **Task 5: Admin Photo Grid Controls & Reorder/Primary Handlers (`web_ui_admin`)**
   - **Scope:** M
   - **Description:** Update `photo_grid` in `web_ui_admin/src/pages/listings/images.rs`: add `<p id="listing-photos-status" role="status" aria-live="polite" class="sr-only"></p>` inside `#listing-photos-slot`; add `data-reorder-url=(format!("/admin/listings/{listing_id}/images/order"))` on `<ul id="listing-photos">`; mark each `<li data-photo=(photo.id.to_string()) draggable="true" ...>`; render a compact action bar between `[data-photo-frame]` and `photo_name_form` (preserving existing layout invariants where `[data-photo-name-form]` sits below `[data-photo-frame]` and Save fits inside the tile) containing a drag-handle affordance (`data-photo-drag-handle=""`), `"Primary"` badge (`data-photo-primary-badge=""`) when `photo.is_primary` is `true` or `"Set primary"` HTMX form (`POST /admin/listings/{id}/images/primary`, `hx-target="#listing-photos-slot"`, `hx-swap="outerHTML"`, `data-photo-set-primary=""`) when `false`, and accessible `Move earlier` (`←`, `data-photo-move="-1"`, `disabled=(i == 0)`) / `Move later` (`→`, `data-photo-move="1"`, `disabled=(i + 1 == total)`) form buttons posting to `/admin/listings/{id}/images/move` as non-JS fallback. Add documented Topcoat handlers `reorder_images` (`POST /admin/listings/{id}/images/order`), `set_primary_image` (`POST /admin/listings/{id}/images/primary`), and `move_image` (`POST /admin/listings/{id}/images/move`) with `host_or_admin` + `managed_listing` guards, returning non-2xx on `reorder_images` failure so `ui.js` triggers rollback, and returning updated `photo_grid` + OOB `toast` (or `see_other` for non-HTMX) on success. Expand render and form-parsing tests in `web_ui_admin/tests/listing_photo_names.rs`.
   - **Files Touched:**
     - `web_ui_admin/src/pages/listings/images.rs`
     - `web_ui_admin/tests/listing_photo_names.rs`
   - **Acceptance Criteria:**
-    - [ ] `photo_grid` renders `#listing-photos-status` (`aria-live="polite"`), `data-reorder-url`, `draggable="true"` on each card, `"Primary"` badge on primary photo and `"Set primary"` form on non-primary photos, and `Move earlier`/`Move later` buttons with correct `aria-label`s and boundary `disabled` states (both disabled for a 1-photo gallery).
-    - [ ] `POST /admin/listings/{id}/images/order`, `.../primary`, and `.../move` enforce `host_or_admin` + `managed_listing` (`404` for non-owners) and parse form payloads cleanly (unit tested).
-    - [ ] `topcoat fmt --check web_ui_admin/src/pages/listings/images.rs` and `web_ui_admin` tests + clippy pass.
+    - [x] `photo_grid` renders `#listing-photos-status` (`aria-live="polite"`), `data-reorder-url`, `draggable="true"` on each card, `"Primary"` badge on primary photo and `"Set primary"` form on non-primary photos, and `Move earlier`/`Move later` buttons with correct `aria-label`s and boundary `disabled` states (both disabled for a 1-photo gallery).
+    - [x] `POST /admin/listings/{id}/images/order`, `.../primary`, and `.../move` enforce `host_or_admin` + `managed_listing` (`404` for non-owners) and parse form payloads cleanly (unit tested).
+    - [x] `topcoat fmt --check web_ui_admin/src/pages/listings/images.rs` and `web_ui_admin` tests + clippy pass.
   - **Verification Command:** `topcoat fmt --check web_ui_admin/src/pages/listings/images.rs && cargo test -p web_ui_admin && SQLX_OFFLINE=true cargo clippy -p web_ui_admin --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p web_ui_admin --all-features -- -D missing_docs`
   - **Dependencies:** Task 1, Task 3, Task 4
 
