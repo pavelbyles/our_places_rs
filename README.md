@@ -34,7 +34,7 @@ High-performance, full-stack short-term property rental platform for luxury vill
 
 #### 🏖️ Guest Experience ([`web_ui_guest`](web_ui_guest))
 - **Luxury Villa Catalog & Search**: Browse curated Jamaican luxury villas and apartments with real-time HTMX filtering by destination, guest capacity, and amenities.
-- **Rich Property Detail Pages**: An editorial villa page with a full-width hero, sticky section nav, a highlights ribbon set by the host, room-by-room suites, grouped amenities, staff and paid add-ons, house policies, drive times to nearby places, and a full-size photo viewer with captions from host-set photo names.
+- **Rich Property Detail Pages**: An editorial villa page with a full-width hero, sticky section nav, a highlights ribbon set by the host, room-by-room suites with inline multi-photo browsing, grouped amenities, staff and paid add-ons, house policies, drive times to nearby places, and a full-size photo viewer (scoped per gallery or suite) with captions from host-set photo names.
 - **Add-on Services**: Browse host-configured add-ons (airport transfers, private chef, grocery stocking, excursions) in the listing's Concierge add-ons section, select fixed-price or quote-on-request add-ons at checkout, modify add-ons on existing bookings, and view itemized add-ons in cancellation previews and tax documents.
 - **Dynamic Pricing & Multi-Currency Quotes**: Instant rate computation supporting multiple guest checkout currencies (USD, JMD, EUR, GBP, CAD) with statutory tax breakdowns (Jamaican GCT 15%).
 - **Frictionless Checkout & Temporary Holds**: Reserve dates with a `pending` hold (2 hours by default, configurable per deploy), preventing dates from being taken during checkout.
@@ -47,7 +47,7 @@ High-performance, full-stack short-term property rental platform for luxury vill
 #### 💼 Host & Administrator Experience ([`web_ui_admin`](web_ui_admin))
 - **Executive Operations Dashboard**: High-level KPI monitoring, real-time booking statistics, and operational health summaries.
 - **Property Catalog Management**: Create, edit, clone from existing templates, and manage villa listings, descriptions, and amenities.
-- **Listing Page Content**: Set each villa's highlights ribbon (3–6 items), amenity groups, suites (with a photo from the listing's uploads), staff & services, house policies, nearby places and guestbook quotes from the listing form; name each photo for alt text and viewer captions.
+- **Listing Page Content**: Set each villa's highlights ribbon (3–6 items), amenity groups, suites (with up to 10 ordered photos per suite from the listing's uploads), staff & services, house policies, nearby places and guestbook quotes from the listing form; name each photo for alt text and viewer captions.
 - **Add-on Services & Catalogue**: Curate global add-on service types with inherited taxability (`/admin/addon-catalogue`), enable catalogue or custom add-ons per listing with flexible pricing units (`per_stay`, `per_night`, `per_person`, `per_person_per_night`, `per_trip`, `quote_on_request`), and quote `quote_on_request` lines directly on booking and change requests.
 - **Seasonal Rates & Price Overrides**: Configure custom seasonal pricing rules, holiday surcharges, and promotional rate adjustments with automated priority resolution.
 - **Centralized Reservation Pipeline**: Inspect all bookings across properties, filter by reservation status (`pending_payment`, `confirmed`, `completed`, `cancelled`), and process modifications.
