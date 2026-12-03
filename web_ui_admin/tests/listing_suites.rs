@@ -274,7 +274,7 @@ async fn suite_fieldset_preserves_order_self_heals_stale_ids_and_handles_empty_p
     .await;
     let slot1_end = rendered
         .find(r#"data-suite-slot="2""#)
-        .unwrap_or(rendered.len());
+        .unwrap_or_else(|| rendered.len());
     let slot1 = &rendered[..slot1_end];
     assert!(
         slot1.contains(&format!(r#"name="suite_1_images" value="{p2},{p1}""#)),
