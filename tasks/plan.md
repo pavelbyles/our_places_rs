@@ -27,7 +27,7 @@ Task 2 (ui.js carousel/lightbox) ─┼─► Task 3 (suite_card + SSR)  │
 
 ## Tasks
 
-- [ ] **Task 1: Backward-Compatible Multi-Photo `SuiteItem` Model (`common`)**
+- [x] **Task 1: Backward-Compatible Multi-Photo `SuiteItem` Model (`common`)**
   - **Scope:** M
   - **Description:** Add `pub const MAX_SUITE_PHOTOS: usize = 10;`, `SuiteError::Photos(usize)`, replace `SuiteItem.image_id: Option<Uuid>` with `pub image_ids: Vec<Uuid>`, add `pub fn cover_image_id(&self) -> Option<Uuid>`, implement custom `Deserialize` via internal `RawSuiteItem` (transparently reading legacy `image_id`, letting explicit `image_ids` take precedence, silently deduplicating UUIDs in first-seen order), keep `Serialize` emitting only canonical `"image_ids"`, and enforce `suite.image_ids.len() <= MAX_SUITE_PHOTOS` in `validate_suites` (`common/src/listing_details/mod.rs`). In `validate_suites_section(details: &Value)`, validate raw JSON array bounds **before** deserializing (reject with `INVALID_SUITES` if raw `"suites"` array has `len() > MAX_SUITES` or any raw suite object's `"image_ids"` array has `raw_len > MAX_SUITE_PHOTOS`) so direct `listing_api` callers cannot bypass the cap with thousands of duplicate UUIDs. Apply minimal 1-line mechanical compile/serde updates across existing callers (`web_ui_common/src/components/domain/listing_detail.rs`, `web_ui_common/tests/components.rs`, `web_ui_admin/src/pages/listings/suite_field.rs`, `web_ui_admin/tests/listing_suites.rs`, `web_ui_guest/src/pages/listing_detail.rs`). Add unit tests in `common` (without `.unwrap()`/`.expect()`) covering legacy/canonical deserialization, `cover_image_id()`, dedupe-preserving-order, `validate_suites` 10-vs-11 cap, `validate_listing_details` rejecting 11 repeated copies of the same UUID (`code == "INVALID_SUITES"`), accepting `["a", "b", "a"]`, and rejecting malformed `image_ids` elements.
   - **Files Touched:**
@@ -38,10 +38,10 @@ Task 2 (ui.js carousel/lightbox) ─┼─► Task 3 (suite_card + SSR)  │
     - `web_ui_admin/tests/listing_suites.rs` (mechanical compile adapter)
     - `web_ui_guest/src/pages/listing_detail.rs` (mechanical compile adapter)
   - **Acceptance Criteria:**
-    - [ ] Legacy `"image_id": "<uuid>"` deserializes into `vec![uuid]`; `"image_id": null` and omitted field deserialize into `Vec::new()`; explicit `"image_ids"` takes precedence over `"image_id"`.
-    - [ ] Duplicate UUIDs in `"image_ids"` are silently deduplicated preserving first-seen order; `Serialize` emits `"image_ids"` only (never `"image_id"`).
-    - [ ] `validate_suites_section` rejects raw `"suites"` arrays `> MAX_SUITES` and raw `"image_ids"` arrays `> MAX_SUITE_PHOTOS` (even when all UUIDs are identical); `validate_suites` accepts `10` distinct UUIDs and rejects `11` with `SuiteError::Photos(n)`.
-    - [ ] Full workspace compiles (`SQLX_OFFLINE=true cargo check --workspace --all-features --tests`) and affected crates pass tests and clippy with zero warnings and zero `.unwrap()`/`.expect()` in `common`.
+    - [x] Legacy `"image_id": "<uuid>"` deserializes into `vec![uuid]`; `"image_id": null` and omitted field deserialize into `Vec::new()`; explicit `"image_ids"` takes precedence over `"image_id"`.
+    - [x] Duplicate UUIDs in `"image_ids"` are silently deduplicated preserving first-seen order; `Serialize` emits `"image_ids"` only (never `"image_id"`).
+    - [x] `validate_suites_section` rejects raw `"suites"` arrays `> MAX_SUITES` and raw `"image_ids"` arrays `> MAX_SUITE_PHOTOS` (even when all UUIDs are identical); `validate_suites` accepts `10` distinct UUIDs and rejects `11` with `SuiteError::Photos(n)`.
+    - [x] Full workspace compiles (`SQLX_OFFLINE=true cargo check --workspace --all-features --tests`) and affected crates pass tests and clippy with zero warnings and zero `.unwrap()`/`.expect()` in `common`.
   - **Verification Command:** `cargo test -p common && cargo test -p web_ui_common -p web_ui_admin -p web_ui_guest && SQLX_OFFLINE=true cargo check --workspace --all-features --tests && SQLX_OFFLINE=true cargo clippy -p common -p web_ui_common -p web_ui_admin -p web_ui_guest --all-targets --all-features -- -D warnings && SQLX_OFFLINE=true cargo clippy -p common --all-features -- -D missing_docs`
   - **Dependencies:** None
 

@@ -522,13 +522,13 @@ mod layout_tests {
             url: "https://storage.googleapis.com/b/listings/own".into(),
             name: None,
         }];
-        let suite = |image_id| SuiteItem {
+        let suite = |image_id: Option<Uuid>| SuiteItem {
             name: "Master".into(),
             bed_configuration: "1 king".into(),
             max_guests: 2,
             features: vec![],
             en_suite: None,
-            image_id,
+            image_ids: image_id.into_iter().collect(),
         };
         let resolved = suites_with_photos(
             &[suite(Some(own)), suite(Some(Uuid::now_v7())), suite(None)],

@@ -405,7 +405,7 @@ fn suite(name: &str) -> common::listing_details::SuiteItem {
         max_guests: 2,
         features: vec!["Direct ocean view".into()],
         en_suite: Some("En-suite, soaking tub".into()),
-        image_id: None,
+        image_ids: vec![],
     }
 }
 

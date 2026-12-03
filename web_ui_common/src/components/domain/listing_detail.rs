@@ -215,7 +215,7 @@ pub fn suites_with_photos(
     suites
         .iter()
         .map(|suite| {
-            let photo = suite.image_id.and_then(|id| {
+            let photo = suite.cover_image_id().and_then(|id| {
                 images
                     .iter()
                     .find(|image| image.id == id)

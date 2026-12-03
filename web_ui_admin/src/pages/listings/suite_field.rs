@@ -37,16 +37,17 @@ pub fn suite_fields(details: Option<&serde_json::Value>) -> BTreeMap<String, Str
         .enumerate()
         .flat_map(|(i, s)| {
             let n = i + 1;
+            let image = s
+                .cover_image_id()
+                .map(|id| id.to_string())
+                .unwrap_or_default();
             [
                 (suite_key(n, "name"), s.name),
                 (suite_key(n, "beds"), s.bed_configuration),
                 (suite_key(n, "guests"), s.max_guests.to_string()),
                 (suite_key(n, "bath"), s.en_suite.unwrap_or_default()),
                 (suite_key(n, "features"), s.features.join(", ")),
-                (
-                    suite_key(n, "image"),
-                    s.image_id.map(|id| id.to_string()).unwrap_or_default(),
-                ),
+                (suite_key(n, "image"), image),
             ]
         })
         .collect()
@@ -124,7 +125,7 @@ pub fn parse_suites(
             max_guests: guests,
             features,
             en_suite: Some(bath).filter(|b| !b.is_empty()),
-            image_id,
+            image_ids: image_id.into_iter().collect(),
         });
     }
     if errors.is_empty() {

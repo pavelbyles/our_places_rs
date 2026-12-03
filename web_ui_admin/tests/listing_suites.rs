@@ -56,7 +56,7 @@ fn filled_slots_save_as_suites_in_slot_order() {
         details["suites"][0]["features"],
         json!(["Ocean view", "Private balcony"])
     );
-    assert_eq!(details["suites"][0]["image_id"], json!(photo));
+    assert_eq!(details["suites"][0]["image_ids"], json!([photo]));
     assert_eq!(details["suites"][1]["name"], "Garden Room");
     assert!(details["suites"][1]["en_suite"].is_null(), "{details}");
 }
