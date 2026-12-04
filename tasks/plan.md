@@ -27,7 +27,7 @@ Task 1 (common DTOs, validation & single-pass renderer)
 
 ## Tasks
 
-- [ ] **Task 1: Shared Template DTOs, Validation & Single-Pass Renderer (`common`)**
+- [x] **Task 1: Shared Template DTOs, Validation & Single-Pass Renderer (`common`)**
   - **Scope:** S
   - **Description:** Create `common/src/message_template.rs` and wire it into `common/src/lib.rs` (and re-export in `common/src/models.rs` if appropriate). Define `MAX_TEMPLATES_PER_HOST = 50`, `MessageTemplateResponse`, `CreateMessageTemplateRequest`, `UpdateMessageTemplateRequest`, `TemplateContext`, validation helpers (trimmed `title` 1..=100 chars rejecting all `char::is_control()`; trimmed `body` 1..=2000 chars rejecting `char::is_control()` except `\n`, `\r`, `\t`), and a single-pass `render_template_body(template_body: &str, ctx: &TemplateContext) -> String` scanner supporting `{{guest_name}}`, `{{listing_name}}`, `{{check_in_date}}`, `{{check_out_date}}`, and `{{confirmation_code}}` (`None` -> `""`, no second-order substitution, unknown tokens preserved). Add DB-free unit tests covering P0 happy path, boundary lengths, UTF-8, whitespace-only rejection, control-char rejection, `None` fields, and second-order `{{...}}` safety.
   - **Files Touched:**
