@@ -243,6 +243,7 @@ async fn staff_session_sees_only_turnover_dispatch_and_sign_out() {
         "/admin/exchange-rates",
         "/admin/users",
         "/admin/staff-users",
+        "/admin/message-templates",
         "admin-nav-unread",
     ] {
         assert!(
@@ -261,5 +262,37 @@ async fn hosts_and_admins_see_staff_and_crew_link() {
             out.contains(r#"href="/admin/staff-users""#) && out.contains("Staff &amp; Crew"),
             "expected Staff & Crew link for {role:?}: {out}"
         );
+    }
+}
+
+#[tokio::test]
+async fn hosts_and_admins_see_message_templates_link() {
+    let cx = &Cx::default();
+    for role in [AdminRole::Host, AdminRole::Admin] {
+        let out = html(view! { admin_chrome(shell: admin(Some(role))) }, cx).await;
+        assert!(
+            out.contains(r#"id="admin-sidebar-message-templates-link""#)
+                && out.contains(r#"id="admin-mobile-message-templates-link""#)
+                && out.contains(r#"href="/admin/message-templates""#)
+                && out.contains("Message templates"),
+            "expected Message templates nav link for {role:?}: {out}"
+        );
+    }
+}
+
+#[test]
+fn ui_js_includes_template_picker_and_alert_reset_guard() {
+    let js = include_str!("../src/assets/ui.js");
+    for token in [
+        "data-template-picker",
+        "data-template-body",
+        "data-char-count-target",
+        "data-submit-on-mod-enter",
+        r#"role="alert""#,
+        "window.confirm",
+        "textarea.value = body",
+        "counter.textContent =",
+    ] {
+        assert!(js.contains(token), "ui.js is missing `{token}`");
     }
 }

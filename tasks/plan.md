@@ -82,7 +82,7 @@ Task 1 (common DTOs, validation & single-pass renderer)
   - **Verification Command:** `cargo test -p web_client message_template`
   - **Dependencies:** Task 3
 
-- [ ] **Task 5: Admin Sidebar Link & `ui.js` Composer Interactions (`web_ui_common`)**
+- [x] **Task 5: Admin Sidebar Link & `ui.js` Composer Interactions (`web_ui_common`)**
   - **Scope:** S
   - **Description:** Add `"Message templates"` (`/admin/message-templates`) to the sidebar in `web_ui_common/src/shell_admin.rs` for `AdminRole::Host` and `AdminRole::Admin` (hidden for `AdminRole::Staff`). Update `web_ui_common/src/assets/ui.js` with: (1) `[data-template-picker]` `change` handler that checks non-empty draft via `window.confirm`, sets `textarea.value = body`, dispatches `input`, focuses `textarea`, and resets the `<select>`; (2) live character counter / >2000-char warning; (3) `textarea[data-submit-on-mod-enter]` `Ctrl/Cmd+Enter` submit; (4) `[data-reset-on-success]` guard checking `!responseText.includes('role="alert"')` so failed submissions preserve the draft. Add `shell_admin` component tests for role-gated nav visibility.
   - **Files Touched:**
