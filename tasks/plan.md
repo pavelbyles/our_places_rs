@@ -41,7 +41,7 @@ Task 1 (common DTOs, validation & single-pass renderer)
   - **Verification Command:** `cargo test -p common message_template`
   - **Dependencies:** None
 
-- [ ] **Task 2: PostgreSQL Migration, `db_core` Queries & Offline SQLx Metadata (`db_core`)**
+- [x] **Task 2: PostgreSQL Migration, `db_core` Queries & Offline SQLx Metadata (`db_core`)**
   - **Scope:** S
   - **Description:** Run `sqlx migrate add create_message_template_table` to create the `message_template` table (`id`, `owner_user_id` FK -> `"user"(id) ON DELETE CASCADE`, `title`, `body`, `created_at`, `updated_at`, `CHECK` constraints, `idx_message_template_owner(owner_user_id, title ASC)`). Implement `db_core/src/message_template.rs` (`DbMessageTemplate`, `list_by_owner`, `list_for_owners` with deduplicated `owner_ids` and `= ANY($1)`, `count_by_owner`, `get_by_id`, `create`, `update` with `updated_at = NOW()` and `WHERE id = $1 AND owner_user_id = $2`, `delete` with `WHERE id = $1 AND owner_user_id = $2`). Run `cargo sqlx prepare --workspace` and add isolated `#[sqlx::test]` / transaction DB tests covering CRUD, ordering, empty slice, ownership isolation, `CHECK` constraints, and `ON DELETE CASCADE`.
   - **Files Touched:**
