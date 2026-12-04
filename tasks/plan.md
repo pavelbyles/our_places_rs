@@ -56,7 +56,7 @@ Task 1 (common DTOs, validation & single-pass renderer)
   - **Verification Command:** `cargo test -p db_core message_template`
   - **Dependencies:** Task 1
 
-- [ ] **Task 3: `booking_api` Template Endpoints, OpenAPI Routes & Integration Tests (`app_api/booking_api`)**
+- [x] **Task 3: `booking_api` Template Endpoints, OpenAPI Routes & Integration Tests (`app_api/booking_api`)**
   - **Scope:** M
   - **Description:** Implement `app_api/booking_api/src/apis/message_templates.rs` and register `/api/v1/message-templates` (`GET`, `POST`, `PUT /{id}`, `DELETE /{id}`) in `routes.rs` with `require_user` middleware and `utoipa` OpenAPI schemas/paths. Annotate `POST`/`PUT` handlers with `#[tracing::instrument(skip_all)]`. Enforce `Host`/`Admin` role check (`UserRole::Staff` and `UserRole::Booker` -> `403`), `MAX_TEMPLATES_PER_HOST` quota on `POST` (`400`), ownership checks on `PUT`/`DELETE` (`404`), and Admin-only `?listing_id=<uuid>` lookup (`404` if listing unknown, deduplicated `[claims.sub, listing.user_id]`). Add isolated-DB integration tests covering P0 CRUD, P0 validation/quota (`400`), P1 errors (`401`, `404`, malformed UUID), and P1 IDOR/role guards (`403`, Host-to-Host `?listing_id=` isolation, Admin read-only access to host templates).
   - **Files Touched:**
