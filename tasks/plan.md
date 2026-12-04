@@ -71,7 +71,7 @@ Task 1 (common DTOs, validation & single-pass renderer)
   - **Verification Command:** `cargo test -p booking_api message_template`
   - **Dependencies:** Task 2
 
-- [ ] **Task 4: Typed `ApiClient` Methods & Tests (`web_client`)**
+- [x] **Task 4: Typed `ApiClient` Methods & Tests (`web_client`)**
   - **Scope:** S
   - **Description:** Add `list_message_templates_as`, `create_message_template_as`, `update_message_template_as`, and `delete_message_template_as` to `ApiClient` in `web_client/src/client.rs` (propagating `?listing_id=` when `Some`). Add unit/mock-HTTP tests verifying query serialization, `200`/`201`/`204` handling, and `400`/`401`/`403`/`404` -> `ApiClientError` mapping.
   - **Files Touched:**
