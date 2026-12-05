@@ -79,7 +79,7 @@ Tasks 9–17 depend only on T6, T7 and T8 (T11 also needs T4; T16b follows T16a)
   - **Verification Command:** `cargo test -p common locale`
   - **Dependencies:** None (can run alongside T1)
 
-- [ ] **Task 3: `preferred_locale` column and `db_core` persistence**
+- [x] **Task 3: `preferred_locale` column and `db_core` persistence**
   - **Scope:** M
   - **Description:** Create a new migration with `sqlx migrate add add_user_preferred_locale`, containing the `CHECK` on `user` and no `CHECK` on `user_history`. Add `preferred_locale: Option<String>` to `db_core::models::{User, UserHistory, NewUser, UpdateUser}`. Update `user.rs`: the select lists, the insert, the history snapshot, and `COALESCE` in update. Update every `User` fixture. Run `cargo sqlx prepare --workspace`. Start Postgres with `devenv shell -- db-start`; see the local-postgres and devenv-shell-coordination memories.
   - **Files Touched:** `db_core/migrations/<ts>_add_user_preferred_locale.sql`, `db_core/src/models.rs`, `db_core/src/user.rs`, the fixture sites (`currency.rs`, `review.rs`, `staff.rs`, `reservation_change.rs`, `tax_document.rs`, `exchange_rate.rs`), `.sqlx/*`

@@ -343,6 +343,7 @@ async fn test_get_booking_documents_and_authorization() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Host]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &host_user)
         .await
@@ -372,6 +373,7 @@ async fn test_get_booking_documents_and_authorization() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &guest_user)
         .await
@@ -392,6 +394,7 @@ async fn test_get_booking_documents_and_authorization() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Admin]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &admin_user)
         .await
@@ -412,6 +415,7 @@ async fn test_get_booking_documents_and_authorization() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &stranger_user)
         .await
@@ -729,6 +733,7 @@ async fn test_booking_date_change_api() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Host]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &host_user)
         .await
@@ -758,6 +763,7 @@ async fn test_booking_date_change_api() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &guest_user)
         .await
@@ -778,6 +784,7 @@ async fn test_booking_date_change_api() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &stranger_user)
         .await
@@ -959,6 +966,7 @@ async fn test_booking_date_change_api() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Admin]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     let mut tx_admin = pool.begin().await.unwrap();
     db_core::user::create_user(&mut *tx_admin, &admin_user)
@@ -1373,6 +1381,7 @@ async fn test_complete_stays_cron() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Host]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &host_user)
         .await
@@ -1402,6 +1411,7 @@ async fn test_complete_stays_cron() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &guest_user)
         .await
@@ -1815,6 +1825,7 @@ async fn test_unavailable_ranges_endpoint() {
         attributes: serde_json::json!({}),
         roles: Some(vec![role]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
 
     let host_id = Uuid::now_v7();
@@ -1992,6 +2003,7 @@ async fn test_admin_exchange_rates_endpoint() {
         attributes: serde_json::json!({}),
         roles: Some(vec![role]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     let (admin_id, host_id, booker_id) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
     db_core::user::create_user(&pool, &new_user(admin_id, db_core::models::UserRole::Admin))
@@ -2081,6 +2093,7 @@ async fn test_create_booking_currency_policy_and_hold_expiry() {
         attributes: serde_json::json!({}),
         roles: Some(vec![role]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     let host_id = Uuid::now_v7();
     db_core::user::create_user(&pool, &new_user(host_id, db_core::models::UserRole::Host))
@@ -2306,6 +2319,7 @@ async fn test_confirmation_code_collision_is_detected() {
         attributes: serde_json::json!({}),
         roles: Some(vec![role]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     let host_id = Uuid::now_v7();
     db_core::user::create_user(&pool, &user(host_id, db_core::models::UserRole::Host))
@@ -2445,6 +2459,7 @@ mod gap_change_tests {
                 attributes: serde_json::json!({}),
                 roles: Some(vec![role]),
                 default_currency: "USD".to_string(),
+                preferred_locale: None,
             },
         )
         .await

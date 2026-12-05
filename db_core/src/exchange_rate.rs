@@ -1358,6 +1358,7 @@ mod rate_admin_tests {
                 attributes: serde_json::json!({}),
                 roles: Some(vec![role]),
                 default_currency: "USD".into(),
+                preferred_locale: None,
             },
         )
         .await

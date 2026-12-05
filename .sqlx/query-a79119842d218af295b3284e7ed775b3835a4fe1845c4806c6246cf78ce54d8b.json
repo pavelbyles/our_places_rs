@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            UPDATE \"user\"\n            SET\n                verification_code = $2,\n                verification_code_expires_at = $3,\n                updated_at = now()\n            WHERE id = $1 RETURNING id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, verification_code, verification_code_expires_at, created_at, updated_at, attributes, roles as \"roles: Vec<UserRole>\", default_currency, deleted_at, slug",
+  "query": "SELECT id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, verification_code, verification_code_expires_at, created_at, updated_at, attributes, roles as \"roles: Vec<UserRole>\", default_currency, preferred_locale, deleted_at, slug FROM \"user\" WHERE email = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -99,20 +99,23 @@
       },
       {
         "ordinal": 15,
+        "name": "preferred_locale",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
         "name": "deleted_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "slug",
         "type_info": "Text"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Varchar",
-        "Timestamptz"
+        "Text"
       ]
     },
     "nullable": [
@@ -132,8 +135,9 @@
       false,
       false,
       true,
+      true,
       false
     ]
   },
-  "hash": "9071352638ecdfe174e691823c240e7579d5591fb06ec4d5844d8e972fd9da5a"
+  "hash": "a79119842d218af295b3284e7ed775b3835a4fe1845c4806c6246cf78ce54d8b"
 }

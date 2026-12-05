@@ -84,6 +84,7 @@ pub(super) async fn create_user(
                 .default_currency
                 .clone()
                 .unwrap_or_else(|| "USD".to_string()),
+            preferred_locale: None,
         };
 
         db_core::currency::ensure_active(&mut tx, &user.default_currency)

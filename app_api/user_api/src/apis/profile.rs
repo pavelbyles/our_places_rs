@@ -77,6 +77,7 @@ pub(super) async fn update_user(
         attributes: req_data.attributes.clone(),
         roles,
         default_currency: req_data.default_currency.clone(),
+        preferred_locale: None,
         slug,
     };
 

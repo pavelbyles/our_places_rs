@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE \"user\"\n        SET\n            is_active = FALSE,\n            updated_at = now()\n        WHERE id = $1 RETURNING id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, verification_code, verification_code_expires_at, created_at, updated_at, attributes, roles as \"roles: Vec<UserRole>\", default_currency, deleted_at, slug",
+  "query": "\n        UPDATE \"user\"\n        SET\n            is_active = TRUE,\n            deleted_at = NULL,\n            updated_at = now()\n        WHERE id = $1 RETURNING id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, verification_code, verification_code_expires_at, created_at, updated_at, attributes, roles as \"roles: Vec<UserRole>\", default_currency, preferred_locale, deleted_at, slug",
   "describe": {
     "columns": [
       {
@@ -99,11 +99,16 @@
       },
       {
         "ordinal": 15,
+        "name": "preferred_locale",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
         "name": "deleted_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "slug",
         "type_info": "Text"
       }
@@ -130,8 +135,9 @@
       false,
       false,
       true,
+      true,
       false
     ]
   },
-  "hash": "6a538e30b9de70ae4af58dce78014a87decc336f54a6fca9ae8c7137329ccaae"
+  "hash": "eb71eab43b85895f4f3a7c85dd7e753f643a94f500634d53dc15a55e032a9fa4"
 }

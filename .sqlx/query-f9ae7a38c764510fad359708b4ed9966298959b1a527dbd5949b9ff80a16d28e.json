@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE \"user\"\n        SET\n            email = COALESCE($2, email),\n            password_hash = COALESCE($3, password_hash),\n            first_name = COALESCE($4, first_name),\n            last_name = COALESCE($5, last_name),\n            phone_number = COALESCE($6, phone_number),\n            is_active = COALESCE($7, is_active),\n            is_verified = COALESCE($8, is_verified),\n            verification_code = COALESCE($9, verification_code),\n            verification_code_expires_at = COALESCE($10, verification_code_expires_at),\n            attributes = COALESCE($11, attributes),\n            roles = COALESCE($12, roles),\n            default_currency = COALESCE($13, default_currency),\n            slug = COALESCE($14, slug),\n            updated_at = now()\n        WHERE id = $1 RETURNING id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, verification_code, verification_code_expires_at, created_at, updated_at, attributes, roles as \"roles: Vec<UserRole>\", default_currency, deleted_at, slug",
+  "query": "\n        UPDATE \"user\"\n        SET\n            is_verified = TRUE,\n            verification_code = NULL,\n            verification_code_expires_at = NULL,\n            updated_at = now()\n        WHERE id = $1 RETURNING id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, verification_code, verification_code_expires_at, created_at, updated_at, attributes, roles as \"roles: Vec<UserRole>\", default_currency, preferred_locale, deleted_at, slug",
   "describe": {
     "columns": [
       {
@@ -99,50 +99,23 @@
       },
       {
         "ordinal": 15,
+        "name": "preferred_locale",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
         "name": "deleted_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "slug",
         "type_info": "Text"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Varchar",
-        "Varchar",
-        "Varchar",
-        "Varchar",
-        "Varchar",
-        "Bool",
-        "Bool",
-        "Varchar",
-        "Timestamptz",
-        "Jsonb",
-        {
-          "Custom": {
-            "name": "user_role[]",
-            "kind": {
-              "Array": {
-                "Custom": {
-                  "name": "user_role",
-                  "kind": {
-                    "Enum": [
-                      "booker",
-                      "host",
-                      "admin",
-                      "staff"
-                    ]
-                  }
-                }
-              }
-            }
-          }
-        },
-        "Varchar",
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -162,8 +135,9 @@
       false,
       false,
       true,
+      true,
       false
     ]
   },
-  "hash": "97ac5741abe01989728aa3edfb52ab61700b13d29ecd43da55d444cd4b424295"
+  "hash": "f9ae7a38c764510fad359708b4ed9966298959b1a527dbd5949b9ff80a16d28e"
 }

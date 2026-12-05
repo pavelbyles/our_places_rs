@@ -24,6 +24,7 @@ fn new_user(id: Uuid, role: UserRole) -> db_core::models::NewUser {
         attributes: serde_json::json!({}),
         roles: Some(vec![role]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     }
 }
 

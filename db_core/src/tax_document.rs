@@ -1049,6 +1049,7 @@ mod tests {
             attributes: serde_json::json!({}),
             roles: Some(vec![crate::models::UserRole::Host]),
             default_currency: "USD".to_string(),
+            preferred_locale: None,
         };
         crate::user::create_user(&mut *tx, &host_user)
             .await
@@ -1116,6 +1117,7 @@ mod tests {
             attributes: serde_json::json!({}),
             roles: Some(vec![crate::models::UserRole::Booker]),
             default_currency: "USD".to_string(),
+            preferred_locale: None,
         };
         crate::user::create_user(&mut *tx, &guest_user)
             .await
