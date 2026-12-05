@@ -123,13 +123,14 @@ Task 1 (common DTOs, validation & single-pass renderer)
   - **Verification Command:** `cargo test -p web_ui_admin`
   - **Dependencies:** Task 4, Task 5
 
-- [ ] **Task 8: Playwright E2E Flows & Full Workspace Quality Gates**
+- [x] **Task 8: Playwright E2E Flows & Full Workspace Quality Gates**
   - **Scope:** S
   - **Description:** Add Playwright E2E tests covering: creating a template with `{{guest_name}}` and `{{confirmation_code}}` at `/admin/message-templates`, selecting it in a booking thread to pre-fill `<textarea>` without auto-sending, non-empty draft `confirm` accept/cancel, editing and submitting via `Ctrl/Cmd+Enter` or Send, and verifying draft preservation on error. Run all `CONSTRAINTS.md` quality gates (`cargo fmt --check`, `SQLX_OFFLINE=true cargo clippy --workspace --all-features -- -D warnings`, `-D missing_docs`, `cargo sqlx prepare --workspace --check`, panic/float/env hygiene checks, and full workspace tests).
   - **Files Touched:**
-    - `tests/e2e/` (Playwright test spec for message templates)
+    - `playwright/e2e/admin-portal/message-templates.spec.ts`
+    - `playwright/e2e/guest-portal/booking-requests.spec.ts` (composer is now a textarea: send with Ctrl+Enter)
   - **Acceptance Criteria:**
-    - [ ] Playwright E2E tests pass.
-    - [ ] All `CONSTRAINTS.md` gates and workspace tests pass with zero warnings or regressions.
+    - [x] Playwright E2E tests pass.
+    - [x] All `CONSTRAINTS.md` gates and workspace tests pass with zero warnings or regressions.
   - **Verification Command:** `SQLX_OFFLINE=true cargo clippy --workspace --all-features -- -D warnings && cargo test --workspace`
   - **Dependencies:** Task 6, Task 7
