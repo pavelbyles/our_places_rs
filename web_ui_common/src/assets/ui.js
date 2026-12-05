@@ -704,7 +704,8 @@
     commitPhotoOrder(list, nextCards, card, dir);
   });
 
-  // Clear a form after htmx submits it successfully (e.g. the message box).
+  // Clear a form after htmx submits it successfully (e.g. the message box),
+  // unless the swapped response fragment is an inline validation alert.
   document.addEventListener("htmx:afterRequest", function (event) {
     var form = event.target instanceof HTMLFormElement ? event.target : null;
     if (
@@ -713,7 +714,91 @@
       event.detail &&
       event.detail.successful
     ) {
+      var body =
+        event.detail.xhr && typeof event.detail.xhr.responseText === "string"
+          ? event.detail.xhr.responseText
+          : "";
+      if (body.indexOf('role="alert"') !== -1) return;
       form.reset();
+      var counters = form.querySelectorAll("textarea[data-char-count-target]");
+      for (var c = 0; c < counters.length; c++) {
+        counters[c].dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+  });
+
+  // --- Pre-arrival message template picker & multi-line composer (#134). --
+  function syncCharCount(textarea) {
+    var targetId = textarea.getAttribute("data-char-count-target");
+    if (!targetId) return;
+    var counter = document.getElementById(targetId);
+    if (!counter) return;
+    var max = Number(
+      textarea.getAttribute("data-char-max") ||
+        textarea.getAttribute("maxlength") ||
+        2000,
+    );
+    var len = textarea.value.length;
+    counter.textContent = len + " / " + max;
+    counter.classList.toggle("text-destructive", len > max);
+  }
+
+  document.addEventListener("change", function (event) {
+    var picker =
+      event.target instanceof HTMLSelectElement &&
+      event.target.hasAttribute("data-template-picker")
+        ? event.target
+        : null;
+    if (!picker || !picker.value) return;
+    var targetId = picker.getAttribute("data-template-picker");
+    var textarea = targetId ? document.getElementById(targetId) : null;
+    var opt =
+      picker.options && picker.selectedIndex >= 0
+        ? picker.options[picker.selectedIndex]
+        : null;
+    var body = opt ? opt.getAttribute("data-template-body") : null;
+    if (!(textarea instanceof HTMLTextAreaElement) || body === null) {
+      picker.value = "";
+      return;
+    }
+    if (
+      textarea.value.trim().length > 0 &&
+      !window.confirm("Replace your current draft with this template?")
+    ) {
+      picker.value = "";
+      return;
+    }
+    textarea.value = body;
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    textarea.focus();
+    picker.value = "";
+  });
+
+  document.addEventListener("input", function (event) {
+    if (
+      event.target instanceof HTMLTextAreaElement &&
+      event.target.hasAttribute("data-char-count-target")
+    ) {
+      syncCharCount(event.target);
+    }
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (
+      event.target instanceof HTMLTextAreaElement &&
+      event.target.hasAttribute("data-submit-on-mod-enter") &&
+      (event.ctrlKey || event.metaKey) &&
+      event.key === "Enter"
+    ) {
+      event.preventDefault();
+      var form = event.target.form;
+      if (form) {
+        if (typeof form.requestSubmit === "function") {
+          form.requestSubmit();
+        } else {
+          form.submit();
+        }
+      }
     }
   });
 

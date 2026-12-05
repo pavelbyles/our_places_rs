@@ -1046,6 +1046,83 @@ impl TopcoatApiClient {
         )
         .await
     }
+
+    /// Lists saved pre-arrival message templates for the signed-in host or admin
+    /// (`booking_api` `GET /api/v1/message-templates`).
+    pub async fn list_message_templates_as(
+        &self,
+        jwt: &str,
+        listing_id: Option<Uuid>,
+    ) -> Result<Vec<common::message_template::MessageTemplateResponse>, UserCallError> {
+        let mut url = format!("{}/api/v1/message-templates", self.booking_api_url);
+        if let Some(lid) = listing_id {
+            url.push_str(&format!("?listing_id={lid}"));
+        }
+        get_api_json(&self.client, &url, &booking_api_audience(), Some(jwt)).await
+    }
+
+    /// Creates a new pre-arrival message template owned by the signed-in user
+    /// (`booking_api` `POST /api/v1/message-templates`).
+    pub async fn create_message_template_as(
+        &self,
+        req: &common::message_template::CreateMessageTemplateRequest,
+        jwt: &str,
+    ) -> Result<common::message_template::MessageTemplateResponse, UserCallError> {
+        let url = format!("{}/api/v1/message-templates", self.booking_api_url);
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Updates an existing pre-arrival message template owned by the signed-in user
+    /// (`booking_api` `PUT /api/v1/message-templates/{id}`).
+    pub async fn update_message_template_as(
+        &self,
+        id: Uuid,
+        req: &common::message_template::UpdateMessageTemplateRequest,
+        jwt: &str,
+    ) -> Result<common::message_template::MessageTemplateResponse, UserCallError> {
+        let url = format!("{}/api/v1/message-templates/{id}", self.booking_api_url);
+        send_api_json(
+            &self.client,
+            reqwest::Method::PUT,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Deletes a pre-arrival message template owned by the signed-in user
+    /// (`booking_api` `DELETE /api/v1/message-templates/{id}`).
+    pub async fn delete_message_template_as(
+        &self,
+        id: Uuid,
+        jwt: &str,
+    ) -> Result<(), UserCallError> {
+        let url = format!("{}/api/v1/message-templates/{id}", self.booking_api_url);
+        let request = service_request(
+            &self.client,
+            reqwest::Method::DELETE,
+            &url,
+            &booking_api_audience(),
+            Some(jwt),
+        )
+        .await?;
+        let response = request.send().await?;
+        if response.status().as_u16() == 204 {
+            Ok(())
+        } else {
+            decode_api::<serde_json::Value>(response).await.map(|_| ())
+        }
+    }
 }
 
 impl TopcoatApiClient {
@@ -2744,6 +2821,220 @@ mod addon_client_tests {
 
         let cancelled = client.cancel_booking(JWT, booking_id, Some("host")).await?;
         assert_eq!(cancelled.status, "cancelled");
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod message_template_client_tests {
+    use super::{TopcoatApiClient, UserCallError};
+    use common::http_client::{AuthenticatedClient, TokenProvider};
+    use common::message_template::{
+        CreateMessageTemplateRequest, MessageTemplateResponse, UpdateMessageTemplateRequest,
+    };
+    use std::sync::Arc;
+    use uuid::Uuid;
+    use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    struct FixedIdToken;
+
+    #[async_trait::async_trait]
+    impl TokenProvider for FixedIdToken {
+        async fn get_token(&self, _audience: &str) -> anyhow::Result<String> {
+            Ok("service-id-token".to_string())
+        }
+    }
+
+    fn client_for(server: &MockServer) -> TopcoatApiClient {
+        TopcoatApiClient::new(
+            AuthenticatedClient::with_token_provider(Arc::new(FixedIdToken)),
+            server.uri(),
+            server.uri(),
+            server.uri(),
+        )
+    }
+
+    fn sample_template(id: Uuid, owner_user_id: Uuid, title: &str) -> MessageTemplateResponse {
+        MessageTemplateResponse {
+            id,
+            owner_user_id,
+            title: title.to_string(),
+            body: "Hi {{guest_name}}".to_string(),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn message_template_client_crud_and_query_serialization()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let server = MockServer::start().await;
+        let client = client_for(&server);
+        let owner = Uuid::new_v4();
+        let tpl_id = Uuid::new_v4();
+        let listing_id = Uuid::new_v4();
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/message-templates"))
+            .and(query_param_is_missing("listing_id"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(vec![sample_template(tpl_id, owner, "Welcome")]),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let list = client.list_message_templates_as("jwt-token", None).await?;
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "Welcome");
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/message-templates"))
+            .and(query_param("listing_id", listing_id.to_string()))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(vec![sample_template(tpl_id, owner, "Scoped")]),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let scoped = client
+            .list_message_templates_as("jwt-token", Some(listing_id))
+            .await?;
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].title, "Scoped");
+
+        Mock::given(method("POST"))
+            .and(path("/api/v1/message-templates"))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(sample_template(tpl_id, owner, "Created")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let created = client
+            .create_message_template_as(
+                &CreateMessageTemplateRequest {
+                    title: "Created".to_string(),
+                    body: "Hi {{guest_name}}".to_string(),
+                },
+                "jwt-token",
+            )
+            .await?;
+        assert_eq!(created.id, tpl_id);
+
+        Mock::given(method("PUT"))
+            .and(path(format!("/api/v1/message-templates/{tpl_id}")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(sample_template(tpl_id, owner, "Updated")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let updated = client
+            .update_message_template_as(
+                tpl_id,
+                &UpdateMessageTemplateRequest {
+                    title: "Updated".to_string(),
+                    body: "Updated body".to_string(),
+                },
+                "jwt-token",
+            )
+            .await?;
+        assert_eq!(updated.title, "Updated");
+
+        Mock::given(method("DELETE"))
+            .and(path(format!("/api/v1/message-templates/{tpl_id}")))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        client
+            .delete_message_template_as(tpl_id, "jwt-token")
+            .await?;
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn message_template_client_maps_400_401_403_404() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let server = MockServer::start().await;
+        let client = client_for(&server);
+        let tpl_id = Uuid::new_v4();
+
+        Mock::given(method("POST"))
+            .and(path("/api/v1/message-templates"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "code": "VALIDATION_ERROR",
+                "message": "Template title cannot be empty"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let bad = client
+            .create_message_template_as(
+                &CreateMessageTemplateRequest {
+                    title: " ".to_string(),
+                    body: "Body".to_string(),
+                },
+                "jwt-token",
+            )
+            .await;
+        assert!(matches!(
+            bad,
+            Err(UserCallError::Api(ref r)) if r.status == 400 && r.code == "VALIDATION_ERROR"
+        ));
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/message-templates"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            client.list_message_templates_as("bad-jwt", None).await,
+            Err(UserCallError::Unauthorized)
+        ));
+
+        Mock::given(method("PUT"))
+            .and(path(format!("/api/v1/message-templates/{tpl_id}")))
+            .respond_with(ResponseTemplate::new(403))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            client
+                .update_message_template_as(
+                    tpl_id,
+                    &UpdateMessageTemplateRequest {
+                        title: "T".to_string(),
+                        body: "B".to_string()
+                    },
+                    "staff-jwt",
+                )
+                .await,
+            Err(UserCallError::Unauthorized)
+        ));
+
+        Mock::given(method("DELETE"))
+            .and(path(format!("/api/v1/message-templates/{tpl_id}")))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            client.delete_message_template_as(tpl_id, "jwt-token").await,
+            Err(UserCallError::NotFound)
+        ));
 
         Ok(())
     }

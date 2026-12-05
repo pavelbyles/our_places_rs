@@ -29,6 +29,8 @@ pub mod error;
 pub mod exchange_rate;
 /// Listing and property management models and queries.
 pub mod listing;
+/// Per-host pre-arrival message template persistence.
+pub mod message_template;
 /// Core database entity models and DTOs.
 pub mod models;
 /// Transactional notification logs and candidate retrieval.

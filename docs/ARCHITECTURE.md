@@ -92,7 +92,7 @@ Dependency rules:
 | **`web_client/`** | lib | UI-free API client, typed sessions, route guards, short-lived HS256 user JWTs. Adds the service account's Google ID token to every API call. | `common` |
 | **`web_ui_common/`** | lib | Shared Topcoat components (DaisyUI v5 / Tailwind v4), theme tokens, guest and admin shells, security headers (CSP), asset bundler used by the Docker builds. | `web_client`, `common` |
 | **`web_ui_guest/`** | bin | Guest portal: home, search, listing detail, checkout, bookings, change requests, messages, documents, reviews, profile, policy pages. | `web_ui_common`, `web_client`, `common` |
-| **`web_ui_admin/`** | bin | Admin and host portal: dashboard, listings and photos, add-on catalogue and listing add-ons, pricing, bookings, users, payouts, promo codes, exchange rates. | `web_ui_common`, `web_client`, `common` |
+| **`web_ui_admin/`** | bin | Admin and host portal: dashboard, listings and photos, add-on catalogue and listing add-ons, pricing, bookings, inbox and message threads, message templates, users, payouts, promo codes, exchange rates. | `web_ui_common`, `web_client`, `common` |
 
 ### 3.1. Module layout of the largest modules
 
@@ -108,6 +108,7 @@ Dependency rules:
 | `booking_updates.rs` | Status changes, delete, guest transfer |
 | `reservation_changes.rs` | Change quotes and bilateral change requests |
 | `messages.rs` | Booking messaging (the booking's guest × listing conversation) |
+| `message_templates.rs` | Per-host pre-arrival message templates (CRUD) |
 | `booking_requests.rs` | Requests to book: submit, read, accept, decline, withdraw, quote, checkout |
 | `enquiries.rs` | Enquiries: send, read, close, quote |
 | `conversations.rs` | Guest × listing conversations |
@@ -212,6 +213,13 @@ stateDiagram-v2
 - **Host earnings estimate.** `GET /api/v1/enquiries/{id}` gives the host and admins (never the guest) `host_estimate`: the enquiry's stay priced by `price_stay` in the listing's base currency (rate 1, no promo or quote), then `host_gross` and `calculate_host_payout` at the listing's `commission_pct`, which is the payout ledger's formula. A stay that can't be priced gives `null` with a `warn!`; the enquiry still loads.
 - **Unread count.** The admin portal's left-panel link reads "Inbox (n)" with the unread guest-sent messages across the user's listings (all listings for admins), from `GET /api/v1/conversations/unread-count`: one `COUNT` on the partial unread index. It covers enquiry, request and booking threads (one conversation per guest × listing) and clears as threads are marked read. A failed fetch shows plain "Inbox" and logs a `warn!`; the page still renders.
 - **Audit and housekeeping.** Every enquiry and request change is appended to `booking_request_history` with the actor. `run_sweeps` expires lapsed requests and closes enquiries on check-in day, emailing both parties once (`request_notification_log`); the notification sweep reminds the host once in the last `request_near_expiry_pct` (25%) of a response window.
+
+#### Message Templates (#134)
+
+- **Storage.** `message_template` rows belong to one user (`owner_user_id`, cascading on user delete), with trimmed title 1–100 and body 1–2000 chars enforced by both `common::message_template` validation and DB `CHECK`s. At most `MAX_TEMPLATES_PER_HOST` (50) per owner; list queries are bounded (`LIMIT 50`, or `100` for an admin's combined list).
+- **Access.** Hosts and admins only (staff and bookers get 403). Update and delete match `id AND owner_user_id = claims.sub`, so another user's template is a 404. An admin passing `?listing_id=` also *reads* that listing host's templates; it can't change them.
+- **Composer.** Booking, request and enquiry threads in the admin portal share `web_ui_admin::pages::message_composer`. Templates and the guest's profile load concurrently with the thread; `render_template_body` fills `{{guest_name}}`, `{{listing_name}}`, `{{check_in_date}}`, `{{check_out_date}}` and `{{confirmation_code}}` in a single pass on the server (missing values become empty), and the result rides in `data-template-body`. `ui.js` copies it into the textarea, asking first if a draft would be replaced; it never sends. A failed template fetch logs a `warn!` and leaves the picker empty. Replies over 2000 chars come back as an inline `role="alert"`, which `ui.js` leaves unreset so the draft survives.
+- **Privacy.** Bodies may hold gate codes or Wi-Fi passwords: the API handlers use `instrument(skip_all)` and nothing logs a body. Templates are never exposed to guest-facing endpoints.
 
 #### Pending Hold Lifecycle
 1. **Window is configuration, not code.** The hold length is `application.pending_hold_minutes`: 120 by default, set in `app_api/booking_api/config/Default.toml`. Override it per deploy, with no rebuild, via the env var `EA__APPLICATION__PENDING_HOLD_MINUTES`. booking_api refuses to start if the value is not positive. `create_booking` stores `expires_at` once, at insert time.

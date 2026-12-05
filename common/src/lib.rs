@@ -33,6 +33,8 @@ pub mod http_client;
 pub mod listing_details;
 /// Listing location privacy and approximate public points.
 pub mod location;
+/// Per-host pre-arrival message template DTOs, validation, and placeholder renderer.
+pub mod message_template;
 /// Request and response types shared across services.
 pub mod models;
 /// How money amounts are shown to people.

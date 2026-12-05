@@ -27,6 +27,9 @@ mod enquiries;
 mod exchange_rates;
 mod inbox;
 mod ledger;
+#[cfg(test)]
+mod message_template_tests;
+mod message_templates;
 mod messages;
 mod notifications;
 mod promo_codes;

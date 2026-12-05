@@ -7,6 +7,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 use validator::Validate;
 
+pub use crate::message_template::*;
 pub use crate::payout::*;
 
 /// User authorization role within the platform.
