@@ -18,6 +18,8 @@ pub mod exchange_rate_history;
 pub mod exchange_rates;
 /// Listings studio.
 pub mod listings;
+/// Shared reply composer with the message-template picker (#134).
+pub mod message_composer;
 /// Per-host pre-arrival message templates (#134).
 pub mod message_templates;
 /// Forgot-password and single-use password setup/reset flows.

@@ -108,18 +108,18 @@ Task 1 (common DTOs, validation & single-pass renderer)
   - **Verification Command:** `cargo test -p web_ui_admin message_templates`
   - **Dependencies:** Task 4, Task 5
 
-- [ ] **Task 7: Messaging Composer Integration in `bookings/messages.rs` & `requests.rs` (`web_ui_admin`)**
+- [x] **Task 7: Messaging Composer Integration in `bookings/messages.rs` & `requests.rs` (`web_ui_admin`)**
   - **Scope:** M
   - **Description:** Create a shared Topcoat composer component (e.g. `web_ui_admin/src/components/message_composer.rs` or helper in `web_ui_admin/src/pages/`) rendering `<select data-template-picker="admin-message-text">` (with `<optgroup label="My templates">` / `<optgroup label="Host templates">` for admins, or `"No templates yet — Create one"` empty state), `"Manage templates"` link, and `<textarea id="admin-message-text" name="message_text" rows="4" maxlength="2000" data-submit-on-mod-enter="" ...>`. Wire it into `admin_messages_page` (`bookings/messages.rs`) and `host_thread` (`requests.rs` for `request_page` and `enquiry_page`), fetching templates concurrently via `tokio::join!` with graceful `Vec::new()` fallback on error, and resolving `TemplateContext` (`guest_name`, `listing_name`, dates, `confirmation_code`). Add SSR tests for both pages, empty state, admin `<optgroup>`, enquiry `None` fields, and template-fetch failure fallback.
   - **Files Touched:**
-    - `web_ui_admin/src/components/message_composer.rs` (or `web_ui_admin/src/pages/bookings/messages.rs`)
+    - `web_ui_admin/src/pages/message_composer.rs` (shared composer; tests in `web_ui_admin/tests/message_composer.rs`)
     - `web_ui_admin/src/pages/bookings/messages.rs`
     - `web_ui_admin/src/pages/requests.rs`
     - `web_ui_admin/src/lib.rs` / `web_ui_admin/src/pages/mod.rs`
   - **Acceptance Criteria:**
-    - [ ] Both `bookings/messages.rs` and `requests.rs` render the template picker and `<textarea name="message_text">`.
-    - [ ] Template fetch failure logs `tracing::warn!` and still renders the working compose form.
-    - [ ] All `web_ui_admin` SSR tests pass.
+    - [x] Both `bookings/messages.rs` and `requests.rs` render the template picker and `<textarea name="message_text">`.
+    - [x] Template fetch failure logs `tracing::warn!` and still renders the working compose form.
+    - [x] All `web_ui_admin` SSR tests pass.
   - **Verification Command:** `cargo test -p web_ui_admin`
   - **Dependencies:** Task 4, Task 5
 

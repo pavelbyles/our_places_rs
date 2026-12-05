@@ -17,6 +17,7 @@ use common::booking_request::{
     PriceBreakdown as RequestPriceBreakdown, QuoteRequestBody, RequestRefusal, RequestStatus,
     RequestedAddonSnapshot, ThreadSubject, UnreadThread,
 };
+use common::message_template::TemplateContext;
 use common::models::{BookingMessageResponse, MessageSenderRole};
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -37,6 +38,10 @@ use web_ui_common::components::domain::price_breakdown::{
     PriceBreakdown, item_amount, money, price_breakdown,
 };
 
+use crate::pages::message_composer::{
+    ComposerTemplate, composer_templates, guest_profile_name, load_composer_templates,
+    message_composer, template_date, thread_guest_name,
+};
 use crate::support::{host_or_admin, service_token};
 
 path_param!(id);
@@ -450,6 +455,7 @@ async fn host_thread(
     cx: &Cx,
     messages: Vec<BookingMessageResponse>,
     action: String,
+    templates: Vec<ComposerTemplate>,
 ) -> Result<impl View> {
     Ok(view! {
         <section aria-label="Messages" class="space-y-3">
@@ -466,32 +472,7 @@ async fn host_thread(
                     host_bubble(message: message)
                 }
             )
-            <form
-                method="post"
-                action=(action.clone())
-                hx-post=(action)
-                hx-target="#admin-messages-list"
-                hx-swap="beforeend"
-                data-reset-on-success=""
-                class="flex gap-2"
-            >
-                <label for="admin-message-text" class="sr-only">"Message"</label>
-                <input
-                    id="admin-message-text"
-                    name="message_text"
-                    required=(true)
-                    maxlength="2000"
-                    autocomplete="off"
-                    placeholder="Reply to the guest…"
-                    class="h-10 flex-1 rounded-lg border border-border bg-card px-3 text-sm"
-                />
-                <button
-                    type="submit"
-                    class="h-10 rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground"
-                >
-                    "Send"
-                </button>
-            </form>
+            message_composer(action: action, templates: templates)
         </section>
     })
 }
@@ -852,11 +833,25 @@ pub async fn quote_form(
 pub async fn request_page(cx: &Cx) -> Result<impl View> {
     let user = host_or_admin(cx).await?;
     let (request, token) = managed_request(cx, &user).await?;
-    let details = get_api_client(cx)
-        .get_listing_by_id(&request.listing_id.to_string(), None)
-        .await
-        .map_err(|_| not_found())?;
-    let messages = load_thread(request.conversation_id, &token).await;
+    let listing_id = request.listing_id.to_string();
+    let (details, messages, templates, profile_name) = tokio::join!(
+        get_api_client(cx).get_listing_by_id(&listing_id, None),
+        load_thread(request.conversation_id, &token),
+        load_composer_templates(cx, &user, &token, request.listing_id),
+        guest_profile_name(cx, request.guest_id),
+    );
+    let details = details.map_err(|_| not_found())?;
+    let templates = composer_templates(
+        templates,
+        &TemplateContext {
+            guest_name: profile_name.or_else(|| thread_guest_name(&messages)),
+            listing_name: Some(details.listing.name.clone()),
+            check_in_date: Some(template_date(request.check_in)),
+            check_out_date: Some(template_date(request.check_out)),
+            confirmation_code: None,
+        },
+        user.user_id,
+    );
     let notice = notice(cx);
     let id = request.id;
     let actions = host_actions(request.status);
@@ -1031,7 +1026,8 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
             </div>
             host_thread(
                 messages: messages,
-                action: format!("/admin/requests/{id}/messages")
+                action: format!("/admin/requests/{id}/messages"),
+                templates: templates
             )
         </div>
     })
@@ -1355,11 +1351,25 @@ async fn earnings_card(
 pub async fn enquiry_page(cx: &Cx) -> Result<impl View> {
     let user = host_or_admin(cx).await?;
     let (enquiry, token) = managed_enquiry(cx, &user).await?;
-    let details = get_api_client(cx)
-        .get_listing_by_id(&enquiry.listing_id.to_string(), None)
-        .await
-        .map_err(|_| not_found())?;
-    let messages = load_thread(enquiry.conversation_id, &token).await;
+    let listing_id = enquiry.listing_id.to_string();
+    let (details, messages, templates, profile_name) = tokio::join!(
+        get_api_client(cx).get_listing_by_id(&listing_id, None),
+        load_thread(enquiry.conversation_id, &token),
+        load_composer_templates(cx, &user, &token, enquiry.listing_id),
+        guest_profile_name(cx, enquiry.guest_id),
+    );
+    let details = details.map_err(|_| not_found())?;
+    let templates = composer_templates(
+        templates,
+        &TemplateContext {
+            guest_name: profile_name.or_else(|| thread_guest_name(&messages)),
+            listing_name: Some(details.listing.name.clone()),
+            check_in_date: Some(template_date(enquiry.check_in)),
+            check_out_date: Some(template_date(enquiry.check_out)),
+            confirmation_code: None,
+        },
+        user.user_id,
+    );
     let notice = notice(cx);
     let open = enquiry.status == EnquiryStatus::Open;
     let id = enquiry.id;
@@ -1414,7 +1424,8 @@ pub async fn enquiry_page(cx: &Cx) -> Result<impl View> {
             }
             host_thread(
                 messages: messages,
-                action: format!("/admin/enquiries/{id}/messages")
+                action: format!("/admin/enquiries/{id}/messages"),
+                templates: templates
             )
         </div>
     })
