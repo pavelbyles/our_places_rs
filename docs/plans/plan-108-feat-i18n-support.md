@@ -68,7 +68,7 @@ Tasks 9–17 depend only on T6, T7 and T8 (T11 also needs T4; T16b follows T16a)
 
 ### Phase 1: Foundation (Domain, DB, API)
 
-- [ ] **Task 2: `SupportedLocale` and `is_locale_shaped` in `common`**
+- [x] **Task 2: `SupportedLocale` and `is_locale_shaped` in `common`**
   - **Scope:** XS
   - **Description:** Add `common/src/locale.rs` (spec §Data Models) with the `{En, Es, Fr}` enum, `ALL`, `DEFAULT`, `code()`, exact lower-case `FromStr`, `Display`, serde, `ToSchema`, and `is_locale_shaped`.
   - **Files Touched:** `common/src/locale.rs`, `common/src/lib.rs`

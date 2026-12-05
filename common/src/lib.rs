@@ -31,6 +31,8 @@ pub mod geocode;
 pub mod http_client;
 /// Typed sections of a listing's `listing_details` (ribbon, suites, amenity groups, policies).
 pub mod listing_details;
+/// The languages the guest portal is offered in.
+pub mod locale;
 /// Listing location privacy and approximate public points.
 pub mod location;
 /// Per-host pre-arrival message template DTOs, validation, and placeholder renderer.
