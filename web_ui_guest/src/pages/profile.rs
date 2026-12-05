@@ -195,6 +195,8 @@ pub async fn profile_submit(
             .map(String::from)
             .map_err(|e| tracing::warn!(error = %e, "ignored malformed profile currency"))
             .ok(),
+            // The Language select arrives with Task 11 (spec 108 FR-10).
+            preferred_locale: None,
             email: None,
             password: None,
             is_active: None,

@@ -179,7 +179,7 @@ No index is needed, because the column is only ever read by primary key.
 - `pub fn is_locale_shaped(segment: &str) -> bool`.
 - It has no `topcoat` dependency, so the API crates stay free of UI dependencies. The UI converts to a `topcoat::l10n::Locale` with `code().parse()`, and a test asserts that this conversion succeeds for every variant.
 
-**`common/src/models.rs`**: `NewUserRequest`, `UpdateUserRequest` and `UserResponse` gain `preferred_locale: Option<SupportedLocale>` with `#[serde(default)]`.
+**`common/src/models.rs`**: `NewUserRequest`, `UpdateUserRequest` and `UserResponse` (and `user_api`'s own `UserResponse`) gain `preferred_locale: Option<String>` with `#[serde(default)]`. *(Changed in Task 4: the field is a string that `user_api::locale_field` validates into `SupportedLocale`. A typed enum field would fail inside actix's JSON extractor, which returns a plain-text 400 instead of the structured validation error.)*
 
 **`db_core`**:
 - `models::{User, UserHistory, NewUser, UpdateUser}` gain `preferred_locale: Option<String>`.
@@ -191,8 +191,8 @@ No index is needed, because the column is only ever read by primary key.
 
 | Endpoint | Change | Errors |
 |---|---|---|
-| `POST /users` (`registration::create_user`) | Accepts `preferred_locale`, which is persisted. | Invalid value → `400 {"code":"VALIDATION_ERROR"}` (serde enum rejection mapped by the existing JSON error handler) |
-| `PUT /profile` (`profile.rs`, self-only via `Claims`) | Accepts `preferred_locale`. | Same; `401` / `403` are unchanged |
+| `POST /api/v1/users` (`registration::create_user`) | Accepts `preferred_locale`, which is persisted. | Invalid value → `400` with the existing field-keyed validation body (`{"preferred_locale": [...]}`, like `slug`) |
+| `PATCH /api/v1/users/user/{id}` (`profile::update_user`) | Accepts `preferred_locale`; omitted keeps the saved value. | Same |
 | `GET /profile`, `GET /users/{id}` | `UserResponse.preferred_locale` | — |
 
 No new endpoints. `booking_api` and `email_worker` are unchanged.
@@ -254,7 +254,7 @@ None. `email_worker` stays English. Its links stay unprefixed and resolve throug
 | Threat (OWASP) | Mitigation |
 |---|---|
 | **A01 Open redirect** via `next` or entry paths | `currency::local_path` sanitisation, then a forced `/{code}` re-prefix. The entry redirect builds `Location` only from the request path, under a validated prefix. Tests cover `//`, `/\`, control characters and absolute URLs. |
-| **A01 IDOR** on preference saves | `save_profile_locale` uses the session's own `user_id` against the existing self-only `/profile` update, which the server re-checks against JWT `Claims`. No user ID comes from the request. |
+| **A01 IDOR** on preference saves | `PATCH /api/v1/users/user/{id}` is a service-to-service endpoint with **no per-user check** (verified in Task 4), so the portal is the trust boundary. `save_profile_locale` only ever takes the `user_id` of the signed-in session, never an ID from the request, and a Task 11 test asserts this. |
 | **A03 Injection (XSS)** | The path locale, cookie and `code` are validated against a closed enum before use, and only canonical codes are ever rendered. Translations and Fluent arguments are escaped by `view!`, and nothing is marked raw. The `op-i18n` JSON escapes `<`. Host content stays in arguments, never in message source. |
 | **A03 SQL** | All new queries are `sqlx::query!` with bound parameters. The `CHECK` constraint backs up the enum. |
 | **A04 Insecure design: cache poisoning** | Prefixed responses depend only on the URL. Entry redirects carry `Vary: Cookie, Accept-Language` and `Cache-Control: private, no-store`. |
@@ -297,7 +297,7 @@ None. `email_worker` stays English. Its links stay unprefixed and resolve throug
 ### Backend (`cargo test -p db_core -p user_api`, local Postgres)
 - Migration applies. The `CHECK` rejects `'de'`. `NULL` is allowed.
 - `create_user` and `update_user` persist `preferred_locale`. `COALESCE` keeps the old value when the request omits it. The history snapshot includes the column.
-- `POST /users` and `PUT /profile` with `"preferred_locale":"de"` → `400 VALIDATION_ERROR`. A valid value round-trips in `UserResponse`. Another user's profile cannot be updated.
+- `POST /api/v1/users` and `PATCH /api/v1/users/user/{id}` with `"preferred_locale":"de"` → `400` keyed on `preferred_locale`. A valid value round-trips in `UserResponse`, and an omitted value keeps the saved one.
 
 ### Admin (`cargo test -p web_ui_admin`)
 - Admin pages render in English with `lang="en"`, and no `t!` key placeholders show in shared components.
@@ -317,7 +317,7 @@ None. `email_worker` stays English. Its links stay unprefixed and resolve throug
 ## Acceptance Criteria
 
 - [ ] 1. The `SupportedLocale` enum exists, and the migration `add_user_preferred_locale` is a **new** file with the `CHECK` constraint. `sqlx prepare` is up to date.
-- [ ] 2. `user_api` accepts, validates and returns `preferred_locale`. Invalid values → `400 VALIDATION_ERROR`.
+- [ ] 2. `user_api` accepts, validates and returns `preferred_locale`. Invalid values → `400` keyed on `preferred_locale`.
 - [ ] 3. Every guest page and HTML fragment is served only under `/en`, `/es` or `/fr`. Any other prefix returns 404.
 - [ ] 4. Unprefixed GET/HEAD requests 302 with the order profile → cookie → `Accept-Language` → `en`, with `Vary` and `no-store`. Prefixed URLs never redirect on preference.
 - [ ] 5. The FR-4 agnostic endpoints are served unprefixed and never language-redirected.

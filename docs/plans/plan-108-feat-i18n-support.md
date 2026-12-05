@@ -90,14 +90,14 @@ Tasks 9–17 depend only on T6, T7 and T8 (T11 also needs T4; T16b follows T16a)
   - **Verification Command:** `cargo test -p db_core user`
   - **Dependencies:** Task 2
 
-- [ ] **Task 4: `user_api` accepts, validates and returns `preferred_locale`**
+- [x] **Task 4: `user_api` accepts, validates and returns `preferred_locale`**
   - **Scope:** M
   - **Description:** Add `preferred_locale: Option<SupportedLocale>` to `NewUserRequest`, `UpdateUserRequest` and `UserResponse` in `common/src/models.rs`. Map it through `registration::create_user`, `profile.rs` and the `UserResponse` conversion (`apis/mod.rs:170`). Make sure an invalid enum value returns `400 {"code":"VALIDATION_ERROR"}`. `web_client` gets the field through `common`. Add a `save_profile_locale` helper beside `save_profile_currency` in `web_ui_guest/src/support.rs`; it is unused until Task 11.
   - **Files Touched:** `common/src/models.rs`, `app_api/user_api/src/apis/{registration,profile,mod}.rs`, `web_ui_guest/src/support.rs`, user_api tests
   - **Acceptance Criteria:**
-    - [ ] `POST /users` and `PUT /profile` with `"de"` return `400 VALIDATION_ERROR`. Valid values round-trip.
-    - [ ] A guest cannot update another user's preference (existing self-only check, asserted).
-    - [ ] The OpenAPI schema lists the field.
+    - [x] `POST /api/v1/users` and `PATCH /api/v1/users/user/{id}` with `"de"` return a 400 keyed on `preferred_locale` (the existing validation format). Valid values round-trip, and an omitted value keeps the saved one.
+    - [x] ~~A guest cannot update another user's preference~~ **Moved to Task 11:** the user_api PATCH has no per-user check (it is service-to-service), so the portal's session `user_id` is the guard, and Task 11 asserts it.
+    - [x] The OpenAPI schema lists the field (`NewUserRequest`/`UpdateUserRequest` derive `ToSchema` and are registered in `user_api`'s `components`).
   - **Verification Command:** `cargo test -p user_api profile && cargo test -p user_api registration`
   - **Dependencies:** Task 3
 
@@ -194,7 +194,7 @@ Every task in this phase also has to:
   - **Scope:** M
   - **Description:** Re-path `login`, `register`, `verify` and `profile`. Registration sends `preferred_locale = active`. Sign-in backfills a `NULL` preference and sets the `op_locale` cookie from the profile. The profile page gets a Language `<select>`; a change saves it, sets the cookie, and redirects to `/{new}/profile`. `/logout` stays unprefixed.
   - **Files Touched:** `pages/{auth,register,verify,profile}.rs`, `support.rs`, `.ftl` × 3
-  - **Acceptance Criteria:** [ ] Registering under `/es` saves `es`. [ ] The backfill calls the profile update only when the preference is `None`. [ ] The cookie is set on sign-in. [ ] Changing the language on the profile page redirects to the new prefix. [ ] Guard redirects go to `/{locale}/login?redirect=/{locale}/…`.
+  - **Acceptance Criteria:** [ ] Registering under `/es` saves `es`. [ ] The backfill calls the profile update only when the preference is `None`. [ ] The cookie is set on sign-in. [ ] Changing the language on the profile page redirects to the new prefix. [ ] Guard redirects go to `/{locale}/login?redirect=/{locale}/…`. [ ] `save_profile_locale` is only ever called with the session's own `user_id` (test asserts the PATCH path uses the signed-in guest's ID).
   - **Verification Command:** `cargo test -p web_ui_guest auth && cargo test -p web_ui_guest register && cargo test -p web_ui_guest profile`
   - **Dependencies:** Tasks 4 and 8
 

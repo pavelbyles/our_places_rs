@@ -34,6 +34,7 @@ pub(super) async fn create_user(
 ) -> Result<impl Responder, ApiError> {
     let req_data = new_user.into_inner();
     req_data.validate()?;
+    let preferred_locale = super::locale_field(req_data.preferred_locale.as_deref())?;
 
     let mut attempts = 0;
     let max_attempts = settings.application.max_attempts;
@@ -84,7 +85,7 @@ pub(super) async fn create_user(
                 .default_currency
                 .clone()
                 .unwrap_or_else(|| "USD".to_string()),
-            preferred_locale: None,
+            preferred_locale: preferred_locale.clone(),
         };
 
         db_core::currency::ensure_active(&mut tx, &user.default_currency)

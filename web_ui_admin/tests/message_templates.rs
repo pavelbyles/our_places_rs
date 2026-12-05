@@ -121,6 +121,7 @@ async fn sign_in_as(
             attributes: serde_json::json!({}),
             roles: vec![role.into()],
             default_currency: "USD".into(),
+            preferred_locale: None,
             deleted_at: None,
             slug: format!("test-{role}"),
         }))

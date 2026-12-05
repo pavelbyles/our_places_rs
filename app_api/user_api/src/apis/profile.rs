@@ -1,6 +1,6 @@
 //! Reading and updating a user, and their listings and bookings.
 
-use super::{UserResponse, field_error, map_user_to_response};
+use super::{UserResponse, field_error, locale_field, map_user_to_response};
 use actix_web::{HttpRequest, Responder, web};
 use api_core::error::ApiError;
 use api_core::models::{
@@ -44,6 +44,7 @@ pub(super) async fn update_user(
         .map(common::slug::user_slug)
         .transpose()
         .map_err(|msg| field_error("slug", msg))?;
+    let preferred_locale = locale_field(req_data.preferred_locale.as_deref())?;
 
     let id = path.into_inner();
 
@@ -77,7 +78,7 @@ pub(super) async fn update_user(
         attributes: req_data.attributes.clone(),
         roles,
         default_currency: req_data.default_currency.clone(),
-        preferred_locale: None,
+        preferred_locale,
         slug,
     };
 

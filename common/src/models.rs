@@ -109,6 +109,11 @@ pub struct NewUserRequest {
     pub host_profile: Option<NewHostProfile>,
     /// Preferred currency code. Defaults when omitted.
     pub default_currency: Option<String>,
+    /// Preferred guest-portal language: a [`crate::locale::SupportedLocale`]
+    /// code (`"en"`, `"es"`, `"fr"`). Left unset when omitted; any other
+    /// value is a validation error.
+    #[serde(default)]
+    pub preferred_locale: Option<String>,
 }
 
 /// Request to sign in.
@@ -170,6 +175,10 @@ pub struct UpdateUserRequest {
     pub host_profile: Option<NewHostProfile>,
     /// User's preferred default display currency.
     pub default_currency: Option<String>,
+    /// New preferred guest-portal language: a
+    /// [`crate::locale::SupportedLocale`] code. `None` keeps the saved one.
+    #[serde(default)]
+    pub preferred_locale: Option<String>,
     /// New public handle; cleaned up with [`crate::slug::user_slug`].
     #[serde(default)]
     pub slug: Option<String>,
@@ -581,6 +590,9 @@ pub struct UserResponse {
     pub roles: Vec<String>,
     /// Preferred currency code.
     pub default_currency: String,
+    /// Preferred guest-portal language code, or `None` until one is saved.
+    #[serde(default)]
+    pub preferred_locale: Option<String>,
     /// When this was soft-deleted, if it was.
     pub deleted_at: Option<DateTime<Utc>>,
     /// Unique public handle, e.g. `jane-brown`.

@@ -1,3 +1,4 @@
+use common::locale::SupportedLocale;
 use common::models::{CreateSessionRequest, UpdateUserRequest, UserResponse};
 use serde::Deserialize;
 use topcoat::context::{Cx, try_context};
@@ -100,6 +101,7 @@ pub async fn save_profile_currency(cx: &Cx, user_id: uuid::Uuid, code: &str) {
         last_name: None,
         phone_number: None,
         default_currency: Some(code.to_string()),
+        preferred_locale: None,
         email: None,
         password: None,
         is_active: None,
@@ -112,6 +114,33 @@ pub async fn save_profile_currency(cx: &Cx, user_id: uuid::Uuid, code: &str) {
     };
     if let Err(e) = get_api_client(cx).update_user(user_id, &request).await {
         tracing::warn!(%user_id, currency = code, error = %e, "display currency not saved to the profile");
+    }
+}
+
+/// Saves `locale` as the guest's preferred portal language (only that field
+/// changes; spec 108 FR-10). `user_id` must be the signed-in guest's own ID,
+/// taken from the session and never from the request. The choice is already
+/// remembered in the locale cookie, so a failure here is logged and the guest
+/// is not interrupted.
+pub async fn save_profile_locale(cx: &Cx, user_id: uuid::Uuid, locale: SupportedLocale) {
+    let request = UpdateUserRequest {
+        first_name: None,
+        last_name: None,
+        phone_number: None,
+        default_currency: None,
+        preferred_locale: Some(locale.code().to_string()),
+        email: None,
+        password: None,
+        is_active: None,
+        is_verified: None,
+        attributes: None,
+        roles: None,
+        booker_profile: None,
+        host_profile: None,
+        slug: None,
+    };
+    if let Err(e) = get_api_client(cx).update_user(user_id, &request).await {
+        tracing::warn!(%user_id, %locale, error = %e, "preferred language not saved to the profile");
     }
 }
 
