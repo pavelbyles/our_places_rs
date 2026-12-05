@@ -29,7 +29,8 @@ use super::reservation_changes::{
 };
 use super::{
     availability, booking_requests, booking_updates, bookings, conversations, cron, documents,
-    enquiries, inbox, messages, promo_codes, reservation_changes, stay_pricing, turnovers,
+    enquiries, inbox, message_templates, messages, promo_codes, reservation_changes, stay_pricing,
+    turnovers,
 };
 use actix_web::middleware::from_fn;
 use actix_web::web;
@@ -114,6 +115,10 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             turnovers::get_turnover_detail,
             turnovers::transition_turnover_status,
             turnovers::post_turnover_comment,
+            message_templates::list_message_templates,
+            message_templates::create_message_template,
+            message_templates::update_message_template,
+            message_templates::delete_message_template,
         ),
         components(
             schemas(
@@ -214,6 +219,9 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 common::turnover::CreateManualTurnoverRequest,
                 common::turnover::TransitionTurnoverRequest,
                 common::turnover::CreateTurnoverCommentRequest,
+                common::message_template::MessageTemplateResponse,
+                common::message_template::CreateMessageTemplateRequest,
+                common::message_template::UpdateMessageTemplateRequest,
             )
         ),
         tags(
@@ -222,7 +230,8 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             (name = "exchange-rates", description = "Exchange-rate administration"),
             (name = "promo-codes", description = "Promo code administration"),
             (name = "booking-requests", description = "Enquiries and requests to book"),
-            (name = "turnovers", description = "Turnover & cleaning crew dispatch operations")
+            (name = "turnovers", description = "Turnover & cleaning crew dispatch operations"),
+            (name = "message-templates", description = "Per-host pre-arrival message templates")
         ),
     )]
     struct ApiDoc;
@@ -560,6 +569,24 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             .route(
                 "/{id}/comments",
                 web::post().to(turnovers::post_turnover_comment),
+            ),
+    );
+
+    cfg.service(
+        web::scope("/api/v1/message-templates")
+            .wrap(from_fn(require_user))
+            .route("", web::get().to(message_templates::list_message_templates))
+            .route(
+                "",
+                web::post().to(message_templates::create_message_template),
+            )
+            .route(
+                "/{id}",
+                web::put().to(message_templates::update_message_template),
+            )
+            .route(
+                "/{id}",
+                web::delete().to(message_templates::delete_message_template),
             ),
     );
 

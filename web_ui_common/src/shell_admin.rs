@@ -131,6 +131,13 @@ pub async fn admin_chrome(
                                     </span>
                                 }
                             </a>
+                            <a
+                                id="admin-sidebar-message-templates-link"
+                                href="/admin/message-templates"
+                                class=(NAV_LINK)
+                            >
+                                "Message templates"
+                            </a>
                             <a href="/admin/payouts" class=(NAV_LINK)>"Payouts"</a>
                             <a href="/admin/promo-codes" class=(NAV_LINK)>"Promo codes"</a>
                             <a href="/admin/exchange-rates" class=(NAV_LINK)>
@@ -218,6 +225,13 @@ pub async fn admin_chrome(
                                                 (label)
                                             </span>
                                         }
+                                    </a>
+                                    <a
+                                        id="admin-mobile-message-templates-link"
+                                        href="/admin/message-templates"
+                                        class=(NAV_LINK)
+                                    >
+                                        "Message templates"
                                     </a>
                                     <a href="/admin/payouts" class=(NAV_LINK)>"Payouts"</a>
                                     <a href="/admin/promo-codes" class=(NAV_LINK)>

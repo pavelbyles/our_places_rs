@@ -1,5 +1,6 @@
 //! Host/admin side of a booking's message thread.
 
+use common::message_template::TemplateContext;
 use common::models::{BookingMessageResponse, BookingResponse, MessageSenderRole};
 use serde::Deserialize;
 use topcoat::{
@@ -15,6 +16,10 @@ use topcoat::{
 use web_client::{get_api_client, session::AdminSession};
 use web_ui_common::components::chat::{chat_bubble, chat_thread};
 
+use crate::pages::message_composer::{
+    check_reply, composer_templates, guest_profile_name, load_composer_templates, message_composer,
+    template_date, thread_guest_name,
+};
 use crate::support::{host_or_admin, scoped_bookings, scoped_listings, service_token};
 
 path_param!(code);
@@ -27,14 +32,23 @@ pub struct MessageForm {
 }
 
 /// Finds the booking by confirmation code (or ID) among the bookings the
-/// user may manage; anything else is a 404.
-async fn managed_by_code(cx: &Cx, user: &AdminSession, code: &str) -> Result<BookingResponse> {
+/// user may manage, with its listing's name; anything else is a 404.
+async fn managed_by_code(
+    cx: &Cx,
+    user: &AdminSession,
+    code: &str,
+) -> Result<(BookingResponse, Option<String>)> {
     let listings = scoped_listings(cx, user).await;
-    scoped_bookings(cx, user, &listings)
+    let booking = scoped_bookings(cx, user, &listings)
         .await
         .into_iter()
         .find(|b| b.confirmation_code.eq_ignore_ascii_case(code) || b.id.to_string() == code)
-        .ok_or_else(|| not_found().into())
+        .ok_or_else(not_found)?;
+    let listing_name = listings
+        .into_iter()
+        .find(|l| l.id == booking.listing_id)
+        .map(|l| l.name);
+    Ok((booking, listing_name))
 }
 
 #[component]
@@ -56,13 +70,23 @@ async fn message_bubble(cx: &Cx, message: BookingMessageResponse) -> Result<impl
 #[page("/admin/bookings/{code}/messages")]
 pub async fn admin_messages_page(cx: &Cx) -> Result<impl View> {
     let user = host_or_admin(cx).await?;
-    let booking = managed_by_code(cx, &user, code(cx)).await?;
+    let (booking, listing_name) = managed_by_code(cx, &user, code(cx)).await?;
     let token = service_token(cx, &user)?;
     let api = get_api_client(cx);
-    let thread = api
-        .get_booking_messages_as(booking.id, &token)
-        .await
-        .map_err(web_client::app_error)?;
+    let (thread, templates, profile_name) = tokio::join!(
+        api.get_booking_messages_as(booking.id, &token),
+        load_composer_templates(cx, &user, &token, booking.listing_id),
+        guest_profile_name(cx, booking.guest_id),
+    );
+    let thread = thread.map_err(web_client::app_error)?;
+    let ctx = TemplateContext {
+        guest_name: profile_name.or_else(|| thread_guest_name(&thread.messages)),
+        listing_name,
+        check_in_date: Some(template_date(booking.date_from)),
+        check_out_date: Some(template_date(booking.date_to)),
+        confirmation_code: Some(booking.confirmation_code.clone()),
+    };
+    let templates = composer_templates(templates, &ctx, user.user_id);
     if thread.unread_count > 0
         && let Err(e) = api.mark_booking_messages_read_as(booking.id, &token).await
     {
@@ -89,32 +113,7 @@ pub async fn admin_messages_page(cx: &Cx) -> Result<impl View> {
                     message_bubble(message: message)
                 }
             )
-            <form
-                method="post"
-                action=(action.clone())
-                hx-post=(action)
-                hx-target="#admin-messages-list"
-                hx-swap="beforeend"
-                data-reset-on-success=""
-                class="flex gap-2"
-            >
-                <label for="admin-message-text" class="sr-only">"Message"</label>
-                <input
-                    id="admin-message-text"
-                    name="message_text"
-                    required=(true)
-                    maxlength="2000"
-                    autocomplete="off"
-                    placeholder="Reply to the guest…"
-                    class="h-10 flex-1 rounded-lg border border-border bg-card px-3 text-sm"
-                />
-                <button
-                    type="submit"
-                    class="h-10 rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground"
-                >
-                    "Send"
-                </button>
-            </form>
+            message_composer(action: action, templates: templates)
         </div>
     })
 }
@@ -127,19 +126,17 @@ pub async fn admin_send_message(
     Form(form): Form<MessageForm>,
 ) -> Result<impl View> {
     let user = host_or_admin(cx).await?;
-    let booking = managed_by_code(cx, &user, code(cx)).await?;
+    let (booking, _) = managed_by_code(cx, &user, code(cx)).await?;
     let token = service_token(cx, &user)?;
-    let text = form.message_text.trim().to_string();
-    let sent = if text.is_empty() {
-        Err("Write a message first.".to_string())
-    } else {
-        get_api_client(cx)
+    let sent = match check_reply(&form.message_text) {
+        Err(msg) => Err(msg),
+        Ok(text) => get_api_client(cx)
             .send_booking_message_as(booking.id, &text, &token)
             .await
             .map_err(|e| {
                 tracing::info!("admin message rejected: {e}");
                 "The message could not be sent.".to_string()
-            })
+            }),
     };
     if !topcoat::htmx::hx_request(cx) {
         return Err(see_other(format!(
