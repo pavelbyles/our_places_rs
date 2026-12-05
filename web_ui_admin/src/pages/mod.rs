@@ -18,6 +18,8 @@ pub mod exchange_rate_history;
 pub mod exchange_rates;
 /// Listings studio.
 pub mod listings;
+/// Per-host pre-arrival message templates (#134).
+pub mod message_templates;
 /// Forgot-password and single-use password setup/reset flows.
 pub mod password_reset;
 /// Payout ledger.

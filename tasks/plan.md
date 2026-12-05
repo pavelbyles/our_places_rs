@@ -95,16 +95,16 @@ Task 1 (common DTOs, validation & single-pass renderer)
   - **Verification Command:** `cargo test -p web_ui_common`
   - **Dependencies:** Task 1
 
-- [ ] **Task 6: Dedicated `/admin/message-templates` Management Page (`web_ui_admin`)**
+- [x] **Task 6: Dedicated `/admin/message-templates` Management Page (`web_ui_admin`)**
   - **Scope:** M
   - **Description:** Create `web_ui_admin/src/pages/message_templates.rs` and register it in `web_ui_admin/src/pages/mod.rs`. Implement `GET /admin/message-templates` (template list, placeholder reference card, create form, inline edit/delete forms) and `POST` handlers (`/admin/message-templates`, `/admin/message-templates/{id}`, `/admin/message-templates/{id}/delete`) guarded by `host_or_admin`. Add Topcoat SSR/handler tests covering CRUD submissions, validation error rendering, and `AdminRole::Staff` `403` rejection.
   - **Files Touched:**
     - `web_ui_admin/src/pages/message_templates.rs`
     - `web_ui_admin/src/pages/mod.rs`
   - **Acceptance Criteria:**
-    - [ ] Hosts and admins can create, edit, and delete templates via `/admin/message-templates`.
-    - [ ] `AdminRole::Staff` is rejected with `403`.
-    - [ ] `web_ui_admin` template page tests pass.
+    - [x] Hosts and admins can create, edit, and delete templates via `/admin/message-templates`.
+    - [x] `AdminRole::Staff` is rejected with `403`.
+    - [x] `web_ui_admin` template page tests pass.
   - **Verification Command:** `cargo test -p web_ui_admin message_templates`
   - **Dependencies:** Task 4, Task 5
 
