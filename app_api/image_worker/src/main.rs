@@ -12,7 +12,7 @@ async fn main() -> anyhow::Result<()> {
     // Initialize tracing
     api_core::tracing_utils::init_subscriber(env!("CARGO_PKG_NAME"));
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     tracing::info!("Starting application");
 
