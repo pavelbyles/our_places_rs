@@ -35,9 +35,9 @@ Task 1 (common DTOs, validation & single-pass renderer)
     - `common/src/lib.rs`
     - `common/src/models.rs`
   - **Acceptance Criteria:**
-    - [ ] All public items have `///` doc comments and zero `.unwrap()` / `.expect()`.
-    - [ ] `render_template_body` is strictly single-pass and preserves whitespace/newlines.
-    - [ ] Unit tests pass without database dependencies.
+    - [x] All public items have `///` doc comments and zero `.unwrap()` / `.expect()`.
+    - [x] `render_template_body` is strictly single-pass and preserves whitespace/newlines.
+    - [x] Unit tests pass without database dependencies.
   - **Verification Command:** `cargo test -p common message_template`
   - **Dependencies:** None
 
@@ -50,9 +50,9 @@ Task 1 (common DTOs, validation & single-pass renderer)
     - `db_core/src/lib.rs`
     - `.sqlx/` (offline metadata)
   - **Acceptance Criteria:**
-    - [ ] Migration applies cleanly and existing migrations are untouched.
-    - [ ] `cargo sqlx prepare --workspace --check` passes.
-    - [ ] All `db_core` message template tests pass.
+    - [x] Migration applies cleanly and existing migrations are untouched.
+    - [x] `cargo sqlx prepare --workspace --check` passes.
+    - [x] All `db_core` message template tests pass.
   - **Verification Command:** `cargo test -p db_core message_template`
   - **Dependencies:** Task 1
 
@@ -65,9 +65,9 @@ Task 1 (common DTOs, validation & single-pass renderer)
     - `app_api/booking_api/src/apis/routes.rs`
     - `app_api/booking_api/src/apis/message_template_tests.rs`
   - **Acceptance Criteria:**
-    - [ ] All 4 endpoints return structured `ApiError` JSON payloads and pass `utoipa` schema checks.
-    - [ ] Sensitive template bodies are never logged by `tracing`.
-    - [ ] Integration tests pass for all P0/P1/IDOR scenarios.
+    - [x] All 4 endpoints return structured `ApiError` JSON payloads and pass `utoipa` schema checks.
+    - [x] Sensitive template bodies are never logged by `tracing`.
+    - [x] Integration tests pass for all P0/P1/IDOR scenarios.
   - **Verification Command:** `cargo test -p booking_api message_template`
   - **Dependencies:** Task 2
 
@@ -77,8 +77,8 @@ Task 1 (common DTOs, validation & single-pass renderer)
   - **Files Touched:**
     - `web_client/src/client.rs`
   - **Acceptance Criteria:**
-    - [ ] All 4 methods have `///` doc comments and zero `.unwrap()` / `.expect()`.
-    - [ ] `web_client` tests pass for success and error responses.
+    - [x] All 4 methods have `///` doc comments and zero `.unwrap()` / `.expect()`.
+    - [x] `web_client` tests pass for success and error responses.
   - **Verification Command:** `cargo test -p web_client message_template`
   - **Dependencies:** Task 3
 
@@ -89,9 +89,9 @@ Task 1 (common DTOs, validation & single-pass renderer)
     - `web_ui_common/src/shell_admin.rs`
     - `web_ui_common/src/assets/ui.js`
   - **Acceptance Criteria:**
-    - [ ] `"Message templates"` link renders for `Host`/`Admin` and is absent for `Staff`.
-    - [ ] `ui.js` uses zero `innerHTML` and preserves drafts on `role="alert"` responses.
-    - [ ] `web_ui_common` tests pass.
+    - [x] `"Message templates"` link renders for `Host`/`Admin` and is absent for `Staff`.
+    - [x] `ui.js` uses zero `innerHTML` and preserves drafts on `role="alert"` responses.
+    - [x] `web_ui_common` tests pass.
   - **Verification Command:** `cargo test -p web_ui_common`
   - **Dependencies:** Task 1
 
