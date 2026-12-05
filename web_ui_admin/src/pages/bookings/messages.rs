@@ -17,7 +17,7 @@ use web_client::{get_api_client, session::AdminSession};
 use web_ui_common::components::chat::{chat_bubble, chat_thread};
 
 use crate::pages::message_composer::{
-    composer_templates, guest_profile_name, load_composer_templates, message_composer,
+    check_reply, composer_templates, guest_profile_name, load_composer_templates, message_composer,
     template_date, thread_guest_name,
 };
 use crate::support::{host_or_admin, scoped_bookings, scoped_listings, service_token};
@@ -128,17 +128,15 @@ pub async fn admin_send_message(
     let user = host_or_admin(cx).await?;
     let (booking, _) = managed_by_code(cx, &user, code(cx)).await?;
     let token = service_token(cx, &user)?;
-    let text = form.message_text.trim().to_string();
-    let sent = if text.is_empty() {
-        Err("Write a message first.".to_string())
-    } else {
-        get_api_client(cx)
+    let sent = match check_reply(&form.message_text) {
+        Err(msg) => Err(msg),
+        Ok(text) => get_api_client(cx)
             .send_booking_message_as(booking.id, &text, &token)
             .await
             .map_err(|e| {
                 tracing::info!("admin message rejected: {e}");
                 "The message could not be sent.".to_string()
-            })
+            }),
     };
     if !topcoat::htmx::hx_request(cx) {
         return Err(see_other(format!(

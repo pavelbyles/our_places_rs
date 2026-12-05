@@ -39,7 +39,7 @@ use web_ui_common::components::domain::price_breakdown::{
 };
 
 use crate::pages::message_composer::{
-    ComposerTemplate, composer_templates, guest_profile_name, load_composer_templates,
+    ComposerTemplate, check_reply, composer_templates, guest_profile_name, load_composer_templates,
     message_composer, template_date, thread_guest_name,
 };
 use crate::support::{host_or_admin, service_token};
@@ -525,13 +525,11 @@ async fn send_reply(
     text: &str,
     back: String,
 ) -> Result<std::result::Result<BookingMessageResponse, String>> {
-    let text = text.trim().to_string();
-    let sent = if text.is_empty() {
-        Err("Write a message first.".to_string())
-    } else {
-        post_conversation_message(conversation_id, &text, token)
+    let sent = match check_reply(text) {
+        Err(msg) => Err(msg),
+        Ok(text) => post_conversation_message(conversation_id, &text, token)
             .await
-            .map_err(|e| notice_message(&notice_code(api_error_code(&e))))
+            .map_err(|e| notice_message(&notice_code(api_error_code(&e)))),
     };
     if !topcoat::htmx::hx_request(cx) {
         return Err(see_other(back).into());

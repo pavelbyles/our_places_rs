@@ -100,6 +100,23 @@ pub fn thread_guest_name(messages: &[BookingMessageResponse]) -> Option<String> 
         .filter(|n| !n.is_empty())
 }
 
+/// Trims a reply and checks it is non-empty and at most
+/// [`MAX_TEMPLATE_BODY_LEN`] characters. A resolved template can exceed the
+/// textarea's `maxlength` (script-set values bypass it), so the server checks
+/// too; the error is shown inline and `ui.js` keeps the draft.
+pub fn check_reply(text: &str) -> std::result::Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        Err("Write a message first.".to_string())
+    } else if text.chars().count() > MAX_TEMPLATE_BODY_LEN {
+        Err(format!(
+            "Messages can be at most {MAX_TEMPLATE_BODY_LEN} characters. Shorten it and send again."
+        ))
+    } else {
+        Ok(text.to_string())
+    }
+}
+
 /// Formats a stay date the way template placeholders show it.
 pub fn template_date(date: chrono::NaiveDate) -> String {
     date.format("%a %-d %b %Y").to_string()
@@ -253,6 +270,10 @@ mod tests {
             me,
         );
         assert_eq!(out[0].body, "Hi Ana at Coral Villa!");
+        assert!(check_reply("  ").is_err());
+        assert_eq!(check_reply(" hi\n").as_deref(), Ok("hi"));
+        assert!(check_reply(&"é".repeat(MAX_TEMPLATE_BODY_LEN)).is_ok());
+        assert!(check_reply(&"é".repeat(MAX_TEMPLATE_BODY_LEN + 1)).is_err());
         assert!(out[0].mine);
         assert!(!out[1].mine);
     }
