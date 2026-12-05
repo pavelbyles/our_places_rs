@@ -93,14 +93,13 @@ The site is **pre-launch**, so there are no URL-compatibility or legacy-redirect
    | Currency | `en` | `es` | `fr` |
    |---|---|---|---|
    | USD | `US$1,234.50` | `1234,50 US$` | `1 234,50 $US` |
-   | JMD | `JMD 1,234.50` | `1234,50 JMD` | `1 234,50 JMD` |
+   | JMD | `J$1,234.50` | `1234,50 JMD` | `1 234,50 JMD` |
    | CAD | `CA$1,234.50` | `1234,50 CAD` | `1 234,50 $CA` |
    | GBP | `£1,234.50` | `1234,50 GBP` | `1 234,50 £GB` |
    | EUR | `€1,234.50` | `1234,50 €` | `1 234,50 €` |
    | other | `TTD 1,234.50` | `1234,50 TTD` | `1 234,50 TTD` |
 
-   - **Verified against CLDR 47** (Task 1 spike, 2026-12-05, using Node ICU 77.1 / CLDR 47 as the reference and `icu_decimal` 2.4.0 for separators). Every cell is CLDR output with one exception: CLDR `en` uses a bare `$` for USD, which the table overrides to `US$`. **No locale ever renders a bare `$`.** An ISO-code symbol is separated from the figure by U+00A0 (`JMD 1,234.50`). Currencies not in the table use their ISO code. Unit tests pin every cell.
-   - `en` JMD changes from today's `J$` to CLDR's `JMD`. To keep `J$`, change that one cell to an app override like USD's.
+   - **Verified against CLDR 47** (Task 1 spike, 2026-12-05, using Node ICU 77.1 / CLDR 47 as the reference and `icu_decimal` 2.4.0 for separators). Every cell is CLDR output with two app overrides in `en`: USD is `US$` (CLDR's bare `$` is ambiguous) and JMD is `J$` (decision 2026-12-05: keep the local convention, which is also today's display; CLDR has `JMD 1,234.50`). **No locale ever renders a bare `$`.** An ISO-code symbol is separated from the figure by U+00A0 (`1234,50 JMD`, `TTD 1,234.50`). Currencies not in the table use their ISO code. Unit tests pin every cell.
    - The guest portal's `common::money::{item_amount, total_amount, price_prefix}` call sites switch to `format_money`. This changes `en` output (for example `USD $14,133.00` becomes `US$14,133.00`), and the guest tests are updated to match. `common::money` itself is **unchanged** and stays the formatter for the admin portal, emails, CSV and tax documents.
    - Fluent messages receive money **as pre-formatted `String` arguments** (`$amount`, `$total`, `$price`) and must never wrap them in `NUMBER()`.
 

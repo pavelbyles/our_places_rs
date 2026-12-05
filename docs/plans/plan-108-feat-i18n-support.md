@@ -346,4 +346,4 @@ Recorded 2026-12-05. The spike ran in a scratch two-crate workspace using Topcoa
 - FR-3: the trap from row 2 and the `try_locale` requirement from row 3.
 - FR-5: how the global layer is built and registered (row 4).
 - Edge case 10: the isolation marks (row 5).
-- FR-12: the currency table was corrected against CLDR 47. `es` CAD is `CAD`, `fr` JMD is `JMD`, and `en` JMD is `JMD 1,234.50`, not `J$`. Only `en` USD overrides CLDR (`US$`).
+- FR-12: the currency table was corrected against CLDR 47. `es` CAD is `CAD` and `fr` JMD is `JMD`. `en` has two app overrides of CLDR: USD is `US$`, and JMD is `J$` (decided 2026-12-05).
