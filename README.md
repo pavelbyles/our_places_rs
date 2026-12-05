@@ -52,6 +52,7 @@ High-performance, full-stack short-term property rental platform for luxury vill
 - **Seasonal Rates & Price Overrides**: Configure custom seasonal pricing rules, holiday surcharges, and promotional rate adjustments with automated priority resolution.
 - **Centralized Reservation Pipeline**: Inspect all bookings across properties, filter by reservation status (`pending_payment`, `confirmed`, `completed`, `cancelled`), and process modifications.
 - **Host Direct Messaging Center**: Unified messaging portal to manage guest communications, view booking context, and respond to inquiries with unread indicators.
+- **Pre-arrival Message Templates**: Save up to 50 reusable messages (check-in steps, gate codes, directions, Wi-Fi) at `/admin/message-templates`, then insert one into any booking, request or enquiry reply. Placeholders such as `{{guest_name}}` and `{{confirmation_code}}` fill in from the thread, and nothing is sent until you press Send (or Ctrl/Cmd+Enter).
 - **Host Financial Earnings & Payout Ledger**: Track gross booking earnings, platform commissions, statutory tax withholdings, currency conversions, and net payout amounts with downloadable CSV financial reports.
 - **User & Role Administration**: Directory to view users, register accounts, manage roles (guests, hosts, administrators), and revoke active sessions.
 - **Exchange Rate Management**: Monitor and synchronize foreign currency conversion rates against base listing prices.
@@ -230,6 +231,10 @@ Core reservation state machine, availability locking, and guest messaging:
 | `GET` | `/api/v1/bookings/{id}/messages` | Retrieve message history for a booking |
 | `POST` | `/api/v1/bookings/{id}/messages` | Send a new message on a booking thread |
 | `PATCH` | `/api/v1/bookings/{id}/messages/read` | Mark booking messages as read |
+| `GET` | `/api/v1/message-templates` | List the caller's message templates (admins may add `?listing_id=` to include that listing host's templates) |
+| `POST` | `/api/v1/message-templates` | Create a message template (hosts and admins, at most 50 each) |
+| `PUT` | `/api/v1/message-templates/{id}` | Update one of the caller's message templates |
+| `DELETE` | `/api/v1/message-templates/{id}` | Delete one of the caller's message templates |
 
 ---
 
