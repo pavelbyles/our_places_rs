@@ -16,7 +16,7 @@ use rust_decimal::Decimal;
 use topcoat::context::Cx;
 use topcoat::{
     Result,
-    view::{View, attributes, component, view},
+    view::{View, ViewExt, attributes, component, view},
 };
 
 use crate::components::amenity_group::{amenity_groups, check_list};
@@ -1402,7 +1402,10 @@ pub async fn listing_detail_view(
                 </div>
             </div>
         </article>
-    })
+    }
+    // On the heap: the whole page's view state is too large to be moved
+    // through the render stack in a debug build (a worker stack overflow).
+    .boxed())
 }
 
 #[cfg(test)]

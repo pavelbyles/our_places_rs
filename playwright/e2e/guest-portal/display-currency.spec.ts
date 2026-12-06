@@ -16,7 +16,7 @@ test.describe('Guest Portal - Display currency', () => {
   test('the chosen currency follows the guest to every page', async ({ page }) => {
     await page.goto('/');
     await chooseCurrency(page, 'JMD');
-    await expect(page).toHaveURL(/\/$/);
+    await expect(page).toHaveURL(/\/en$/);
 
     // No ?currency= in these URLs: the choice is remembered.
     await page.goto(`/listings/${villa.slug}`);
@@ -76,7 +76,7 @@ test.describe('Guest Portal - Display currency', () => {
     // Saving the profile form changes the display currency too.
     await page.goto('/profile');
     await page.locator('#profile-currency').selectOption('JMD');
-    await page.locator('form[action="/profile"] button[type="submit"]').click();
+    await page.locator('form[action="/en/profile"] button[type="submit"]').click();
     await expect(page).toHaveURL(/\/profile\?saved=1$/);
     await expect(page.locator(selector('JMD'))).toBeVisible();
   });
@@ -88,7 +88,7 @@ test.describe('Guest Portal - Display currency', () => {
 
   test('the currency link only returns to pages on this site', async ({ page }) => {
     await page.goto('/currency/JMD?next=https://example.com/');
-    await expect(page).toHaveURL(/^http:\/\/localhost:\d+\/$/);
+    await expect(page).toHaveURL(/^http:\/\/localhost:\d+\/en$/);
     await expect(page.locator(selector('JMD'))).toBeVisible();
   });
 });

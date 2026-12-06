@@ -53,20 +53,24 @@ test.describe('Guest Portal - SEO (spec 102)', () => {
     expect(xml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
 
     const found = locs(xml);
-    for (const p of STATIC_PATHS) {
-      expect(found, p).toContain(`${ORIGIN}${p}`);
+    // Spec 108: every page once per language.
+    for (const locale of ['en', 'es', 'fr']) {
+      for (const p of STATIC_PATHS) {
+        const path = p === '/' ? `/${locale}` : `/${locale}${p}`;
+        expect(found, path).toContain(`${ORIGIN}${path}`);
+      }
+      expect(found).toContain(`${ORIGIN}/${locale}/listings/${live.slug}`);
     }
     for (const loc of found) {
       expect(loc.startsWith(`${ORIGIN}/`), loc).toBe(true);
     }
-    expect(found).toContain(`${ORIGIN}/listings/${live.slug}`);
-    expect(found).not.toContain(`${ORIGIN}/listings/${dormant.slug}`);
-    expect(found).not.toContain(`${ORIGIN}/listings/${gone.slug}`);
+    expect(found.filter((l) => l.endsWith(`/listings/${dormant.slug}`))).toEqual([]);
+    expect(found.filter((l) => l.endsWith(`/listings/${gone.slug}`))).toEqual([]);
 
     for (const lastmod of xml.matchAll(/<lastmod>([^<]*)<\/lastmod>/g)) {
       expect(Number.isNaN(Date.parse(lastmod[1])), lastmod[1]).toBe(false);
     }
-    expect(xml).toMatch(new RegExp(`<loc>${ORIGIN}/listings/${live.slug}</loc><lastmod>`));
+    expect(xml).toMatch(new RegExp(`<loc>${ORIGIN}/en/listings/${live.slug}</loc><lastmod>`));
   });
 
   test('sitemap validates against the sitemaps.org 0.9 schema', NEW_ONLY, async ({ request }) => {
@@ -111,7 +115,7 @@ test.describe('Guest Portal - SEO (spec 102)', () => {
     expect(ld['@type']).toBe('VacationRental');
     expect(ld.name).toBe(listing.name);
     expect(ld.identifier).toBe(listing.id);
-    expect(ld.url).toBe(`${ORIGIN}/listings/${listing.slug}`);
+    expect(ld.url).toBe(`${ORIGIN}/en/listings/${listing.slug}`);
     expect(await page.locator('link[rel="canonical"]').getAttribute('href')).toBe(ld.url);
     expect(ld.address['@type']).toBe('PostalAddress');
     expect(ld.address.addressCountry).toBeTruthy();
@@ -130,8 +134,8 @@ test.describe('Guest Portal - SEO (spec 102)', () => {
     await expect(page).toHaveTitle(`${villa.name} · Our Places`);
     const head = async (selector: string, attr = 'content') =>
       page.locator(selector).first().getAttribute(attr);
-    expect(await head('link[rel="canonical"]', 'href')).toBe(`${ORIGIN}/listings/${villa.slug}`);
-    expect(await head('meta[property="og:url"]')).toBe(`${ORIGIN}/listings/${villa.slug}`);
+    expect(await head('link[rel="canonical"]', 'href')).toBe(`${ORIGIN}/en/listings/${villa.slug}`);
+    expect(await head('meta[property="og:url"]')).toBe(`${ORIGIN}/en/listings/${villa.slug}`);
     expect(await head('meta[property="og:title"]')).toBe(`${villa.name} · Our Places`);
     expect(await head('meta[property="og:site_name"]')).toBe('Our Places');
     expect(await head('meta[name="description"]')).toBeTruthy();
@@ -145,16 +149,16 @@ test.describe('Guest Portal - SEO (spec 102)', () => {
     const listing = createListingCopy();
     await page.goto(`/listings/${listing.id}`);
     expect(await page.locator('link[rel="canonical"]').getAttribute('href')).toBe(
-      `${ORIGIN}/listings/${listing.slug}`,
+      `${ORIGIN}/en/listings/${listing.slug}`,
     );
     const ld = await structuredData(page);
-    expect(ld.url).toBe(`${ORIGIN}/listings/${listing.slug}`);
+    expect(ld.url).toBe(`${ORIGIN}/en/listings/${listing.slug}`);
   });
 
   test('the home page uses the site defaults and the default preview image', NEW_ONLY, async ({ page }) => {
     await page.goto('/');
     await expect(page).toHaveTitle('Luxury Jamaica Stays · Our Places');
-    expect(await page.locator('link[rel="canonical"]').getAttribute('href')).toBe(`${ORIGIN}/`);
+    expect(await page.locator('link[rel="canonical"]').getAttribute('href')).toBe(`${ORIGIN}/en`);
     const image = await page.locator('meta[property="og:image"]').getAttribute('content');
     expect(image).toMatch(new RegExp(`^${ORIGIN}/.*og-default.*\\.jpg$`));
     expect(await page.locator('meta[property="og:image:width"]').getAttribute('content')).toBe('1200');
@@ -175,7 +179,7 @@ test.describe('Guest Portal - SEO (spec 102)', () => {
     ]) {
       await page.goto(p);
       await expect(page, p).toHaveTitle(`${title} · Our Places`);
-      expect(await page.locator('link[rel="canonical"]').getAttribute('href'), p).toBe(`${ORIGIN}${p}`);
+      expect(await page.locator('link[rel="canonical"]').getAttribute('href'), p).toBe(`${ORIGIN}/en${p}`);
     }
   });
 

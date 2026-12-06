@@ -10,7 +10,7 @@ test.describe('Guest Portal - Verified Reviews', () => {
     const resp = await page.goto('/reviews/success');
     expect(resp?.status()).toBe(200);
     await expect(page.locator('h1')).toBeVisible();
-    await expect(page.getByRole('main').locator('a[href="/listings"]')).toBeVisible();
+    await expect(page.getByRole('main').locator('a[href="/en/listings"]')).toBeVisible();
   });
 
   test('submits a verified review with a review token', NEW_ONLY, async ({ page, request }) => {

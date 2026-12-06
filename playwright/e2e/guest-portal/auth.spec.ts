@@ -36,10 +36,10 @@ test.describe('Guest Portal - Authentication Flows', () => {
 
   test('should provide links to registration and passwordless code login', async ({ page }) => {
     // Scope to the page body to avoid strict mode violations with navbar and footer links
-    const registerLink = page.getByRole('main').locator('a[href="/register"]');
+    const registerLink = page.getByRole('main').locator('a[href="/en/register"]');
     await expect(registerLink).toBeVisible();
 
-    const verifyLink = page.getByRole('main').locator('a[href="/verify"]');
+    const verifyLink = page.getByRole('main').locator('a[href="/en/verify"]');
     await expect(verifyLink).toBeVisible();
   });
 
@@ -71,7 +71,7 @@ test.describe('Guest Portal - Authentication Flows', () => {
     await page.locator('#guest-email').fill(guest.email);
     await page.locator('#guest-password').fill(guest.password);
     await page.locator('#btn-guest-login').click();
-    await expect(page).toHaveURL(/localhost:3010\/$/);
+    await expect(page).toHaveURL(/localhost:3010\/en$/);
   });
 
   test('signs out and removes the server session', { tag: '@new-only' }, async ({ page }) => {

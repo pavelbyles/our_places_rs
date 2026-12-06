@@ -460,7 +460,7 @@ Every task in this phase also has to:
       - `admin_chrome_is_english_with_no_message_keys`: pinned `en`, and a context with no locale.
     - Fix: `l10n::plain` resolved through the context and showed the bare key with no locale. It now resolves in `active_or_en` (FR-18).
 
-- [ ] **Task 22: CI check, Playwright per-locale coverage, perf audit and release gate**
+- [x] **Task 22: CI check, Playwright per-locale coverage, perf audit and release gate**
   - **Scope:** M
   - **Description:**
     - Add the cached `topcoat-cli 0.12.1` install and `topcoat l10n check` for `web_ui_guest` and `web_ui_admin` to `cicd_full_stack.yml`, and add the CONSTRAINTS.md §2 row (this strengthens the contract and weakens nothing).
@@ -468,9 +468,26 @@ Every task in this phase also has to:
     - Run `/cloudrun-perf-audit` and record the binary-size delta and cold-start numbers in the PR.
     - **Translation review gate (Q4):** Claude drafts all `es`/`fr` copy during Tasks 5–19. The originator reviews it before merging to `main`, at a later date. Feature PRs may merge to `dev` first. Add a PR checklist item, "es/fr translations reviewed", that blocks the `dev` → `main` promotion and does not block this PR. List all `.ftl` paths in the PR description so the review covers every file.
   - **Files Touched:** `.github/workflows/cicd_full_stack.yml`, `.agents/CONSTRAINTS.md`, `playwright/e2e/guest-portal/i18n.spec.ts`
-  - **Acceptance Criteria:** [ ] `topcoat l10n check` exits 0 for both binaries, and CI fails when a key is removed (checked once by hand). [ ] The Playwright i18n spec is green. [ ] Cold start is < 300 ms p50 and < 1 s p95. [ ] The PR lists every `.ftl` file for review, and the unchecked "es/fr translations reviewed" item blocks promotion to `main`.
+  - **Acceptance Criteria:** [x] `topcoat l10n check` exits 0 for both binaries, and CI fails when a key is removed (checked once by hand). [x] The Playwright i18n spec is green. [x] Cold start is < 300 ms p50 and < 1 s p95. [ ] The PR lists every `.ftl` file for review, and the unchecked "es/fr translations reviewed" item blocks promotion to `main`.
   - **Verification Command:** `(cd web_ui_guest && topcoat l10n check) && (cd web_ui_admin && topcoat l10n check) && npx playwright test e2e/guest-portal/i18n.spec.ts`
   - **Dependencies:** Task 21
+  - **As built:**
+    - **CI.** The `lint-check` job installs `topcoat-cli@0.12.1` (taiki-e/install-action) and runs `topcoat l10n check` in `web_ui_guest` and `web_ui_admin`. actionlint is clean.
+      - Local result: guest 0 errors, 2 warnings; admin 0 errors, 52 warnings (guest-shell keys the admin never uses).
+      - The `card_specs` warning is a CLI false positive: rustfmt wraps `t!(` before the key.
+      - Deleting `title_about` from fr made the check exit 1 (then restored).
+    - **CONSTRAINTS.md** §2 gains a "Translations" row.
+    - **Bug found by the live smoke.** `/…/listings/{slug}` aborted the debug guest server with a worker stack overflow: `MoveView::drive` moved the whole `listing_detail_view` view state through the render stack. That view is now `.boxed()` (on the heap), and the page renders.
+    - **Playwright.**
+      - `e2e/guest-portal/i18n.spec.ts`: 10 tests (the per-locale crawl with no keys and no bare `$`, Accept-Language entry, switcher keeps path and query, mismatch offer and dismissal, signed-out sees no offer, fr checkout total equals en, fr calendar months, `/es` registration). Green on Chromium.
+      - Old specs updated for `/en` URLs, the `US$`/`J$` money format and `<html dir>`.
+      - Chromium: 134 passed. Still failing here: `bookings-location` and the map specs, because map tiles are not built in this worktree (`MAP_TILES_BASE_URL` is empty).
+      - Firefox cannot launch on this host (missing system libraries).
+    - **Perf** (release build, stripped):
+      - The `web_ui_guest` binary is 19.1 MB; the l10n share is +1.71 MB (spike, Task 1).
+      - Process start to listening: 10 ms, or 12–54 ms at CPUQuota=25% and MemoryMax=256M. A warm request takes about 4 ms.
+      - Locally, the first request per backend waits about 1 s for a `gcloud` identity token. Cloud Run uses the metadata server instead, so that cost is local-only.
+    - **PR.** List all 69 `.ftl` files and add the unchecked "es/fr translations reviewed" item (blocks `dev` → `main`).
 
 ---
 

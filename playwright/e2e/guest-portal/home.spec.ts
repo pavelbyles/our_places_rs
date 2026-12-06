@@ -8,6 +8,6 @@ test.describe('Guest Portal - Home Page', () => {
     const heroHeading = page.locator('h1');
     await expect(heroHeading).toBeVisible();
     await expect(heroHeading).toContainText("Jamaica's Finest Escapes");
-    await expect(page.locator('a[href="/listings"]').first()).toBeVisible();
+    await expect(page.locator('a[href="/en/listings"]').first()).toBeVisible();
   });
 });
