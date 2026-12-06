@@ -1,0 +1,10 @@
+client_theme_light = Passer au thème clair
+client_theme_dim = Passer au thème tamisé
+client_theme_dark = Passer au thème sombre
+client_date_picker = Sélecteur de date
+client_previous_month = Mois précédent
+client_next_month = Mois suivant
+client_cal_range_unavailable = Ces dates comprennent des nuits indisponibles. Choisissez un départ plus tôt.
+client_cal_night_unavailable = Cette nuit n'est pas disponible.
+client_cal_check_in_selected = Arrivée le { $date } sélectionnée. Choisissez une date de départ.
+client_cal_check_out_selected = Départ le { $date } sélectionné.

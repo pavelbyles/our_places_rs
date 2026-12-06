@@ -10,6 +10,7 @@ use topcoat::{
 };
 
 use crate::components::svg_icon::svg_icon;
+use crate::l10n::{plain, t};
 
 /// The Lucide icon drawn for each ribbon icon choice.
 pub fn ribbon_icon(icon: RibbonIcon) -> IconData {
@@ -42,6 +43,17 @@ pub fn ribbon_columns(n: usize) -> &'static str {
     }
 }
 
+/// An item's label in the request's language when it is one of the facts
+/// fallback's own (`Ribbon::fallback`); a host's label is shown as entered.
+fn ribbon_label(cx: &Cx, label: &str) -> String {
+    match label {
+        "Bedrooms" => plain(cx, t!(ribbon_bedrooms)),
+        "Bathrooms" => plain(cx, t!(ribbon_bathrooms)),
+        "Max guests" => plain(cx, t!(ribbon_max_guests)),
+        other => other.to_string(),
+    }
+}
+
 /// The full-bleed highlights ribbon. Place it as a direct child of the
 /// shell's `.page-grid` so it spans the window.
 #[component]
@@ -55,7 +67,7 @@ pub async fn highlights_ribbon(
     Ok(view! {
         <section
             data-testid="highlights-ribbon"
-            aria-label="Villa at a glance"
+            aria-label=(plain(cx, t!(ribbon_label)))
             class="full-bleed bg-primary text-primary-foreground"
         >
             <div class="bleed-inner py-12 sm:py-16 lg:py-[72px]">
@@ -79,7 +91,7 @@ pub async fn highlights_ribbon(
                             <span
                                 class="text-xs tracking-[0.32em] text-primary-foreground/75 uppercase"
                             >
-                                (item.label)
+                                (ribbon_label(cx, &item.label))
                             </span>
                         </li>
                     }

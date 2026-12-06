@@ -3,6 +3,7 @@
 //! availability" link on wide screens. Plain links, so it works without
 //! JavaScript; `ui.js` marks the section in view.
 
+use crate::l10n::{plain, t};
 use topcoat::context::Cx;
 use topcoat::{
     Result,
@@ -21,13 +22,13 @@ pub const PILL_SM: &str = "inline-flex h-9 items-center justify-center rounded-f
 pub async fn section_nav(
     cx: &Cx,
     /// `(section id, label)` for each section the page shows, in page order.
-    links: Vec<(&'static str, &'static str)>,
+    links: Vec<(&'static str, String)>,
     /// The nightly price text, e.g. `US$650`.
     price: String,
 ) -> Result<impl View> {
     Ok(view! {
         <nav
-            aria-label="On this page"
+            aria-label=(plain(cx, t!(detail_on_this_page)))
             data-section-nav=""
             class="sticky top-0 z-20 border-b border-border bg-card/95 text-card-foreground backdrop-blur"
         >
@@ -48,9 +49,9 @@ pub async fn section_nav(
                 <div class="hidden shrink-0 items-center gap-4 text-sm lg:flex">
                     <span>
                         <strong class="font-medium">(price)</strong>
-                        <span class="text-muted-foreground">" / night"</span>
+                        <span class="text-muted-foreground">" " (t!(card_per_night_short))</span>
                     </span>
-                    <a href="#book" class=(PILL_SM)>"Check availability"</a>
+                    <a href="#book" class=(PILL_SM)>(t!(detail_check_availability))</a>
                 </div>
             </div>
         </nav>

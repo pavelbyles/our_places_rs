@@ -109,3 +109,11 @@ fn calendar_weekday_headers() {
     assert_eq!(es, ["do", "lu", "ma", "mi", "ju", "vi", "sá"]);
     assert_eq!(fr, ["di", "lu", "ma", "me", "je", "ve", "sa"]);
 }
+
+#[test]
+fn ratings_use_the_locale_decimal_separator() {
+    use web_ui_common::l10n::fmt::rating;
+    assert_eq!(rating(En, 4.84), "4.8");
+    assert_eq!(rating(Es, 4.9), "4,9");
+    assert_eq!(rating(Fr, 5.0), "5,0");
+}

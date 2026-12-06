@@ -96,7 +96,7 @@ test.describe('ui.js calendar', () => {
     await page.addStyleTag({ content: '#booking-dates table + table { display: none; }' });
     await page.evaluate(() => {
       (window as unknown as { nextClicks: number }).nextClicks = 0;
-      document.querySelector('[aria-label="Next month"]')?.addEventListener('click', () => {
+      document.querySelector('[data-calendar-nav="next"]')?.addEventListener('click', () => {
         (window as unknown as { nextClicks: number }).nextClicks += 1;
       });
     });

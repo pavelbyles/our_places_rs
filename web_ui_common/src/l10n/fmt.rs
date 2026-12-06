@@ -82,7 +82,7 @@ pub fn weekday_short(locale: SupportedLocale, day: Weekday) -> String {
 }
 
 /// The abbreviated weekday before a stay date: "Sat", "sáb", "sam.".
-fn weekday_abbr(locale: SupportedLocale, day: Weekday) -> String {
+pub fn weekday_abbr(locale: SupportedLocale, day: Weekday) -> String {
     let translation = match day {
         Weekday::Sun => t!(weekday_abbr_0),
         Weekday::Mon => t!(weekday_abbr_1),
@@ -96,7 +96,7 @@ fn weekday_abbr(locale: SupportedLocale, day: Weekday) -> String {
 }
 
 /// The standalone month name, or `None` outside 1–12.
-fn month_name(locale: SupportedLocale, month: u32) -> Option<String> {
+pub fn month_name(locale: SupportedLocale, month: u32) -> Option<String> {
     let translation = match month {
         1 => t!(cal_month_1),
         2 => t!(cal_month_2),
@@ -113,6 +113,16 @@ fn month_name(locale: SupportedLocale, month: u32) -> Option<String> {
         _ => return None,
     };
     Some(translation.resolve_in(&to_topcoat(locale)).into_owned())
+}
+
+/// A review rating to one decimal place: "4.9" (en), "4,9" (es, fr).
+/// Ratings are averages, not money, so they may be floating point.
+pub fn rating(locale: SupportedLocale, value: f64) -> String {
+    let text = format!("{value:.1}");
+    match locale {
+        SupportedLocale::En => text,
+        SupportedLocale::Es | SupportedLocale::Fr => text.replace('.', ","),
+    }
 }
 
 /// `day` as a Topcoat date, or `None` for a year or day ICU rejects.

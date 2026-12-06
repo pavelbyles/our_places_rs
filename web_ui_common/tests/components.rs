@@ -26,7 +26,7 @@ async fn html(v: impl topcoat::view::View, cx: &Cx) -> String {
 
 #[tokio::test]
 async fn toast_is_a_status_with_escaped_text() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let html = html(
         view! {
             toast(message: "<b>Saved</b>".to_string(), variant: ToastVariant::Success)
@@ -42,7 +42,7 @@ async fn toast_is_a_status_with_escaped_text() {
 
 #[tokio::test]
 async fn toast_region_is_a_polite_live_region() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let html = html(view! { toast_region() }, cx).await;
     assert!(
         html.contains(r#"id="toast-region""#) && html.contains(r#"aria-live="polite""#),
@@ -52,7 +52,7 @@ async fn toast_region_is_a_polite_live_region() {
 
 #[tokio::test]
 async fn steps_mark_only_the_current_step() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let html = html(
         view! {
             steps(
@@ -76,7 +76,7 @@ async fn steps_mark_only_the_current_step() {
 
 #[tokio::test]
 async fn stat_tile_renders_optional_hint() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let with = html(
         view! {
             stat_tile(
@@ -88,7 +88,7 @@ async fn stat_tile_renders_optional_hint() {
         cx,
     )
     .await;
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let without = html(
         view! { stat_tile(label: "Active Holds".into(), value: "3".into()) },
         cx,
@@ -103,7 +103,7 @@ async fn stat_tile_renders_optional_hint() {
 
 #[tokio::test]
 async fn framed_image_requires_alt_and_lazy_loads() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let html = html(
         view! {
             framed_image(
@@ -124,7 +124,7 @@ async fn framed_image_requires_alt_and_lazy_loads() {
 
 #[tokio::test]
 async fn hero_renders_headline_as_h1_and_overlays_children() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let html = html(
         view! {
             hero(
@@ -147,7 +147,7 @@ async fn hero_renders_headline_as_h1_and_overlays_children() {
 
 #[tokio::test]
 async fn star_rating_labels_the_average_or_says_new() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let rated = html(
         view! { star_rating(rating: Some(4.66), review_count: Some(12)) },
         cx,
@@ -167,7 +167,7 @@ async fn star_rating_labels_the_average_or_says_new() {
 
 #[tokio::test]
 async fn star_rating_input_has_five_labelled_required_radios() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let out = html(
         view! {
             star_rating_input(
@@ -194,7 +194,7 @@ async fn star_rating_input_has_five_labelled_required_radios() {
 
 #[tokio::test]
 async fn chat_thread_is_a_log_and_bubbles_escape_text() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let out = html(
         view! {
             chat_thread(
@@ -238,7 +238,7 @@ fn ribbon(items: &[(&str, &str)]) -> common::listing_details::Ribbon {
 
 #[tokio::test]
 async fn highlights_ribbon_renders_one_item_per_entry_full_bleed() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let r = ribbon(&[
         ("6", "Bedrooms"),
         ("5.5", "Bathrooms"),
@@ -263,7 +263,7 @@ async fn highlights_ribbon_renders_one_item_per_entry_full_bleed() {
 
 #[tokio::test]
 async fn highlights_ribbon_escapes_host_text() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let r = ribbon(&[("<b>6</b>", "Bedrooms"), ("2", "<i>x</i>"), ("3", "Guests")]);
     let out = html(view! { highlights_ribbon(ribbon: r) }, cx).await;
     assert!(!out.contains("<b>") && !out.contains("<i>"), "{out}");
@@ -290,7 +290,7 @@ fn amenity_group(title: &str, items: &[&str]) -> common::listing_details::Amenit
 
 #[tokio::test]
 async fn amenity_groups_render_titled_cards_in_order() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let groups = vec![
         amenity_group("Villa", &["Air conditioning", "Starlink Wi-Fi"]),
         amenity_group("Health & Wellness", &["Infinity pool"]),
@@ -306,14 +306,14 @@ async fn amenity_groups_render_titled_cards_in_order() {
 
 #[tokio::test]
 async fn no_amenity_groups_render_nothing() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let out = html(view! { amenity_groups(groups: vec![]) }, cx).await;
     assert!(!out.contains("amenity-groups"), "{out}");
 }
 
 #[tokio::test]
 async fn listing_hero_uses_the_first_photo_eagerly_and_links_the_gallery() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let out = html(
         view! {
             listing_hero(
@@ -343,7 +343,7 @@ async fn listing_hero_uses_the_first_photo_eagerly_and_links_the_gallery() {
 
 #[tokio::test]
 async fn listing_hero_without_photos_is_a_title_band() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let out = html(
         view! {
             listing_hero(
@@ -367,11 +367,11 @@ async fn listing_hero_without_photos_is_a_title_band() {
 
 #[tokio::test]
 async fn section_nav_links_each_section_and_the_booking_card() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let out = html(
         view! {
             section_nav(
-                links: vec![("overview", "Overview"), ("reviews", "Reviews")],
+                links: vec![("overview", "Overview".into()), ("reviews", "Reviews".into())],
                 price: "US$650".to_string()
             )
         },
@@ -392,10 +392,17 @@ async fn section_nav_links_each_section_and_the_booking_card() {
 
 #[test]
 fn hero_rating_reads_naturally() {
-    assert_eq!(hero_rating_text(Some(4.87), Some(18)), "4.9 · 18 reviews");
-    assert_eq!(hero_rating_text(Some(5.0), Some(1)), "5.0 · 1 review");
-    assert_eq!(hero_rating_text(Some(4.0), None), "4.0");
-    assert_eq!(hero_rating_text(None, Some(0)), "New listing");
+    let en = &Cx::new().with(topcoat::l10n::locale!("en"));
+    assert_eq!(
+        hero_rating_text(en, Some(4.87), Some(18)),
+        "4.9 · 18 reviews"
+    );
+    assert_eq!(hero_rating_text(en, Some(5.0), Some(1)), "5.0 · 1 review");
+    assert_eq!(hero_rating_text(en, Some(4.0), None), "4.0");
+    assert_eq!(hero_rating_text(en, None, Some(0)), "New listing");
+    let fr = &Cx::new().with(topcoat::l10n::locale!("fr"));
+    assert_eq!(hero_rating_text(fr, Some(4.87), Some(18)), "4,9 · 18 avis");
+    assert_eq!(hero_rating_text(fr, None, None), "Nouveau logement");
 }
 
 fn suite(name: &str) -> common::listing_details::SuiteItem {
@@ -423,7 +430,7 @@ fn suite_photo(
 
 #[tokio::test]
 async fn suite_cards_show_beds_guests_bath_and_features() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let suites = vec![(
         suite("Oceanfront Master"),
         vec![suite_photo(
@@ -462,7 +469,7 @@ async fn suite_cards_show_beds_guests_bath_and_features() {
 
 #[tokio::test]
 async fn suite_card_with_zero_photos_renders_placeholder_without_img_or_lightbox() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let out = html(
         view! { web_ui_common::components::suite_card::suite_card(suite: suite("Empty Suite"), photos: vec![]) },
         cx,
@@ -479,7 +486,7 @@ async fn suite_card_with_zero_photos_renders_placeholder_without_img_or_lightbox
 
 #[tokio::test]
 async fn suite_card_with_multiple_photos_renders_scroll_snap_carousel_and_lightbox() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let photos = vec![
         suite_photo(
             "https://example.com/1.jpg",
@@ -518,7 +525,7 @@ async fn suite_card_with_multiple_photos_renders_scroll_snap_carousel_and_lightb
 
 #[tokio::test]
 async fn more_than_four_suites_hide_the_rest_behind_show_all() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let suites = (1..=6)
         .map(|i| (suite(&format!("Suite {i}")), vec![]))
         .collect::<Vec<_>>();
@@ -571,7 +578,7 @@ mod map_card {
     }
 
     async fn wrapper(listing: ListingSummary) -> String {
-        let cx = &Cx::default();
+        let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
         let attrs = listing_card_map_attrs(cx, &listing);
         html(view! { <div (attrs)></div> }, cx).await
     }
@@ -716,7 +723,7 @@ fn json_ld_escape_leaves_other_text_alone() {
 #[tokio::test]
 async fn json_ld_component_renders_a_data_script() {
     use web_ui_common::components::json_ld::json_ld;
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let value = serde_json::json!({ "@type": "VacationRental", "name": "Villa & Co </script>" });
     let out = html(view! { json_ld(value: value) }, cx).await;
     assert!(
@@ -732,7 +739,7 @@ async fn json_ld_component_renders_a_data_script() {
 #[tokio::test]
 async fn json_ld_component_body_parses_back_to_the_value() {
     use web_ui_common::components::json_ld::json_ld;
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let value = serde_json::json!({ "name": "</script><!-- & more", "n": 3 });
     let rendered = value.clone();
     let out = html(view! { json_ld(value: rendered) }, cx).await;

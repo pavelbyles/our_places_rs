@@ -466,7 +466,8 @@ fn unprefixed_urls(source: &str) -> Vec<(usize, String)> {
         .filter(|(_, line)| {
             line.match_indices("\"/").any(|(at, _)| {
                 // `path(cx, "/listings")` is how a guest URL gets its prefix.
-                if line[..at].ends_with("path(cx, ") {
+                let before = &line[..at];
+                if before.ends_with("path(cx, ") || before.ends_with("path(cx, &format!(") {
                     return false;
                 }
                 let rest = &line[at + 2..];
@@ -546,6 +547,7 @@ see_other("/login?redirect=x")
 let feed = "/listings/{slug}/calendar.ics";
 <a href="/listingsx">
 <a href=(path(cx, "/listings"))>
+let u = crate::l10n::path(cx, &format!("/listings/{slug}/quote"));
 // see "/bookings"
 "#,
     );

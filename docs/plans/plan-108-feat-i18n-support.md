@@ -197,12 +197,25 @@ Every task in this phase also has to:
     - The URL scan ignores literals passed to `path(cx, …)`.
     - Page titles stay English until Task 20.
 
-- [ ] **Task 10: Listing detail, quote and calendar fragments, and `op-i18n` calendar strings**
+- [x] **Task 10: Listing detail, quote and calendar fragments, and `op-i18n` calendar strings**
   - **Scope:** M
   - **Files Touched:** `pages/listing_detail.rs` (+ `listing_detail_seo_tests.rs`), `web_ui_common/src/components/{date_range_calendar,listing_hero,suite_card,amenity_group}.rs`, `components/domain/listing_detail.rs`, `.ftl` × 3
-  - **Acceptance Criteria:** [ ] `hx-get` calendar and quote URLs carry the prefix. [ ] The calendar caption and weekday headers are localized. [ ] The `.ics` route stays unprefixed. [ ] The day `aria-label`s use `fmt`.
+  - **Acceptance Criteria:** [x] `hx-get` calendar and quote URLs carry the prefix. [x] The calendar caption and weekday headers are localized. [x] The `.ics` route stays unprefixed. [x] The day `aria-label`s use `fmt`.
   - **Verification Command:** `cargo test -p web_ui_guest listing_detail && cargo test -p web_ui_common date_range_calendar`
   - **Dependencies:** Tasks 7 and 8
+  - **As built:**
+    - Routes moved: `/{locale}/listings/{slug}`, `/quote` and `/calendar`. The fragment URLs go through `l10n::path`.
+    - `pages/listing_detail.rs` stays on the scan allowlist. Its links to `/checkout/…` (Task 12), `/listings/{slug}/enquire` (Task 16b) and the canonical (Task 20) move with those pages, because a prefixed link to an unmigrated page would 404.
+    - Shared helpers take `cx`: `booking_cta`, `core_facts`, `addon_price`, `listing_addon_price`, `listing_addon_unit_label`, `photo_alt`, `location_note`, `section_links`, `hero_rating_text`, `day_label`. `section_nav` labels are `String`.
+    - Fixed labels written by `common` are translated at render time: policy rows (`policy_label`), the facts-fallback ribbon labels and the "Amenities" fallback group. Host-entered text is shown as entered. `drive_time` ("12 min", "1h 5m") is left as is.
+    - `fmt::rating` gives "4,9" in es/fr.
+    - FR-13 is done here, not in Task 18:
+      - `web_ui_common::l10n::client::strings_json(cx)` builds the escaped JSON (theme labels, date picker, previous/next month, month and day names, calendar announcements with `{date}` placeholders);
+      - `ui.js` reads `#op-i18n` with English fallbacks;
+      - the calendar nav is keyed on `data-calendar-nav="prev|next"` instead of the English `aria-label`.
+
+      Task 18 only renders the block in the shell.
+    - Convention: a message with arguments is rendered through `plain()` even in body text, so isolation marks never break text matching (tests, Playwright).
 
 - [ ] **Task 11: Sign-in, registration, verification and profile, plus preference capture (FR-10)**
   - **Scope:** M

@@ -80,7 +80,10 @@ async fn calendar_props(
             Vec::new()
         });
     CalendarProps {
-        calendar_url_prefix: format!("/listings/{}/calendar", details.listing.slug),
+        calendar_url_prefix: crate::l10n::path(
+            cx,
+            &format!("/listings/{}/calendar", details.listing.slug),
+        ),
         month,
         months: CALENDAR_MONTHS,
         today: jamaica_today(),
@@ -275,6 +278,7 @@ fn listing_head(cx: &Cx, details: &ListingDetails) -> Metadata {
         Some(photo) => {
             let url = variant_url(&photo.url, "desktop").unwrap_or_else(|| photo.url.clone());
             head.open_graph(OpenGraph::new().image(Image::new(url).alt(photo_alt(
+                cx,
                 &listing.name,
                 0,
                 photo.name.as_deref(),
@@ -298,7 +302,7 @@ fn listing_error(slug: &str, currency: Option<&str>, e: anyhow::Error) -> topcoa
 
 /// Most photos shown on the page; the rest are in the gallery dialog.
 /// Listing detail: gallery, facts, reviews and the booking card.
-#[page("/listings/{slug}", with(Metadata::from_fn(listing_metadata)))]
+#[page("/{locale}/listings/{slug}", with(Metadata::from_fn(listing_metadata)))]
 pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
     let slug: &str = slug(cx);
     let Loaded {
@@ -317,7 +321,7 @@ pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
     );
     let reviews: Vec<ReviewResponse> = reviews.unwrap_or_default();
     let default_guests = guests_or_default(q.guests);
-    let quote_url = format!("/listings/{}/quote", details.listing.slug);
+    let quote_url = crate::l10n::path(cx, &format!("/listings/{}/quote", details.listing.slug));
     let checkout = checkout_href(&details.listing.slug, &q, currency.as_deref());
     let enquire = enquire_href(&details.listing.slug, &q);
     let breakdown = initial_breakdown(cx, &details, &q, currency.as_deref()).await;
@@ -366,7 +370,7 @@ async fn initial_breakdown(
 }
 
 /// Quote fragment for the booking card (`hx-get` on date/guest change).
-#[page("/listings/{slug}/quote")]
+#[page("/{locale}/listings/{slug}/quote")]
 pub async fn listing_quote(cx: &Cx) -> Result<impl View> {
     let slug: &str = slug(cx);
     let Loaded {
@@ -391,7 +395,7 @@ pub async fn listing_quote(cx: &Cx) -> Result<impl View> {
 }
 
 /// Calendar fragment for prev/next month navigation.
-#[page("/listings/{slug}/calendar")]
+#[page("/{locale}/listings/{slug}/calendar")]
 pub async fn listing_calendar(cx: &Cx) -> Result<impl View> {
     let slug: &str = slug(cx);
     let details = load(cx, slug).await?.details.clone();
@@ -411,11 +415,46 @@ mod booking_mode_cta {
 
     #[test]
     fn booking_mode_cta_labels_follow_the_mode() {
-        assert_eq!(booking_cta(BookingMode::Instant).0, "Reserve");
-        assert_eq!(booking_cta(BookingMode::Request).0, "Request to book");
-        assert_eq!(booking_cta(BookingMode::Both).0, "Reserve");
-        assert!(booking_cta(BookingMode::Both).1.contains("request"));
-        assert!(booking_cta(BookingMode::Request).1.contains("not charged"));
+        assert_eq!(
+            booking_cta(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                BookingMode::Instant
+            )
+            .0,
+            "Reserve"
+        );
+        assert_eq!(
+            booking_cta(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                BookingMode::Request
+            )
+            .0,
+            "Request to book"
+        );
+        assert_eq!(
+            booking_cta(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                BookingMode::Both
+            )
+            .0,
+            "Reserve"
+        );
+        assert!(
+            booking_cta(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                BookingMode::Both
+            )
+            .1
+            .contains("request")
+        );
+        assert!(
+            booking_cta(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                BookingMode::Request
+            )
+            .1
+            .contains("not charged")
+        );
     }
 }
 
@@ -426,11 +465,32 @@ mod photo_alt_tests {
     #[test]
     fn named_photos_use_their_name_and_others_fall_back() {
         assert_eq!(
-            photo_alt("Sea Grape", 0, Some(" Ocean terrace ")),
+            photo_alt(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                "Sea Grape",
+                0,
+                Some(" Ocean terrace ")
+            ),
             "Ocean terrace"
         );
-        assert_eq!(photo_alt("Sea Grape", 2, None), "Sea Grape, photo 3");
-        assert_eq!(photo_alt("Sea Grape", 0, Some("  ")), "Sea Grape, photo 1");
+        assert_eq!(
+            photo_alt(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                "Sea Grape",
+                2,
+                None
+            ),
+            "Sea Grape, photo 3"
+        );
+        assert_eq!(
+            photo_alt(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                "Sea Grape",
+                0,
+                Some("  ")
+            ),
+            "Sea Grape, photo 1"
+        );
     }
 }
 
@@ -472,24 +532,51 @@ mod services_tests {
     #[test]
     fn addon_prices_use_the_listing_currency_and_unit() {
         assert_eq!(
-            addon_price(&addon(Some(Decimal::new(180, 0)), Some("each way")), "USD"),
+            addon_price(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                &addon(Some(Decimal::new(180, 0)), Some("each way")),
+                "USD"
+            ),
             "US$180 each way"
         );
         assert_eq!(
-            addon_price(&addon(Some(Decimal::new(1250, 0)), None), "JMD"),
+            addon_price(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                &addon(Some(Decimal::new(1250, 0)), None),
+                "JMD"
+            ),
             "J$1,250"
         );
         assert_eq!(
-            addon_price(&addon(Some(Decimal::new(9950, 2)), Some(" ")), "USD"),
+            addon_price(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                &addon(Some(Decimal::new(9950, 2)), Some(" ")),
+                "USD"
+            ),
             "US$99.50"
         );
-        assert_eq!(addon_price(&addon(None, Some("day")), "USD"), "On request");
         assert_eq!(
-            addon_price(&addon(Some(Decimal::new(220, 0)), Some("day")), "USD"),
+            addon_price(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                &addon(None, Some("day")),
+                "USD"
+            ),
+            "On request"
+        );
+        assert_eq!(
+            addon_price(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                &addon(Some(Decimal::new(220, 0)), Some("day")),
+                "USD"
+            ),
             "US$220 / day"
         );
         assert_eq!(
-            addon_price(&addon(Some(Decimal::new(40, 0)), Some("per guest")), "USD"),
+            addon_price(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                &addon(Some(Decimal::new(40, 0)), Some("per guest")),
+                "USD"
+            ),
             "US$40 per guest"
         );
     }
@@ -595,10 +682,13 @@ mod layout_tests {
     #[test]
     fn the_section_nav_links_only_shown_sections_in_page_order() {
         let ids = |s: &Sections| {
-            section_links(s)
-                .into_iter()
-                .map(|(id, _)| id)
-                .collect::<Vec<_>>()
+            section_links(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                s,
+            )
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
         };
         assert_eq!(ids(&Sections::default()), ["overview", "amenities"]);
         let all = Sections {
@@ -631,9 +721,24 @@ mod facts_tests {
 
     #[test]
     fn a_missing_bed_count_is_left_out() {
-        let facts = core_facts(10, 5, 0, 5);
+        let facts = core_facts(
+            &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+            10,
+            5,
+            0,
+            5,
+        );
         assert_eq!(facts, ["Up to 10 guests", "5 bedrooms", "5 bathrooms"]);
-        assert!(core_facts(10, 5, 6, 5).contains(&"6 beds".to_string()));
+        assert!(
+            core_facts(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                10,
+                5,
+                6,
+                5
+            )
+            .contains(&"6 beds".to_string())
+        );
     }
 }
 

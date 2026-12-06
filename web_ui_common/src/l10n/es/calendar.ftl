@@ -33,3 +33,7 @@ weekday_abbr_6 = sáb
 
 cal_caption = { $month } de { $year }
 stay_date = { $weekday }, { $date }
+cal_check_in = Llegada
+cal_check_out = Salida
+cal_day_available = { $date }, disponible
+cal_day_unavailable = { $date }, no disponible

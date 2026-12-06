@@ -169,7 +169,7 @@ fn symbol(currency: &str) -> &'static str {
 
 #[tokio::test]
 async fn tax_document_matches_legacy_figures_and_ids() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let cases = [
         (
             doc(
@@ -243,7 +243,7 @@ async fn tax_document_matches_legacy_figures_and_ids() {
 /// drawn size.
 #[tokio::test]
 async fn responsive_image_srcset_points_at_image_worker_variants() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let gcs = "https://storage.googleapis.com/b/optimized";
     let emulator = "http://localhost:4443/b/optimized";
     let all = |base: &str| {
@@ -336,7 +336,7 @@ async fn listing_card_keeps_the_texts_the_e2e_suite_checks() {
 
 #[tokio::test]
 async fn tax_document_shows_the_promo_discount_only_when_there_is_one() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let plain = doc(
         TaxDocumentType::PaymentReceipt,
         TaxDocumentStatus::Issued,

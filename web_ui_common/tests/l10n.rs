@@ -155,3 +155,25 @@ fn guest_pages_sign_in_under_their_own_locale() {
         "a whole segment, not a prefix"
     );
 }
+
+/// Spec 108 FR-13: the strings ui.js shows, as JSON it can parse.
+#[test]
+fn client_strings_are_translated_json_with_placeholders() {
+    use web_ui_common::l10n::client::strings_json;
+    let json = strings_json(&topcoat::context::Cx::new().with(locale!("es")));
+    assert!(!json.contains('<'), "no raw '<': {json}");
+    let value: serde_json::Value = match serde_json::from_str(&json) {
+        Ok(value) => value,
+        Err(e) => panic!("{e}: {json}"),
+    };
+    assert_eq!(value["next_month"], "Mes siguiente");
+    assert_eq!(value["month_caption"], "{month} de {year}");
+    assert_eq!(value["month_names"][11], "diciembre");
+    assert_eq!(value["day_names"][0], "do");
+    assert_eq!(
+        value["cal_check_out_selected"],
+        "Salida el {date} seleccionada."
+    );
+    let en = strings_json(&topcoat::context::Cx::new().with(locale!("en")));
+    assert!(en.contains("Switch to dark theme"), "{en}");
+}
