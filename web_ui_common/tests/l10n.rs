@@ -177,3 +177,28 @@ fn client_strings_are_translated_json_with_placeholders() {
     let en = strings_json(&topcoat::context::Cx::new().with(locale!("en")));
     assert!(en.contains("Switch to dark theme"), "{en}");
 }
+
+/// Ratings use the language's decimal comma and plural review counts.
+#[tokio::test]
+async fn star_ratings_are_written_the_guests_way() -> Result<(), Box<dyn std::error::Error>> {
+    use topcoat::view::ViewExt;
+    use web_ui_common::components::star_rating::star_rating;
+    let render = |code: SupportedLocale, rating: Option<f64>, count: Option<i64>| async move {
+        let cx = &Cx::new().with(to_topcoat(code));
+        view! { star_rating(rating: rating, review_count: count) }
+            .first()
+            .await
+            .map(|v| v.render(cx))
+            .map_err(|e| e.to_string())
+    };
+    let fr = render(Fr, Some(4.8), Some(12)).await?;
+    assert!(fr.contains(">4,8<") || fr.contains("4,8</span>"), "{fr}");
+    assert!(fr.contains("(12 avis)"), "{fr}");
+    assert!(fr.contains("Noté 4,8 sur 5"), "{fr}");
+    let en = render(En, Some(4.8), Some(1)).await?;
+    assert!(en.contains("4.8"), "{en}");
+    assert!(en.contains("(1 review)"), "{en}");
+    let es = render(Es, None, None).await?;
+    assert!(es.contains("Nuevo"), "{es}");
+    Ok(())
+}

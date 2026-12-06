@@ -265,7 +265,7 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
         .as_ref()
         .filter(|r| r.is_eligible)
         .and_then(|r| r.token.clone())
-        .map(|t| format!("/reviews/submit?token={t}")); // l10n-later
+        .map(|t| path(cx, &format!("/reviews/submit?token={t}")));
     let book_again = card.listing_slug.as_ref().map(|slug| {
         path(cx, &format!("/listings/{slug}"))
             + &format!("?check_in={}&check_out={}", b.date_from, b.date_to)
@@ -534,7 +534,7 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
                     </a>
                 }
                 <a
-                    href=(format!("/bookings/{}/messages", b.confirmation_code)) // l10n-later
+                    href=(path(cx, &format!("/bookings/{}/messages", b.confirmation_code)))
                     class=(action)
                 >
                     (t!(booking_message_host))

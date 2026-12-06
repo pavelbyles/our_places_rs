@@ -1,0 +1,10 @@
+msg_back = ← Mes réservations
+msg_heading = Messages avec votre hôte
+msg_reservation = Réservation
+msg_none = Aucun message pour l'instant.
+msg_closed = Cette réservation est annulée : la messagerie est fermée.
+msg_label = Message
+msg_placeholder = Écrivez votre message…
+msg_send = Envoyer
+msg_error_empty = Écrivez d'abord un message.
+msg_error_send = Votre message n'a pas pu être envoyé. La messagerie ferme quand une réservation est annulée.

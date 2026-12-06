@@ -398,9 +398,7 @@ const GUEST_SEGMENTS: [&str; 15] = [
 /// empties the list (spec 108 plan, "the scan test ratchets").
 const NOT_YET_LOCALIZED: &[&str] = &[
     "src/pages/enquiries.rs",
-    "src/pages/messages.rs",
     "src/pages/requests.rs",
-    "src/pages/reviews.rs",
     "src/seo/mod.rs",
     "web_ui_common/src/shell_guest.rs",
 ];

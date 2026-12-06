@@ -323,12 +323,19 @@ Every task in this phase also has to:
       - `the_document_page_has_french_chrome_and_an_english_document`: a router test with French chrome, where the page contains the exact en document render.
     - `get_booking_document_by_number_at` added; the client now uses the injected URL.
 
-- [ ] **Task 16a: Booking messages and reviews**
+- [x] **Task 16a: Booking messages and reviews**
   - **Scope:** S
   - **Files Touched:** `pages/{messages,reviews}.rs`, `web_ui_common/src/components/{chat,star_rating}.rs` (guest side), `.ftl` × 3
-  - **Acceptance Criteria:** [ ] Message timestamps use `fmt`. [ ] Host-entered message text is shown as entered (escaped). [ ] Ratings are formatted with `Number` (`4,8` in fr). [ ] Message and review POSTs, and the review success redirect, are prefixed.
+  - **Acceptance Criteria:** [x] Message timestamps use `fmt`. [x] Host-entered message text is shown as entered (escaped). [x] Ratings are formatted with `Number` (`4,8` in fr). [x] Message and review POSTs, and the review success redirect, are prefixed.
   - **Verification Command:** `cargo test -p web_ui_guest messages && cargo test -p web_ui_guest reviews && cargo test -p web_ui_common chat`
   - **Dependencies:** Tasks 7 and 8
+  - **As built:**
+    - Routes moved: `/{locale}/bookings/{code}/messages` (GET and POST) and `/{locale}/reviews/submit` (GET and POST) and `/reviews/success`. The forms, the non-HTMX message redirect and the review success redirect are prefixed.
+    - The post-stay email's `/reviews/submit?token=` stays unprefixed and goes through the entry redirect (FR-5), which keeps the query.
+    - Message timestamps use `fmt::date_time` (medium date, short time). Host text goes through `view!`, so it is escaped (router test).
+    - `star_rating` uses the common catalog (`rating.ftl`) and `fmt::rating`: `4,8`, "(12 avis)", "Noté 4,8 sur 5". The input's screen-reader text is plural-aware. The admin is pinned to `en` and is unchanged.
+    - `chat.rs` holds no text and needed no change.
+    - The bookings card's "Message host" and "Write a review" links are prefixed, which removes the last `// l10n-later` marker in `bookings.rs`.
 
 - [ ] **Task 16b: Requests and enquiries**
   - **Scope:** M

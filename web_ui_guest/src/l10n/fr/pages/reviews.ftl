@@ -1,0 +1,15 @@
+review_cat_cleanliness = Propreté
+review_cat_accuracy = Exactitude
+review_cat_location = Emplacement
+review_cat_value = Rapport qualité-prix
+review_stay = { $listing }, { $check_in } → { $check_out }
+review_heading = Évaluez votre séjour
+review_public = Votre avis (affiché publiquement)
+review_private = Note privée pour votre hôte (facultatif)
+review_submit = Publier l'avis
+review_error_ratings = Notez chaque catégorie de 1 à 5.
+review_error_save = Votre avis n'a pas pu être enregistré. Veuillez réessayer.
+review_thanks = Merci pour votre avis
+review_thanks_body = Votre avis vérifié aide les futurs voyageurs à choisir leur séjour.
+review_explore = Découvrir d'autres logements
+review_my_bookings = Mes réservations
