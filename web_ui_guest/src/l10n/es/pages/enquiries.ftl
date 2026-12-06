@@ -1,0 +1,17 @@
+enq_error_check_stay = Revisa las fechas y los huéspedes.
+enq_messages = Mensajes
+enq_placeholder = Escribe a tu anfitrión…
+enq_topic_message = Me gustaría organizar: { $topic }.
+enq_intro = { $listing }. Preguntar no reserva fechas ni te cobra nada.
+enq_back_listing = ← Volver al alojamiento
+enq_heading = Pregunta al anfitrión
+enq_check_in = Llegada
+enq_check_out = Salida
+enq_guests = Huéspedes
+enq_question = Tu pregunta
+enq_send = Enviar pregunta
+enq_your_question = Tu pregunta sobre { $listing }
+enq_back_requests = ← Mis solicitudes
+enq_status_open = Abierta
+enq_status_closed = Cerrada
+enq_request_cta = Enviar una solicitud de reserva

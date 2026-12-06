@@ -110,8 +110,8 @@ fn checkout_href(cx: &Cx, slug: &str, q: &StayQuery, currency: Option<&str>) -> 
 }
 
 /// The enquiry form's URL, keeping the stay chosen so far.
-fn enquire_href(slug: &str, q: &StayQuery) -> String {
-    let mut href = format!("/listings/{slug}/enquire"); // l10n-later
+fn enquire_href(cx: &Cx, slug: &str, q: &StayQuery) -> String {
+    let mut href = crate::l10n::path(cx, &format!("/listings/{slug}/enquire"));
     if let Some((a, b)) = stay_dates(q) {
         href.push_str(&format!("?check_in={a}&check_out={b}"));
         if let Some(g) = q.guests {
@@ -325,7 +325,7 @@ pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
     let default_guests = guests_or_default(q.guests);
     let quote_url = crate::l10n::path(cx, &format!("/listings/{}/quote", details.listing.slug));
     let checkout = checkout_href(cx, &details.listing.slug, &q, currency.as_deref());
-    let enquire = enquire_href(&details.listing.slug, &q);
+    let enquire = enquire_href(cx, &details.listing.slug, &q);
     let breakdown = initial_breakdown(cx, &details, &q, currency.as_deref()).await;
     Ok(view! {
         listing_detail_view(
@@ -383,7 +383,7 @@ pub async fn listing_quote(cx: &Cx) -> Result<impl View> {
     let href = checkout_href(cx, &details.listing.slug, &q, currency.as_deref());
     let slug = details.listing.slug.clone();
     let mode = details.listing.booking_mode;
-    let enquire = enquire_href(&slug, &q);
+    let enquire = enquire_href(cx, &slug, &q);
     let rate_unset = details.listing.price_per_night.is_none();
     Ok(view! {
         quote_panel(

@@ -337,12 +337,27 @@ Every task in this phase also has to:
     - `chat.rs` holds no text and needed no change.
     - The bookings card's "Message host" and "Write a review" links are prefixed, which removes the last `// l10n-later` marker in `bookings.rs`.
 
-- [ ] **Task 16b: Requests and enquiries**
+- [x] **Task 16b: Requests and enquiries**
   - **Scope:** M
   - **Files Touched:** `pages/{requests,enquiries}.rs`, `.ftl` × 3
-  - **Acceptance Criteria:** [ ] Request and enquiry timestamps and stay dates use `fmt`. [ ] Offer amounts use `format_money`. [ ] Withdraw, request-checkout and message POSTs, and the enquire POST on the listing page, are prefixed. [ ] Thread messages reuse the `chat` component as localized in 16a.
+  - **Acceptance Criteria:** [x] Request and enquiry timestamps and stay dates use `fmt`. [x] Offer amounts use `format_money`. [x] Withdraw, request-checkout and message POSTs, and the enquire POST on the listing page, are prefixed. [x] Thread messages reuse the `chat` component as localized in 16a.
   - **Verification Command:** `cargo test -p web_ui_guest requests && cargo test -p web_ui_guest enquiries`
   - **Dependencies:** Tasks 6, 7, 8 and 16a
+  - **As built:**
+    - Routes moved under `/{locale}`:
+      - `/requests`, `/requests/list`, `/requests/{id}`;
+      - withdraw (GET and POST), `checkout`, `messages`;
+      - `/listings/{slug}/enquire` (GET and POST);
+      - `/requests/enquiries/{id}` and its `messages`.
+    - Every form, HTMX URL, link and redirect is prefixed, including the listing page's `enquire_href`, the checkout redirect to `/requests/{id}` and `request_from_enquiry_href`. No `// l10n-later` marker is left in `src/`.
+    - Formatting:
+      - stay lines reuse `stay_line`; expiry uses `utc_time`;
+      - `time_left` is Fluent ("dans 3 h 20 min");
+      - request statuses and decline reasons are translated in the guest catalog (`common`'s English `label()`s stay for the admin);
+      - amounts go through `l10n::money`.
+    - Errors and notices: `friendly_error(cx, …)` and `notice_message(cx, …)` go through `error_text` and `stay_refusal_text`, so es and fr never show the API's English text.
+    - The enquiry topic prefill ("I'd like to arrange: …") is in the guest's language.
+    - The request pages call `booking_requests` through the global client, so they are covered by component tests (fr list, es enquiry form) rather than router tests.
 
 - [ ] **Task 17: Policy pages and the official-English notice (FR-15)**
   - **Scope:** S

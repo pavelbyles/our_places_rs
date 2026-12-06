@@ -9,8 +9,8 @@ use common::app_client::booking_requests::{
     withdraw_booking_request,
 };
 use common::booking_request::{
-    BookingRequestList, BookingRequestResponse, EnquiryResponse, EnquiryStatus, PriceBreakdown,
-    RequestRefusal, RequestStatus, RequestedAddonSnapshot,
+    BookingRequestList, BookingRequestResponse, DeclineReason, EnquiryResponse, EnquiryStatus,
+    PriceBreakdown, RequestStatus, RequestedAddonSnapshot,
 };
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -26,12 +26,13 @@ use topcoat::{
 };
 use uuid::Uuid;
 use web_client::{get_api_client, session::GuestSession};
-use web_ui_common::components::domain::price_breakdown::{PriceBreakdown as BreakdownView, money};
+use web_ui_common::components::domain::price_breakdown::PriceBreakdown as BreakdownView;
+use web_ui_common::l10n::plain;
 
-use super::enquiries::{
-    ReplyForm, conversation_panel, friendly_error, load_thread, post_reply, reply_result,
-};
+use super::enquiries::{ReplyForm, conversation_panel, load_thread, post_reply, reply_result};
 use crate::addons::pricing_unit_label;
+use crate::l10n::{error_text, money, path, t};
+use crate::pages::bookings::{stay_line, utc_time};
 use crate::quote::{GuestStayQuote, guest_price_breakdown};
 use crate::support::{guest, service_token};
 
@@ -65,30 +66,52 @@ pub fn guest_actions(status: RequestStatus) -> Vec<GuestAction> {
     }
 }
 
-/// "in 3h 20m", "in 45m", or "now" for a time that has passed.
-pub fn time_left(until: DateTime<Utc>, now: DateTime<Utc>) -> String {
+/// "in 3h 20m", "in 45m", or "now" for a time that has passed, in the
+/// request's language.
+pub fn time_left(cx: &Cx, until: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let minutes = (until - now).num_minutes();
-    match minutes {
-        m if m <= 0 => "now".to_string(),
-        m if m < 60 => format!("in {m}m"),
-        m if m < 48 * 60 => format!("in {}h {}m", m / 60, m % 60),
-        m => format!("in {} days", m / (24 * 60)),
-    }
+    let text = match minutes {
+        m if m <= 0 => t!(req_time_now),
+        m if m < 60 => t!(req_time_minutes, minutes: m),
+        m if m < 48 * 60 => t!(req_time_hours, hours: m / 60, minutes: m % 60),
+        m => t!(req_time_days, days: m / (24 * 60)),
+    };
+    plain(cx, text)
 }
 
 /// The message for a `?notice=CODE` left by a refused action.
-pub fn notice_message(code: &str) -> String {
-    RequestRefusal::from_code(code)
-        .map(RequestRefusal::message)
-        .unwrap_or_else(|| match code {
-            "LISTING_UNAVAILABLE" => "This property is no longer taking bookings.".to_string(),
-            "DATE_UNAVAILABLE" => "Those dates are no longer available.".to_string(),
-            "CURRENCY_INACTIVE" => {
-                "This currency is no longer offered. Please send a new request.".to_string()
-            }
-            "withdrawn" => "Your request was withdrawn and the dates were released.".to_string(),
-            _ => "Something went wrong. Please try again.".to_string(),
-        })
+pub fn notice_message(cx: &Cx, code: &str) -> String {
+    match code {
+        "withdrawn" => plain(cx, t!(req_notice_withdrawn)),
+        code => error_text(cx, Some(code), &plain(cx, t!(error_generic))),
+    }
+}
+
+/// A request's status as the guest reads it.
+fn status_label(cx: &Cx, status: RequestStatus) -> String {
+    let text = match status {
+        RequestStatus::Open => t!(req_status_open),
+        RequestStatus::Accepted => t!(req_status_accepted),
+        RequestStatus::Quoted => t!(req_status_quoted),
+        RequestStatus::Declined => t!(req_status_declined),
+        RequestStatus::Expired => t!(req_status_expired),
+        RequestStatus::Withdrawn => t!(req_status_withdrawn),
+        RequestStatus::Cancelled => t!(req_status_cancelled),
+        RequestStatus::Converted => t!(req_status_converted),
+    };
+    plain(cx, text)
+}
+
+/// Why the host declined, as the guest reads it.
+fn decline_label(cx: &Cx, reason: DeclineReason) -> String {
+    let text = match reason {
+        DeclineReason::DatesUnavailable => t!(req_decline_dates),
+        DeclineReason::GroupSize => t!(req_decline_group),
+        DeclineReason::StayLength => t!(req_decline_length),
+        DeclineReason::EventNotPermitted => t!(req_decline_event),
+        DeclineReason::Other => t!(req_decline_other),
+    };
+    plain(cx, text)
 }
 
 /// The breakdown component's view of an API price.
@@ -106,7 +129,7 @@ struct RequestedAddonDisplay {
     id: String,
     name: String,
     meta: String,
-    status_label: &'static str,
+    status_label: String,
     price_label: String,
     service_date: Option<String>,
     guest_note: Option<String>,
@@ -126,34 +149,56 @@ fn build_requested_addon_displays(
                 .iter()
                 .find(|line| line.listing_addon_id == req.listing_addon_id);
             let (status_label, price_label) = if req.declined {
-                ("Declined / omitted", "Omitted by host".to_string())
+                (t!(req_addon_declined), plain(cx, t!(req_addon_omitted)))
             } else if let Some(line) = priced {
                 let status = if has_host_quote && req.pricing_unit.is_quote_on_request() {
-                    "Quoted"
+                    t!(req_addon_quoted)
                 } else {
-                    "Included"
+                    t!(req_addon_included)
                 };
-                let mut amount = money(currency, line.line_subtotal);
-                if line.line_tax > Decimal::ZERO {
-                    amount.push_str(&format!(" (+ {} GCT)", money(currency, line.line_tax)));
-                }
+                let amount = money(cx, currency, line.line_subtotal);
+                let amount = if line.line_tax > Decimal::ZERO {
+                    plain(
+                        cx,
+                        t!(
+                            booking_amount_plus_gct,
+                            amount: amount,
+                            tax: money(cx, currency, line.line_tax)
+                        ),
+                    )
+                } else {
+                    amount
+                };
                 (status, amount)
             } else if req.pricing_unit.is_quote_on_request() {
-                ("Requested", "Quote on request".to_string())
+                (
+                    t!(req_addon_requested),
+                    plain(cx, t!(checkout_quote_on_request)),
+                )
             } else {
-                ("Requested", "Pending host review".to_string())
+                (t!(req_addon_requested), plain(cx, t!(req_addon_pending)))
             };
+            let status_label = plain(cx, status_label);
             RequestedAddonDisplay {
                 id: req.listing_addon_id.to_string(),
                 name: req.name.clone(),
-                meta: format!(
-                    "Qty {} · {}",
-                    req.quantity,
-                    pricing_unit_label(cx, req.pricing_unit)
+                meta: plain(
+                    cx,
+                    t!(
+                        booking_addon_meta,
+                        quantity: req.quantity.to_string(),
+                        unit: pricing_unit_label(cx, req.pricing_unit)
+                    ),
                 ),
                 status_label,
                 price_label,
-                service_date: req.service_date.map(|d| d.to_string()),
+                service_date: req.service_date.map(|d| {
+                    web_ui_common::l10n::fmt::date(
+                        crate::l10n::active(cx),
+                        d,
+                        topcoat::l10n::DateTimeStyle::Medium,
+                    )
+                }),
                 guest_note: req
                     .guest_note
                     .as_deref()
@@ -178,7 +223,6 @@ pub async fn requested_addons_section(
     /// Whether the host has sent a custom quote.
     has_host_quote: bool,
 ) -> Result<impl View> {
-    let _ = cx;
     let rows = build_requested_addon_displays(
         cx,
         &requested_addons,
@@ -194,7 +238,7 @@ pub async fn requested_addons_section(
                 class="space-y-3 rounded-[var(--radius-surface,16px)] border border-border bg-card p-6"
             >
                 <h2 id="request-addons-heading" class="font-serif text-xl">
-                    "Requested Add-on Services"
+                    (t!(req_addons_heading))
                 </h2>
                 <ul class="divide-y divide-border text-sm">
                     for row in rows {
@@ -225,14 +269,12 @@ pub async fn requested_addons_section(
                             </div>
                             if let Some(date) = row.service_date {
                                 <p class="text-xs text-muted-foreground">
-                                    "Service date: "
-                                    (date)
+                                    (plain(cx, t!(booking_service_date, date: date)))
                                 </p>
                             }
                             if let Some(note) = row.guest_note {
                                 <p class="text-xs text-muted-foreground">
-                                    "Note: "
-                                    (note)
+                                    (plain(cx, t!(booking_note, note: note)))
                                 </p>
                             }
                         </li>
@@ -250,12 +292,20 @@ async fn request_card(
     listing_name: String,
 ) -> Result<impl View> {
     let price = current_price(&request);
-    let total =
-        web_ui_common::components::domain::price_breakdown::money(&price.currency, price.total);
-    let expires = request
-        .status
-        .is_live()
-        .then(|| time_left(request.expires_at, Utc::now()));
+    let total = money(cx, &price.currency, price.total);
+    let expires = request.status.is_live().then(|| {
+        plain(
+            cx,
+            t!(req_expires, when: time_left(cx, request.expires_at, Utc::now())),
+        )
+    });
+    let line = format!(
+        "{} · {total}",
+        stay_line(cx, request.check_in, request.check_out, request.guests)
+    );
+    let request_id = request.id;
+    let href = path(cx, &format!("/requests/{request_id}"));
+    let status = status_label(cx, request.status);
     Ok(view! {
         <article
             id=(format!("request-{}", request.id))
@@ -267,27 +317,14 @@ async fn request_card(
                     data-request-status=(request.status.as_str())
                     class="inline-flex rounded-full border border-border px-3 py-1 text-xs font-medium"
                 >
-                    (request.status.label())
+                    (status)
                 </span>
             </div>
-            <p class="text-sm text-muted-foreground">
-                (format!(
-                    "{} → {} · {} guest(s) · {}",
-                    request.check_in.format("%a %-d %b %Y"),
-                    request.check_out.format("%a %-d %b %Y"),
-                    request.guests,
-                    total,
-                ))
-            </p>
+            <p class="text-sm text-muted-foreground">(line)</p>
             if let Some(expires) = expires {
-                <p class="text-sm">
-                    "Expires "
-                    (expires)
-                </p>
+                <p class="text-sm">(expires)</p>
             }
-            <a href=(format!("/requests/{}", request.id)) class="text-sm font-medium">
-                "View request"
-            </a>
+            <a href=(href) class="text-sm font-medium">(t!(req_view))</a>
         </article>
     })
 }
@@ -299,6 +336,10 @@ async fn enquiry_card(
     listing_name: String,
 ) -> Result<impl View> {
     let open = enquiry.status == EnquiryStatus::Open;
+    let heading = plain(cx, t!(req_question_card, listing: listing_name.as_str()));
+    let stay = stay_line(cx, enquiry.check_in, enquiry.check_out, enquiry.guests);
+    let enquiry_id = enquiry.id;
+    let href = path(cx, &format!("/requests/enquiries/{enquiry_id}"));
     Ok(view! {
         <article
             id=(format!("enquiry-{}", enquiry.id))
@@ -306,28 +347,22 @@ async fn enquiry_card(
         >
             <div class="flex items-center justify-between gap-3">
                 <h2 class="font-serif text-xl">
-                    "Question: "
-                    (listing_name)
+                    (heading)
                 </h2>
                 <span
                     class="inline-flex rounded-full border border-border px-3 py-1 text-xs font-medium"
                 >
-                    (if open { "Open" } else { "Closed" })
+                    (if open { t!(enq_status_open) } else { t!(enq_status_closed) })
                 </span>
             </div>
             <p class="text-sm text-muted-foreground">
-                (format!(
-                    "{} → {} · {} guest(s)",
-                    enquiry.check_in.format("%a %-d %b %Y"),
-                    enquiry.check_out.format("%a %-d %b %Y"),
-                    enquiry.guests,
-                ))
+                (stay)
             </p>
             <a
-                href=(format!("/requests/enquiries/{}", enquiry.id))
+                href=(href)
                 class="text-sm font-medium"
             >
-                "View conversation"
+                (t!(req_view_conversation))
             </a>
         </article>
     })
@@ -364,12 +399,8 @@ async fn requests_list(
     list: BookingRequestList,
     names: std::collections::HashMap<Uuid, String>,
 ) -> Result<impl View> {
-    let name_of = |id: &Uuid| {
-        names
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| "A property".to_string())
-    };
+    let fallback = plain(cx, t!(req_a_property));
+    let name_of = |id: &Uuid| names.get(id).cloned().unwrap_or_else(|| fallback.clone());
     let empty = list.requests.is_empty() && list.enquiries.is_empty();
     let requests: Vec<(BookingRequestResponse, String)> = list
         .requests
@@ -390,14 +421,14 @@ async fn requests_list(
     Ok(view! {
         <div
             id="requests-list"
-            hx-get="/requests/list"
+            hx-get=(path(cx, "/requests/list"))
             hx-trigger="every 60s"
             hx-swap="outerHTML"
             class="space-y-4"
         >
             if empty {
                 <p class="text-sm text-muted-foreground">
-                    "You haven't sent any requests or questions yet."
+                    (t!(req_none))
                 </p>
             }
             for (request, listing_name) in requests {
@@ -423,20 +454,20 @@ async fn load_list(
 }
 
 /// The guest's requests and enquiries.
-#[page("/requests")]
+#[page("/{locale}/requests")]
 pub async fn requests_page(cx: &Cx) -> Result<impl View> {
     let guest = guest(cx).await?;
     let (list, names) = load_list(cx, &guest).await?;
     Ok(view! {
         <div class="mx-auto max-w-3xl space-y-6">
-            <h1 class="font-serif text-[clamp(32px,4vw,48px)]">"My requests"</h1>
+            <h1 class="font-serif text-[clamp(32px,4vw,48px)]">(t!(req_heading))</h1>
             requests_list(list: list, names: names)
         </div>
     })
 }
 
 /// The list fragment, refreshed every minute so countdowns stay current.
-#[page("/requests/list")]
+#[page("/{locale}/requests/list")]
 pub async fn requests_list_fragment(cx: &Cx) -> Result<impl View> {
     let guest = guest(cx).await?;
     let (list, names) = load_list(cx, &guest).await?;
@@ -461,7 +492,7 @@ struct NoticeQuery {
 }
 
 /// A request: status, price or quote, the host's decline, actions and thread.
-#[page("/requests/{id}")]
+#[page("/{locale}/requests/{id}")]
 pub async fn request_page(cx: &Cx) -> Result<impl View> {
     let guest = guest(cx).await?;
     let (request, token) = own_request(cx, &guest).await?;
@@ -469,12 +500,12 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
         .get_listing_by_id(&request.listing_id.to_string(), None)
         .await
         .map(|d| d.listing.name)
-        .unwrap_or_else(|_| "A property".to_string());
+        .unwrap_or_else(|_| plain(cx, t!(req_a_property)));
     let messages = load_thread(request.conversation_id, &token).await;
     let notice = parse_query_params::<NoticeQuery>(cx)
         .ok()
         .and_then(|q| q.notice)
-        .map(|code| notice_message(&code));
+        .map(|code| notice_message(cx, &code));
     let actions = guest_actions(request.status);
     let active_price = current_price(&request).clone();
     let guest_quote = GuestStayQuote::from(&active_price);
@@ -482,40 +513,39 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
     let has_host_quote = request.quote.is_some();
     let promo_dropped = request.promo_applied && request.quote.is_some();
     let id = request.id;
-    let reply_action = format!("/requests/{id}/messages");
+    let reply_action = path(cx, &format!("/requests/{id}/messages"));
+    let checkout_action = path(cx, &format!("/requests/{id}/checkout"));
+    let withdraw_url = path(cx, &format!("/requests/{id}/withdraw"));
+    let stay = stay_line(cx, request.check_in, request.check_out, request.guests);
+    let status = status_label(cx, request.status);
+    let decline = request
+        .decline_reason
+        .map(|reason| plain(cx, t!(req_host_declined, reason: decline_label(cx, reason))));
     let quote_id = request
         .quote
         .as_ref()
         .map(|q| q.id.to_string())
         .unwrap_or_default();
     let expires = request.status.is_live().then(|| {
-        (
-            request
-                .expires_at
-                .format("%a %-d %b, %H:%M UTC")
-                .to_string(),
-            time_left(request.expires_at, Utc::now()),
-        )
+        let at = utc_time(cx, request.expires_at);
+        let left = time_left(cx, request.expires_at, Utc::now());
+        match request.status {
+            RequestStatus::Open => plain(cx, t!(req_expiry_open, at: at, left: left)),
+            _ => plain(cx, t!(req_expiry_offer, at: at, left: left)),
+        }
     });
     Ok(view! {
         <div class="mx-auto max-w-3xl space-y-6">
             <div class="space-y-1">
-                <a href="/requests" class="text-sm">"← My requests"</a>
+                <a href=(path(cx, "/requests")) class="text-sm">(t!(enq_back_requests))</a>
                 <h1 class="font-serif text-[clamp(28px,4vw,40px)]">(listing_name)</h1>
-                <p class="text-sm text-muted-foreground">
-                    (format!(
-                        "{} → {} · {} guest(s)",
-                        request.check_in.format("%a %-d %b %Y"),
-                        request.check_out.format("%a %-d %b %Y"),
-                        request.guests,
-                    ))
-                </p>
+                <p class="text-sm text-muted-foreground">(stay)</p>
                 <span
                     id="request-status"
                     data-request-status=(request.status.as_str())
                     class="inline-flex rounded-full border border-border px-3 py-1 text-xs font-medium"
                 >
-                    (request.status.label())
+                    (status)
                 </span>
             </div>
             if let Some(notice) = notice {
@@ -527,26 +557,16 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
                     (notice)
                 </div>
             }
-            if let Some((at, left)) = expires {
-                <p id="request-expiry" class="text-sm">
-                    (match request.status {
-                        RequestStatus::Open => "The host has until ",
-                        _ => "This offer is held for you until ",
-                    })
-                    (at)
-                    " ("
-                    (left)
-                    ")."
-                </p>
+            if let Some(expiry) = expires {
+                <p id="request-expiry" class="text-sm">(expiry)</p>
             }
-            if let Some(reason) = request.decline_reason {
+            if let Some(reason) = decline {
                 <div
                     id="request-decline"
                     class="space-y-1 rounded-lg border border-border p-4 text-sm"
                 >
                     <p class="font-medium">
-                        "The host declined: "
-                        (reason.label())
+                        (reason)
                     </p>
                     if let Some(note) = request.decline_note.clone() {
                         <p>(note)</p>
@@ -558,7 +578,7 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
                     id="request-quote"
                     class="space-y-2 rounded-lg border border-border p-4"
                 >
-                    <h2 class="font-serif text-xl">"The host's quote"</h2>
+                    <h2 class="font-serif text-xl">(t!(req_quote_heading))</h2>
                     if !quote.terms.is_empty() {
                         <p id="request-quote-terms" class="whitespace-pre-line text-sm">
                             (quote.terms.clone())
@@ -569,7 +589,7 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
                             id="request-promo-dropped"
                             class="text-sm text-muted-foreground"
                         >
-                            "Your promo code doesn't apply to a custom quote. The quoted price is final."
+                            (t!(req_promo_dropped))
                         </p>
                     }
                 </section>
@@ -587,21 +607,21 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
                         GuestAction::ProceedToCheckout => {
                             <form
                                 method="post"
-                                action=(format!("/requests/{id}/checkout"))
+                                action=(checkout_action.clone())
                             >
                                 <button
                                     id="request-checkout"
                                     type="submit"
                                     class="h-11 rounded-[var(--radius-control,10px)] bg-primary px-6 text-[15px] font-medium text-primary-foreground"
                                 >
-                                    "Proceed to checkout"
+                                    (t!(req_proceed))
                                 </button>
                             </form>
                         }
                         GuestAction::AcceptQuote => {
                             <form
                                 method="post"
-                                action=(format!("/requests/{id}/checkout"))
+                                action=(checkout_action.clone())
                             >
                                 <input
                                     type="hidden"
@@ -613,7 +633,7 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
                                     type="submit"
                                     class="h-11 rounded-[var(--radius-control,10px)] bg-primary px-6 text-[15px] font-medium text-primary-foreground"
                                 >
-                                    "Accept quote and pay"
+                                    (t!(req_accept_quote))
                                 </button>
                             </form>
                         }
@@ -621,21 +641,21 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
                             <button
                                 id="request-withdraw"
                                 type="button"
-                                hx-get=(format!("/requests/{id}/withdraw"))
+                                hx-get=(withdraw_url.clone())
                                 hx-target="#withdraw-dialog-slot"
                                 hx-swap="innerHTML"
                                 class="h-11 rounded-[var(--radius-control,10px)] border border-destructive px-6 text-[15px] font-medium text-destructive"
                             >
-                                "Withdraw request"
+                                (t!(booking_change_withdraw))
                             </button>
                         }
                         GuestAction::ViewBookings => {
                             <a
                                 id="request-view-booking"
-                                href="/bookings"
+                                href=(path(cx, "/bookings"))
                                 class="inline-flex h-11 items-center rounded-[var(--radius-control,10px)] bg-primary px-6 text-[15px] font-medium text-primary-foreground no-underline"
                             >
-                                "View your booking"
+                                (t!(req_view_booking))
                             </a>
                         }
                     }
@@ -648,11 +668,12 @@ pub async fn request_page(cx: &Cx) -> Result<impl View> {
 }
 
 /// The withdraw confirmation, opened by `ui.js` (`data-auto-open`).
-#[page("/requests/{id}/withdraw")]
+#[page("/{locale}/requests/{id}/withdraw")]
 pub async fn withdraw_dialog(cx: &Cx) -> Result<impl View> {
     let guest = guest(cx).await?;
     let (request, _) = own_request(cx, &guest).await?;
-    let action = format!("/requests/{}/withdraw", request.id);
+    let request_id = request.id;
+    let action = path(cx, &format!("/requests/{request_id}/withdraw"));
     Ok(view! {
         <dialog
             id="withdraw-request-modal"
@@ -662,10 +683,10 @@ pub async fn withdraw_dialog(cx: &Cx) -> Result<impl View> {
         >
             <div class="space-y-4">
                 <h2 id="withdraw-title" class="font-serif text-2xl">
-                    "Withdraw this request?"
+                    (t!(req_withdraw_title))
                 </h2>
                 <p class="text-sm">
-                    "The dates are released straight away, and the host is told."
+                    (t!(req_withdraw_body))
                 </p>
                 <form method="post" action=(action) class="flex justify-end gap-2">
                     <button
@@ -673,14 +694,14 @@ pub async fn withdraw_dialog(cx: &Cx) -> Result<impl View> {
                         data-dialog-close=""
                         class="h-10 rounded-full border border-border px-4 text-sm"
                     >
-                        "Keep request"
+                        (t!(req_withdraw_keep))
                     </button>
                     <button
                         id="request-withdraw-confirm"
                         type="submit"
                         class="h-10 rounded-full bg-destructive px-4 text-sm font-medium text-destructive-foreground"
                     >
-                        "Yes, withdraw"
+                        (t!(req_withdraw_confirm))
                     </button>
                 </form>
             </div>
@@ -689,7 +710,7 @@ pub async fn withdraw_dialog(cx: &Cx) -> Result<impl View> {
 }
 
 /// Withdraws the request, then shows it again with a notice.
-#[page(POST "/requests/{id}/withdraw")]
+#[page(POST "/{locale}/requests/{id}/withdraw")]
 pub async fn withdraw_submit(cx: &Cx) -> Result<()> {
     let guest = guest(cx).await?;
     let (request, token) = own_request(cx, &guest).await?;
@@ -697,7 +718,8 @@ pub async fn withdraw_submit(cx: &Cx) -> Result<()> {
         Ok(_) => "withdrawn".to_string(),
         Err(e) => api_error_code(&e).unwrap_or("error").to_string(),
     };
-    Err(see_other(format!("/requests/{}?notice={notice}", request.id)).into())
+    let request_id = request.id;
+    Err(see_other(path(cx, &format!("/requests/{request_id}?notice={notice}"))).into())
 }
 
 /// The accept-quote form.
@@ -709,7 +731,7 @@ pub struct CheckoutForm {
 }
 
 /// Turns the offer into a hold and continues to payment, or explains why not.
-#[page(POST "/requests/{id}/checkout")]
+#[page(POST "/{locale}/requests/{id}/checkout")]
 pub async fn checkout_submit(
     cx: &Cx,
     /// The accept form.
@@ -721,18 +743,19 @@ pub async fn checkout_submit(
     match checkout_booking_request(request.id, quote_id, &token).await {
         Ok(booking) => {
             tracing::info!(request_id = %request.id, booking_id = %booking.id, "offer taken up");
-            Err(see_other("/bookings?new_booking=true").into())
+            Err(see_other(path(cx, "/bookings?new_booking=true")).into())
         }
         Err(e) => {
             let code = api_error_code(&e).unwrap_or("error");
-            tracing::info!(request_id = %request.id, code, "checkout refused: {}", friendly_error(&e));
-            Err(see_other(format!("/requests/{}?notice={code}", request.id)).into())
+            tracing::info!(request_id = %request.id, code, "checkout refused: {e}");
+            let request_id = request.id;
+            Err(see_other(path(cx, &format!("/requests/{request_id}?notice={code}"))).into())
         }
     }
 }
 
 /// Posts a reply to the request's thread.
-#[page(POST "/requests/{id}/messages")]
+#[page(POST "/{locale}/requests/{id}/messages")]
 pub async fn request_reply(
     cx: &Cx,
     /// The reply form.
@@ -740,7 +763,8 @@ pub async fn request_reply(
 ) -> Result<impl View> {
     let guest = guest(cx).await?;
     let (request, token) = own_request(cx, &guest).await?;
-    let back = format!("/requests/{}", request.id);
+    let request_id = request.id;
+    let back = path(cx, &format!("/requests/{request_id}"));
     let sent = post_reply(
         cx,
         request.conversation_id,
@@ -756,6 +780,7 @@ pub async fn request_reply(
 mod request_pages {
     use super::*;
     use chrono::Duration;
+    use common::booking_request::RequestRefusal;
     use rust_decimal::Decimal;
 
     #[test]
@@ -784,24 +809,38 @@ mod request_pages {
     #[test]
     fn request_pages_time_left_reads_naturally() {
         let now = Utc::now();
-        assert_eq!(time_left(now - Duration::minutes(1), now), "now");
-        assert_eq!(time_left(now + Duration::minutes(45), now), "in 45m");
-        assert_eq!(time_left(now + Duration::minutes(200), now), "in 3h 20m");
-        assert_eq!(time_left(now + Duration::days(5), now), "in 5 days");
+        let cx = &crate::l10n::test_cx("en");
+        assert_eq!(time_left(cx, now - Duration::minutes(1), now), "now");
+        assert_eq!(time_left(cx, now + Duration::minutes(45), now), "in 45m");
+        assert_eq!(
+            time_left(cx, now + Duration::minutes(200), now),
+            "in 3h 20m"
+        );
+        assert_eq!(time_left(cx, now + Duration::days(5), now), "in 5 days");
+        let fr = &crate::l10n::test_cx("fr");
+        assert_eq!(
+            time_left(fr, now + Duration::minutes(200), now),
+            "dans 3 h 20 min"
+        );
+        assert_eq!(time_left(fr, now + Duration::days(5), now), "dans 5 jours");
     }
 
     #[test]
     fn request_pages_stale_and_expired_quotes_get_a_prompt_not_an_error_page() {
+        let cx = &crate::l10n::test_cx("en");
         assert_eq!(
-            notice_message("QUOTE_SUPERSEDED"),
+            notice_message(cx, "QUOTE_SUPERSEDED"),
             RequestRefusal::QuoteSuperseded.message()
         );
         assert_eq!(
-            notice_message("QUOTE_EXPIRED"),
+            notice_message(cx, "QUOTE_EXPIRED"),
             RequestRefusal::QuoteExpired.message()
         );
-        assert!(notice_message("withdrawn").contains("released"));
-        assert!(notice_message("whatever").contains("try again"));
+        assert!(notice_message(cx, "withdrawn").contains("released"));
+        assert!(notice_message(cx, "whatever").contains("try again"));
+        let es = &crate::l10n::test_cx("es");
+        assert!(notice_message(es, "withdrawn").contains("fechas"));
+        assert!(!notice_message(es, "whatever").contains("try again"));
     }
 
     #[test]
@@ -895,7 +934,7 @@ mod request_pages {
             line_tax: dec!(52.50),
         }];
 
-        let cx = &Cx::default();
+        let cx = &crate::l10n::test_cx("en");
         let html = view! {
             requested_addons_section(
                 requested_addons: requested,
@@ -911,12 +950,85 @@ mod request_pages {
 
         assert!(html.contains("Requested Add-on Services"), "{html}");
         assert!(html.contains("Quoted"), "{html}");
-        assert!(html.contains("USD $350.00"), "{html}");
+        assert!(html.contains("US$350.00"), "{html}");
         assert!(html.contains("Declined / omitted"), "{html}");
         assert!(html.contains("Omitted by host"), "{html}");
         assert!(html.contains("Quote on request"), "{html}");
         assert!(html.contains("Vegan &lt;menu&gt;"), "{html}");
         assert!(!html.contains("Vegan <menu>"), "{html}");
+        Ok(())
+    }
+
+    fn request_fixture() -> BookingRequestResponse {
+        let price = PriceBreakdown {
+            currency: "USD".into(),
+            nights: 4,
+            nightly_rate: Decimal::new(20000, 2),
+            subtotal: Decimal::new(80000, 2),
+            stay_discount: Decimal::ZERO,
+            promo_discount: Decimal::ZERO,
+            cleaning_fee: Decimal::ZERO,
+            addons_subtotal: Decimal::ZERO,
+            addons: Vec::new(),
+            tax: Decimal::ZERO,
+            platform_fee: Decimal::ZERO,
+            damage_deposit: Decimal::ZERO,
+            total: Decimal::new(123450, 2),
+        };
+        BookingRequestResponse {
+            id: Uuid::from_u128(1),
+            conversation_id: Uuid::from_u128(2),
+            listing_id: Uuid::from_u128(3),
+            guest_id: Uuid::from_u128(4),
+            enquiry_id: None,
+            origin: common::booking_request::RequestOrigin::GuestRequest,
+            status: RequestStatus::Open,
+            check_in: chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap_or_default(),
+            check_out: chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap_or_default(),
+            guests: 2,
+            requested_price: price,
+            promo_applied: false,
+            quote: None,
+            expires_at: Utc::now() + chrono::Duration::minutes(200),
+            first_response_at: None,
+            decline_reason: None,
+            decline_note: None,
+            booking_id: None,
+            requested_addons: Vec::new(),
+            created_at: Utc::now(),
+        }
+    }
+
+    /// The list under `/fr`: French stay line, money, status and countdown,
+    /// with prefixed links and refresh URL.
+    #[tokio::test]
+    async fn the_requests_list_speaks_french() -> std::result::Result<(), Box<dyn std::error::Error>>
+    {
+        use topcoat::view::ViewExt;
+        let cx = &crate::l10n::test_cx("fr");
+        let list = BookingRequestList {
+            requests: vec![request_fixture()],
+            enquiries: Vec::new(),
+        };
+        let html = view! {
+            requests_list(list: list, names: std::collections::HashMap::new())
+        }
+        .first()
+        .await
+        .map_err(|e| format!("render failed: {e}"))?
+        .render(cx);
+        for expected in [
+            r#"hx-get="/fr/requests/list""#,
+            &format!(r#"href="/fr/requests/{}""#, Uuid::from_u128(1)),
+            "sam. 5 déc. 2026",
+            "2 voyageurs",
+            "1\u{202f}234,50\u{a0}$US",
+            "En attente de l'hôte",
+            "Expire dans 3 h",
+            "Un logement",
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
         Ok(())
     }
 }

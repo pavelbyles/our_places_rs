@@ -6,7 +6,7 @@ use common::app_client::booking_requests::{
     api_error_code, create_enquiry, get_conversation_messages, get_enquiry, mark_conversation_read,
     post_conversation_message,
 };
-use common::booking_request::{CreateEnquiryBody, EnquiryStatus, RequestRefusal};
+use common::booking_request::{CreateEnquiryBody, EnquiryStatus};
 use common::models::{BookingMessageResponse, ListingDetails, MessageSenderRole};
 use serde::Deserialize;
 use topcoat::{
@@ -23,27 +23,29 @@ use uuid::Uuid;
 use web_client::{get_api_client, session::GuestSession};
 use web_ui_common::components::chat::{chat_bubble, chat_thread};
 
+use crate::l10n::{active, error_text, path, t};
+use crate::pages::bookings::stay_line;
 use crate::support::{display_currency, guest, guests_or_default, jamaica_today, service_token};
+use topcoat::l10n::DateTimeStyle;
+use web_ui_common::components::domain::price_breakdown::stay_refusal_text;
+use web_ui_common::l10n::{fmt, plain};
 
 path_param!(slug);
 path_param!(id);
 
-/// What to tell the guest when an enquiry or request call is refused.
-pub fn friendly_error(err: &anyhow::Error) -> String {
+/// What to tell the guest, in their language, when an enquiry or request
+/// call is refused.
+pub fn friendly_error(cx: &Cx, err: &anyhow::Error) -> String {
     let code = api_error_code(err);
-    if let Some(refusal) = code.and_then(RequestRefusal::from_code) {
-        return refusal.message();
-    }
     match code {
-        Some("LISTING_UNAVAILABLE") => "This property is no longer taking bookings.".to_string(),
-        Some("DATE_UNAVAILABLE") => {
-            "Those dates are no longer available. Please choose different dates.".to_string()
-        }
         Some(code) if code.starts_with("INVALID_") => {
             common::availability::stay_refusal_message_in_error(&format!(r#"{{"code":"{code}"}}"#))
-                .unwrap_or_else(|| "Please check the dates and guests.".to_string())
+                .map_or_else(
+                    || plain(cx, t!(enq_error_check_stay)),
+                    |english| stay_refusal_text(cx, code, &english),
+                )
         }
-        _ => "Something went wrong. Please try again.".to_string(),
+        code => error_text(cx, code, &plain(cx, t!(error_generic))),
     }
 }
 
@@ -55,7 +57,12 @@ pub async fn thread_message(
     message: BookingMessageResponse,
 ) -> Result<impl View> {
     let mine = message.sender_role == MessageSenderRole::Guest;
-    let sent_at = message.created_at.format("%b %d, %H:%M").to_string();
+    let sent_at = fmt::date_time(
+        active(cx),
+        message.created_at.naive_utc(),
+        DateTimeStyle::Medium,
+        DateTimeStyle::Short,
+    );
     Ok(view! {
         chat_bubble(
             sender: message.sender_name.clone(),
@@ -77,15 +84,15 @@ pub async fn conversation_panel(
     action: String,
 ) -> Result<impl View> {
     Ok(view! {
-        <section aria-label="Messages with your host" class="space-y-3">
-            <h2 class="font-serif text-2xl">"Messages"</h2>
+        <section aria-label=(t!(msg_heading)) class="space-y-3">
+            <h2 class="font-serif text-2xl">(t!(enq_messages))</h2>
             chat_thread(
                 attrs: topcoat::view::attributes! {
                     id="messages-list"
                     class="rounded-[var(--radius-surface,16px)] border border-border bg-card p-4"
                 },
                 if messages.is_empty() {
-                    <p class="text-sm text-muted-foreground">"No messages yet."</p>
+                    <p class="text-sm text-muted-foreground">(t!(msg_none))</p>
                 }
                 for message in messages {
                     thread_message(message: message)
@@ -100,21 +107,21 @@ pub async fn conversation_panel(
                 data-reset-on-success=""
                 class="flex gap-2"
             >
-                <label for="message-text" class="sr-only">"Message"</label>
+                <label for="message-text" class="sr-only">(t!(msg_label))</label>
                 <input
                     id="message-text"
                     name="message_text"
                     required=(true)
                     maxlength="2000"
                     autocomplete="off"
-                    placeholder="Write to your host…"
+                    placeholder=(t!(enq_placeholder))
                     class="h-11 flex-1 rounded-full border border-border bg-card px-4 text-sm"
                 />
                 <button
                     type="submit"
                     class="h-11 rounded-full bg-primary px-6 text-sm font-medium text-primary-foreground"
                 >
-                    "Send"
+                    (t!(msg_send))
                 </button>
             </form>
         </section>
@@ -157,11 +164,11 @@ pub async fn post_reply(
 ) -> Result<std::result::Result<BookingMessageResponse, String>> {
     let text = text.trim().to_string();
     let sent = if text.is_empty() {
-        Err("Write a message first.".to_string())
+        Err(plain(cx, t!(msg_error_empty)))
     } else {
         post_conversation_message(conversation_id, &text, token)
             .await
-            .map_err(|e| friendly_error(&e))
+            .map_err(|e| friendly_error(cx, &e))
     };
     if !topcoat::htmx::hx_request(cx) {
         return Err(see_other(back).into());
@@ -202,12 +209,12 @@ const MAX_TOPIC_CHARS: usize = 80;
 
 /// The message an enquiry starts with when the guest came from "Ask us to
 /// arrange" on a listing: empty without a topic.
-pub fn topic_message(topic: Option<&str>) -> String {
+pub fn topic_message(cx: &Cx, topic: Option<&str>) -> String {
     topic
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(|t| t.chars().take(MAX_TOPIC_CHARS).collect::<String>())
-        .map(|t| format!("I'd like to arrange: {t}."))
+        .map(|topic| plain(cx, t!(enq_topic_message, topic: topic)))
         .unwrap_or_default()
 }
 
@@ -245,21 +252,21 @@ async fn enquiry_form(
 ) -> Result<impl View> {
     let label = "block text-xs font-semibold tracking-wide text-muted-foreground uppercase";
     let input = "mt-1 block h-11 w-full rounded-lg border border-border bg-card px-3 text-sm text-foreground normal-case tracking-normal font-normal";
-    let action = format!("/listings/{}/enquire", details.listing.slug);
+    let slug = details.listing.slug.clone();
+    let action = path(cx, &format!("/listings/{slug}/enquire"));
+    let listing_href = path(cx, &format!("/listings/{slug}"));
+    let intro = plain(cx, t!(enq_intro, listing: details.listing.name.as_str()));
     let max_guests = details.listing.max_guests.max(1);
     let today = jamaica_today().to_string();
     Ok(view! {
         <div class="mx-auto max-w-2xl space-y-6">
             <div class="space-y-1">
-                <a href=(format!("/listings/{}", details.listing.slug)) class="text-sm">
-                    "← Back to the listing"
-                </a>
+                <a href=(listing_href) class="text-sm">(t!(enq_back_listing))</a>
                 <h1 class="font-serif text-[clamp(28px,4vw,40px)]">
-                    "Ask the host a question"
+                    (t!(enq_heading))
                 </h1>
                 <p class="text-sm text-muted-foreground">
-                    (details.listing.name.clone())
-                    ". Asking doesn't hold any dates or charge you."
+                    (intro)
                 </p>
             </div>
             if let Some(error) = error {
@@ -279,7 +286,7 @@ async fn enquiry_form(
             >
                 <div class="grid gap-3 sm:grid-cols-3">
                     <label class=(label)>
-                        "Check in"
+                        (t!(enq_check_in))
                         <input
                             id="enquiry-check-in"
                             type="text"
@@ -294,7 +301,7 @@ async fn enquiry_form(
                         />
                     </label>
                     <label class=(label)>
-                        "Check out"
+                        (t!(enq_check_out))
                         <input
                             id="enquiry-check-out"
                             type="text"
@@ -309,7 +316,7 @@ async fn enquiry_form(
                         />
                     </label>
                     <label class=(label)>
-                        "Guests"
+                        (t!(enq_guests))
                         <input
                             id="enquiry-guests"
                             type="number"
@@ -323,7 +330,7 @@ async fn enquiry_form(
                     </label>
                 </div>
                 <label class=(label) for="enquiry-message">
-                    "Your question"
+                    (t!(enq_question))
                     <textarea
                         id="enquiry-message"
                         name="message"
@@ -340,7 +347,7 @@ async fn enquiry_form(
                     type="submit"
                     class="h-11 w-full rounded-[var(--radius-control,10px)] bg-primary text-[15px] font-medium text-primary-foreground"
                 >
-                    "Send question"
+                    (t!(enq_send))
                 </button>
             </form>
         </div>
@@ -348,7 +355,7 @@ async fn enquiry_form(
 }
 
 /// The enquiry form, prefilled with the stay chosen on the listing page.
-#[page("/listings/{slug}/enquire")]
+#[page("/{locale}/listings/{slug}/enquire")]
 pub async fn enquire_page(cx: &Cx) -> Result<impl View> {
     guest(cx).await?;
     let details = active_listing(cx, slug(cx)).await?;
@@ -359,14 +366,14 @@ pub async fn enquire_page(cx: &Cx) -> Result<impl View> {
             check_in: q.check_in.map(|d| d.to_string()).unwrap_or_default(),
             check_out: q.check_out.map(|d| d.to_string()).unwrap_or_default(),
             guests: guests_or_default(q.guests),
-            message: topic_message(q.topic.as_deref()),
+            message: topic_message(cx, q.topic.as_deref()),
             error: None
         )
     })
 }
 
 /// Sends the enquiry, then shows its thread.
-#[page(POST "/listings/{slug}/enquire")]
+#[page(POST "/{locale}/listings/{slug}/enquire")]
 pub async fn enquire_submit(
     cx: &Cx,
     /// The enquiry form.
@@ -387,7 +394,10 @@ pub async fn enquire_submit(
         message: form.message.trim().to_string(),
     };
     match create_enquiry(&body, &token).await {
-        Ok(enquiry) => Err(see_other(format!("/requests/enquiries/{}", enquiry.id)).into()),
+        Ok(enquiry) => {
+            let enquiry_id = enquiry.id;
+            Err(see_other(path(cx, &format!("/requests/enquiries/{enquiry_id}"))).into())
+        }
         Err(e) => {
             tracing::info!(
                 code = api_error_code(&e).unwrap_or("none"),
@@ -400,7 +410,7 @@ pub async fn enquire_submit(
                     check_out: form.check_out.to_string(),
                     guests: form.guests,
                     message: form.message.clone(),
-                    error: Some(friendly_error(&e))
+                    error: Some(friendly_error(cx, &e))
                 )
             })
         }
@@ -409,13 +419,15 @@ pub async fn enquire_submit(
 
 /// The checkout link that turns an enquiry into a request to book.
 pub fn request_from_enquiry_href(
+    cx: &Cx,
     slug: &str,
     e: &common::booking_request::EnquiryResponse,
 ) -> String {
-    format!(
-        "/checkout/{slug}?check_in={}&check_out={}&guests={}&enquiry_id={}",
-        e.check_in, e.check_out, e.guests, e.id
-    )
+    path(cx, &format!("/checkout/{slug}"))
+        + &format!(
+            "?check_in={}&check_out={}&guests={}&enquiry_id={}",
+            e.check_in, e.check_out, e.guests, e.id
+        )
 }
 
 async fn own_enquiry(
@@ -432,7 +444,7 @@ async fn own_enquiry(
 }
 
 /// An enquiry and its thread, with the way on to a request to book.
-#[page("/requests/enquiries/{id}")]
+#[page("/{locale}/requests/enquiries/{id}")]
 pub async fn enquiry_page(cx: &Cx) -> Result<impl View> {
     let guest = guest(cx).await?;
     let (enquiry, token) = own_enquiry(cx, &guest).await?;
@@ -442,29 +454,29 @@ pub async fn enquiry_page(cx: &Cx) -> Result<impl View> {
         .map_err(|_| not_found())?;
     let messages = load_thread(enquiry.conversation_id, &token).await;
     let open = enquiry.status == EnquiryStatus::Open;
-    let request_href = request_from_enquiry_href(&details.listing.slug, &enquiry);
-    let action = format!("/requests/enquiries/{}/messages", enquiry.id);
+    let request_href = request_from_enquiry_href(cx, &details.listing.slug, &enquiry);
+    let enquiry_id = enquiry.id;
+    let action = path(cx, &format!("/requests/enquiries/{enquiry_id}/messages"));
+    let heading = plain(
+        cx,
+        t!(enq_your_question, listing: details.listing.name.as_str()),
+    );
+    let stay = stay_line(cx, enquiry.check_in, enquiry.check_out, enquiry.guests);
     Ok(view! {
         <div class="mx-auto max-w-3xl space-y-6">
             <div class="space-y-1">
-                <a href="/requests" class="text-sm">"← My requests"</a>
+                <a href=(path(cx, "/requests")) class="text-sm">(t!(enq_back_requests))</a>
                 <h1 class="font-serif text-[clamp(28px,4vw,40px)]">
-                    "Your question about "
-                    (details.listing.name.clone())
+                    (heading)
                 </h1>
                 <p class="text-sm text-muted-foreground">
-                    (format!(
-                        "{} → {} · {} guest(s)",
-                        enquiry.check_in.format("%a %-d %b %Y"),
-                        enquiry.check_out.format("%a %-d %b %Y"),
-                        enquiry.guests,
-                    ))
+                    (stay)
                 </p>
                 <span
                     id="enquiry-status"
                     class="inline-flex rounded-full border border-border px-3 py-1 text-xs font-medium"
                 >
-                    (if open { "Open" } else { "Closed" })
+                    (if open { t!(enq_status_open) } else { t!(enq_status_closed) })
                 </span>
             </div>
             if open && details.listing.booking_mode.allows_request() {
@@ -473,7 +485,7 @@ pub async fn enquiry_page(cx: &Cx) -> Result<impl View> {
                     href=(request_href)
                     class="inline-flex h-11 items-center rounded-[var(--radius-control,10px)] bg-primary px-6 text-[15px] font-medium text-primary-foreground no-underline"
                 >
-                    "Submit a request to book"
+                    (t!(enq_request_cta))
                 </a>
             }
             conversation_panel(messages: messages, action: action)
@@ -482,7 +494,7 @@ pub async fn enquiry_page(cx: &Cx) -> Result<impl View> {
 }
 
 /// Posts a reply to an enquiry's thread.
-#[page(POST "/requests/enquiries/{id}/messages")]
+#[page(POST "/{locale}/requests/enquiries/{id}/messages")]
 pub async fn enquiry_reply(
     cx: &Cx,
     /// The reply form.
@@ -490,7 +502,8 @@ pub async fn enquiry_reply(
 ) -> Result<impl View> {
     let guest = guest(cx).await?;
     let (enquiry, token) = own_enquiry(cx, &guest).await?;
-    let back = format!("/requests/enquiries/{}", enquiry.id);
+    let enquiry_id = enquiry.id;
+    let back = path(cx, &format!("/requests/enquiries/{enquiry_id}"));
     let sent = post_reply(
         cx,
         enquiry.conversation_id,
@@ -506,6 +519,7 @@ pub async fn enquiry_reply(
 mod enquiry_pages {
     use super::*;
     use common::app_client::booking_requests::ApiCallError;
+    use common::booking_request::RequestRefusal;
 
     fn refused(code: &str) -> anyhow::Error {
         ApiCallError::from_body(409, &format!(r#"{{"code":"{code}","message":"raw"}}"#)).into()
@@ -513,13 +527,30 @@ mod enquiry_pages {
 
     #[test]
     fn enquiry_pages_refusals_read_as_plain_english() {
+        let cx = &crate::l10n::test_cx("en");
         assert_eq!(
-            friendly_error(&refused("OWN_LISTING")),
+            friendly_error(cx, &refused("OWN_LISTING")),
             RequestRefusal::OwnListing.message()
         );
-        assert!(friendly_error(&refused("LISTING_UNAVAILABLE")).contains("no longer taking"));
-        assert!(friendly_error(&anyhow::anyhow!("boom")).contains("try again"));
-        assert!(!friendly_error(&refused("INVALID_STAY_DATES")).is_empty());
+        assert!(friendly_error(cx, &refused("LISTING_UNAVAILABLE")).contains("no longer taking"));
+        assert!(friendly_error(cx, &anyhow::anyhow!("boom")).contains("try again"));
+        assert!(!friendly_error(cx, &refused("INVALID_STAY_DATES")).is_empty());
+    }
+
+    #[test]
+    fn enquiry_pages_refusals_are_translated() {
+        let cx = &crate::l10n::test_cx("fr");
+        for err in [
+            refused("OWN_LISTING"),
+            refused("LISTING_UNAVAILABLE"),
+            refused("SOMETHING_NEW"),
+            anyhow::anyhow!("boom"),
+        ] {
+            let text = friendly_error(cx, &err);
+            assert!(!text.is_empty());
+            assert!(!text.contains("raw"), "{text}");
+            assert!(!text.contains("Please"), "{text}");
+        }
     }
 
     #[test]
@@ -540,9 +571,9 @@ mod enquiry_pages {
             host_estimate: None,
         };
         assert_eq!(
-            request_from_enquiry_href("sea-grape", &enquiry),
+            request_from_enquiry_href(&crate::l10n::test_cx("es"), "sea-grape", &enquiry),
             format!(
-                "/checkout/sea-grape?check_in=2030-08-01&check_out=2030-08-04&guests=6&enquiry_id={}",
+                "/es/checkout/sea-grape?check_in=2030-08-01&check_out=2030-08-04&guests=6&enquiry_id={}",
                 Uuid::nil()
             )
         );
@@ -555,16 +586,75 @@ mod topic_tests {
 
     #[test]
     fn a_topic_starts_the_message() {
+        let cx = &crate::l10n::test_cx("en");
         assert_eq!(
-            topic_message(Some(" Airport transfer ")),
+            topic_message(cx, Some(" Airport transfer ")),
             "I'd like to arrange: Airport transfer."
         );
-        assert_eq!(topic_message(Some("  ")), "");
-        assert_eq!(topic_message(None), "");
+        assert_eq!(topic_message(cx, Some("  ")), "");
+        assert_eq!(topic_message(cx, None), "");
         let long = "x".repeat(200);
         assert_eq!(
-            topic_message(Some(&long)).chars().count(),
+            topic_message(cx, Some(&long)).chars().count(),
             "I'd like to arrange: .".len() + 80
         );
+        let es = &crate::l10n::test_cx("es");
+        assert_eq!(
+            topic_message(es, Some("Chef")),
+            "Me gustaría organizar: Chef."
+        );
+    }
+
+    /// The enquiry form under `/es` posts to its prefixed route.
+    #[tokio::test]
+    async fn the_enquiry_form_speaks_spanish() -> std::result::Result<(), Box<dyn std::error::Error>>
+    {
+        use super::{ListingDetails, enquiry_form};
+        use topcoat::view::{ViewExt, view};
+        let cx = &crate::l10n::test_cx("es");
+        let details: ListingDetails = serde_json::from_value(serde_json::json!({
+            "listing": {
+                "id": "0190a0a0-0000-7000-8000-000000000001",
+                "user_id": "0190a0a0-0000-7000-8000-000000000002",
+                "name": "Villa Azure",
+                "description": "Sea views.",
+                "listing_structure": "Villa",
+                "country": "Jamaica",
+                "city": "Negril",
+                "is_active": true,
+                "added_at": "2026-01-01T00:00:00Z",
+                "max_guests": 6, "bedrooms": 3, "beds": 4,
+                "full_bathrooms": 2, "half_bathrooms": 1,
+                "price_per_night": "450.00",
+                "base_currency": "USD", "slug": "villa-azure",
+                "minimum_stay": 2, "days_between_bookings": 0
+            },
+            "images": []
+        }))
+        .map_err(|e| format!("fixture: {e}"))?;
+        let html = view! {
+            enquiry_form(
+                details: details,
+                check_in: String::new(),
+                check_out: String::new(),
+                guests: 2,
+                message: String::new(),
+                error: None
+            )
+        }
+        .first()
+        .await
+        .map_err(|e| format!("render failed: {e}"))?
+        .render(cx);
+        assert!(html.contains("Pregunta al anfitrión"), "{html}");
+        assert!(
+            html.contains(r#"action="/es/listings/villa-azure/enquire""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"href="/es/listings/villa-azure""#),
+            "{html}"
+        );
+        Ok(())
     }
 }

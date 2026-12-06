@@ -1217,7 +1217,7 @@ pub async fn checkout_submit(
     let repricing = form.intent == "apply_promo" || form.intent == "remove_promo";
     if !repricing && (form.intent == "request" || has_quote_req) {
         match place_request(cx, &ctx, &form, view_data.max_guests).await {
-            Ok(id) => return Err(see_other(format!("/requests/{id}")).into()), // l10n-later
+            Ok(id) => return Err(see_other(path(cx, &format!("/requests/{id}"))).into()),
             Err(message) => view_data.error = Some(message),
         }
     } else if !repricing && form.intent.is_empty() {
