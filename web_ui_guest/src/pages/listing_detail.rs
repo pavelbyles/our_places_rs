@@ -95,8 +95,8 @@ async fn calendar_props(
     }
 }
 
-fn checkout_href(slug: &str, q: &StayQuery, currency: Option<&str>) -> String {
-    let mut href = format!("/checkout/{slug}");
+fn checkout_href(cx: &Cx, slug: &str, q: &StayQuery, currency: Option<&str>) -> String {
+    let mut href = crate::l10n::path(cx, &format!("/checkout/{slug}"));
     if let Some((a, b)) = stay_dates(q) {
         href.push_str(&format!("?check_in={a}&check_out={b}"));
         if let Some(g) = q.guests {
@@ -111,7 +111,7 @@ fn checkout_href(slug: &str, q: &StayQuery, currency: Option<&str>) -> String {
 
 /// The enquiry form's URL, keeping the stay chosen so far.
 fn enquire_href(slug: &str, q: &StayQuery) -> String {
-    let mut href = format!("/listings/{slug}/enquire");
+    let mut href = format!("/listings/{slug}/enquire"); // l10n-later
     if let Some((a, b)) = stay_dates(q) {
         href.push_str(&format!("?check_in={a}&check_out={b}"));
         if let Some(g) = q.guests {
@@ -229,11 +229,13 @@ async fn load(cx: &Cx, slug: &str) -> Result<Loaded> {
     Ok(loaded)
 }
 
-/// The listing's canonical URL, from its slug: a listing also answers at
-/// `/listings/<uuid>`, which must not compete with the slug URL (spec 102
-/// D10). `None` only without a configured origin (never in a running portal).
+/// The listing's canonical URL, from its slug, under the page's language
+/// (spec 108 FR-17): a listing also answers at `/listings/<uuid>`, which must
+/// not compete with the slug URL (spec 102 D10). `None` only without a
+/// configured origin (never in a running portal).
 pub fn listing_canonical(cx: &Cx, listing: &ListingResponse) -> Option<String> {
-    try_base_url(cx).map(|base| base.join(&format!("/listings/{}", listing.slug)))
+    let path = crate::l10n::path(cx, &format!("/listings/{}", listing.slug));
+    try_base_url(cx).map(|base| base.join(&path))
 }
 
 /// The listing's `VacationRental` JSON-LD (spec 102 §1.4), identified by
@@ -322,7 +324,7 @@ pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
     let reviews: Vec<ReviewResponse> = reviews.unwrap_or_default();
     let default_guests = guests_or_default(q.guests);
     let quote_url = crate::l10n::path(cx, &format!("/listings/{}/quote", details.listing.slug));
-    let checkout = checkout_href(&details.listing.slug, &q, currency.as_deref());
+    let checkout = checkout_href(cx, &details.listing.slug, &q, currency.as_deref());
     let enquire = enquire_href(&details.listing.slug, &q);
     let breakdown = initial_breakdown(cx, &details, &q, currency.as_deref()).await;
     Ok(view! {
@@ -378,7 +380,7 @@ pub async fn listing_quote(cx: &Cx) -> Result<impl View> {
     } = load(cx, slug).await?.clone();
     let q = stay_query(cx);
     let breakdown = initial_breakdown(cx, &details, &q, currency.as_deref()).await;
-    let href = checkout_href(&details.listing.slug, &q, currency.as_deref());
+    let href = checkout_href(cx, &details.listing.slug, &q, currency.as_deref());
     let slug = details.listing.slug.clone();
     let mode = details.listing.booking_mode;
     let enquire = enquire_href(&slug, &q);

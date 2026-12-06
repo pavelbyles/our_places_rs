@@ -104,7 +104,7 @@ async fn preview_quote(
             .preview_listing_quote(listing_id, check_in, check_out, guests, &jwt)
             .await
             .map(|resp| breakdown(&resp))
-            .map_err(|e| NoQuote::from_error(&e, &listing_id)),
+            .map_err(|e| NoQuote::from_error(cx, &e, &listing_id)),
     )
 }
 

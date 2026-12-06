@@ -103,7 +103,7 @@ pub async fn quote_panel(
     let (label, note) = booking_cta(cx, mode);
     let (breakdown, no_quote) = match quote {
         Some(Ok(b)) => (Some(b), None),
-        Some(Err(why)) => (None, Some(why.message())),
+        Some(Err(why)) => (None, Some(why.message(cx))),
         None => (None, None),
     };
     Ok(view! {

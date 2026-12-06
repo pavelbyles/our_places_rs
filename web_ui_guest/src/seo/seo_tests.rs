@@ -132,7 +132,7 @@ fn every_guarded_guest_page_is_disallowed() {
         "{guarded:?}"
     );
     assert!(
-        guarded.iter().any(|p| p.starts_with("/checkout/")),
+        guarded.iter().any(|p| p.starts_with("/{locale}/checkout/")),
         "{guarded:?}"
     );
     for path in &guarded {

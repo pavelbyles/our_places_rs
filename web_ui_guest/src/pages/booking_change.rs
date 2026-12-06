@@ -138,7 +138,7 @@ struct NewAddonFormRow {
     id: String,
     name: String,
     description: String,
-    unit_label: &'static str,
+    unit_label: String,
     price_display: String,
     is_quote_on_request: bool,
     selected: bool,
@@ -160,6 +160,7 @@ struct QuotedLineDisplay {
 }
 
 fn quoted_lines_for_change(
+    cx: &Cx,
     change: &ReservationChangeRequestResponse,
     listing_addons: &[ListingAddonDto],
 ) -> Vec<QuotedLineDisplay> {
@@ -172,7 +173,7 @@ fn quoted_lines_for_change(
                 "{} (×{} {})",
                 a.name,
                 a.quantity,
-                pricing_unit_label(a.pricing_unit)
+                pricing_unit_label(cx, a.pricing_unit)
             ),
             detail: format!(
                 "{} unit · {} subtotal (+ {} GCT)",
@@ -222,7 +223,7 @@ pub async fn active_change_banner(
     let quote_expires = change
         .quote_expires_at
         .map(|ts| ts.format("%a %-d %b %Y, %H:%M UTC").to_string());
-    let lines = quoted_lines_for_change(&change, &listing_addons);
+    let lines = quoted_lines_for_change(cx, &change, &listing_addons);
     let response_note = change
         .response_note
         .as_deref()
@@ -376,6 +377,7 @@ pub async fn active_change_banner(
 }
 
 fn build_existing_rows(
+    cx: &Cx,
     booking: &BookingResponse,
     listing_addons: &[ListingAddonDto],
     fields: &BTreeMap<String, String>,
@@ -404,7 +406,7 @@ fn build_existing_rows(
                 meta: format!(
                     "Qty {} · {}",
                     a.quantity,
-                    pricing_unit_label(a.pricing_unit)
+                    pricing_unit_label(cx, a.pricing_unit)
                 ),
                 price_label: money(&booking.currency, a.line_subtotal),
                 removed,
@@ -416,6 +418,7 @@ fn build_existing_rows(
 }
 
 fn build_new_addon_rows(
+    cx: &Cx,
     booking: &BookingResponse,
     listing_addons: &[ListingAddonDto],
     fields: &BTreeMap<String, String>,
@@ -451,7 +454,7 @@ fn build_new_addon_rows(
             } else {
                 a.unit_price.map_or_else(
                     || "Quote on request".to_string(),
-                    |p| converted_addon_price(p, fx_rate, &booking.currency),
+                    |p| converted_addon_price(cx, p, fx_rate, &booking.currency),
                 )
             };
             let (expected_unit_price, expected_is_taxable) = if is_quote {
@@ -473,7 +476,7 @@ fn build_new_addon_rows(
                 id: id_str,
                 name: a.name.clone(),
                 description: a.description.clone(),
-                unit_label: pricing_unit_label(a.pricing_unit),
+                unit_label: pricing_unit_label(cx, a.pricing_unit),
                 price_display,
                 is_quote_on_request: is_quote,
                 selected,
@@ -526,8 +529,8 @@ async fn change_page(
         .unwrap_or(booking.metadata.num_infants)
         .to_string();
     let pets = form.pets.unwrap_or(booking.metadata.num_pets).to_string();
-    let existing_rows = build_existing_rows(&booking, &listing_addons, &form.fields);
-    let new_addon_rows = build_new_addon_rows(&booking, &listing_addons, &form.fields);
+    let existing_rows = build_existing_rows(cx, &booking, &listing_addons, &form.fields);
+    let new_addon_rows = build_new_addon_rows(cx, &booking, &listing_addons, &form.fields);
     let listing_addons_for_banner = listing_addons;
     Ok(view! {
         <div class="mx-auto max-w-2xl space-y-6">
@@ -960,7 +963,7 @@ async fn quote_preview(
                         "{} (×{} {})",
                         a.name,
                         a.quantity,
-                        pricing_unit_label(a.pricing_unit)
+                        pricing_unit_label(cx, a.pricing_unit)
                     ),
                     amount: money(&q.currency, a.line_subtotal),
                 })
@@ -1032,10 +1035,11 @@ async fn quote_preview(
     })
 }
 
-fn change_call_error(err: &UserCallError, fallback: &str) -> String {
+fn change_call_error(cx: &Cx, err: &UserCallError, fallback: &str) -> String {
     match err {
-        UserCallError::Api(rejection) => addon_error_message(&rejection.code)
-            .map_or_else(|| rejection.message.clone(), str::to_string),
+        UserCallError::Api(rejection) => {
+            addon_error_message(cx, &rejection.code).unwrap_or_else(|| rejection.message.clone())
+        }
         _ => fallback.to_string(),
     }
 }
@@ -1078,6 +1082,7 @@ pub async fn change_quote(
                     (
                         None,
                         Some(change_call_error(
+                            cx,
                             &e,
                             "Those terms can't be quoted. Check availability, add-on rules, and stay limits.",
                         )),
@@ -1129,6 +1134,7 @@ pub async fn create_change_request(
                 Err(e) => {
                     tracing::info!("change request rejected: {e}");
                     change_call_error(
+                        cx,
                         &e,
                         "We couldn't submit that change. Check availability, add-on rules, and stay limits.",
                     )

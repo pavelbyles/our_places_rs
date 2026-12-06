@@ -113,6 +113,7 @@ struct RequestedAddonDisplay {
 }
 
 fn build_requested_addon_displays(
+    cx: &Cx,
     requested_addons: &[RequestedAddonSnapshot],
     priced_addons: &[AddonLineCalculation],
     currency: &str,
@@ -148,7 +149,7 @@ fn build_requested_addon_displays(
                 meta: format!(
                     "Qty {} · {}",
                     req.quantity,
-                    pricing_unit_label(req.pricing_unit)
+                    pricing_unit_label(cx, req.pricing_unit)
                 ),
                 status_label,
                 price_label,
@@ -179,6 +180,7 @@ pub async fn requested_addons_section(
 ) -> Result<impl View> {
     let _ = cx;
     let rows = build_requested_addon_displays(
+        cx,
         &requested_addons,
         &priced_addons,
         &currency,

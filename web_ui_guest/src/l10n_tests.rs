@@ -399,7 +399,6 @@ const GUEST_SEGMENTS: [&str; 15] = [
 const NOT_YET_LOCALIZED: &[&str] = &[
     "src/pages/booking_change.rs",
     "src/pages/bookings.rs",
-    "src/pages/checkout.rs",
     "src/pages/documents.rs",
     "src/pages/enquiries.rs",
     "src/pages/messages.rs",
@@ -444,11 +443,40 @@ fn production_source(path: &Path) -> String {
     if name.ends_with("_tests.rs") || name == "tests.rs" {
         return String::new();
     }
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    match text.find("#[cfg(test)]") {
-        Some(at) => text[..at].to_string(),
-        None => text,
+    without_tests(&std::fs::read_to_string(path).unwrap_or_default())
+}
+
+/// `text` up to its first inline `#[cfg(test)]` item (`mod tests { … }`).
+/// A `#[cfg(test)] mod x;` declaration, which may come first in a file,
+/// is dropped and the scan carries on past it.
+fn without_tests(text: &str) -> String {
+    let mut kept = Vec::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.trim() != "#[cfg(test)]" {
+            kept.push(line);
+            continue;
+        }
+        // Skip the item's other attributes (`#[path = …]`).
+        while lines
+            .next_if(|l| l.trim_start().starts_with("#["))
+            .is_some()
+        {}
+        match lines.next() {
+            Some(decl) if decl.trim_end().ends_with(';') => {}
+            _ => break,
+        }
     }
+    kept.join("\n")
+}
+
+#[test]
+fn the_scan_reads_past_test_module_declarations() {
+    let src = "#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod x_tests;\nlet a = 1;\n#[cfg(test)]\nmod tests {\n    let b = 2;\n}\n";
+    let kept = without_tests(src);
+    assert!(kept.contains("let a = 1;"), "{kept}");
+    assert!(!kept.contains("let b = 2;"), "{kept}");
+    assert!(!kept.contains("mod x_tests"), "{kept}");
 }
 
 /// `(line number, line)` for each line with an unprefixed guest URL literal.
@@ -464,6 +492,9 @@ fn unprefixed_urls(source: &str) -> Vec<(usize, String)> {
                 && !line.contains("calendar.ics")
                 // A deliberate unprefixed URL, left for the entry redirect.
                 && !line.contains("// l10n-allow")
+                // A link to a page not yet under `/{locale}` (checked by
+                // `deferred_links_point_at_pages_not_yet_localized`).
+                && !line.contains("// l10n-later")
         })
         .filter(|(_, line)| {
             line.match_indices("\"/").any(|(at, _)| {
@@ -908,4 +939,65 @@ async fn signed_out_guests_are_sent_to_sign_in_in_their_language()
         res.status()
     );
     Ok(())
+}
+
+/// A `// l10n-later` link points at a page that has not moved under
+/// `/{locale}` yet. Once it has, the marker must go and the link be
+/// prefixed: this fails until it is.
+#[test]
+fn deferred_links_point_at_pages_not_yet_localized() {
+    let localized: Vec<String> = route_paths()
+        .into_iter()
+        .filter_map(|p| p.strip_prefix("/{locale}/").map(str::to_string))
+        .collect();
+    let mut stale = Vec::new();
+    let mut found = 0;
+    for (name, path) in scanned_files() {
+        for line in production_source(&path).lines() {
+            if !line.contains("// l10n-later") {
+                continue;
+            }
+            found += 1;
+            let Some(at) = line.find("\"/") else {
+                stale.push(format!("{name}: no URL on: {}", line.trim()));
+                continue;
+            };
+            let target: String = line[at + 2..]
+                .chars()
+                .take_while(|c| !matches!(c, '"' | '?'))
+                .collect();
+            if localized.iter().any(|route| route_matches(route, &target)) {
+                stale.push(format!("{name}: {}", line.trim()));
+            }
+        }
+    }
+    assert!(found > 0 || stale.is_empty());
+    assert!(
+        stale.is_empty(),
+        "these pages are localized now; prefix the links and drop `// l10n-later`:\n{}",
+        stale.join("\n")
+    );
+}
+
+/// Whether `route` (`listings/{slug}/enquire`) matches `target`
+/// (`listings/{slug}/enquire`, `requests/{id}`), segment by segment.
+fn route_matches(route: &str, target: &str) -> bool {
+    let route: Vec<&str> = route.split('/').collect();
+    let target: Vec<&str> = target.split('/').collect();
+    route.len() == target.len()
+        && route
+            .iter()
+            .zip(&target)
+            .all(|(a, b)| a == b || a.starts_with('{') || b.starts_with('{'))
+}
+
+#[test]
+fn deferred_link_targets_match_routes_by_segment() {
+    assert!(route_matches("requests/{id}", "requests/{id}"));
+    assert!(route_matches(
+        "listings/{slug}/enquire",
+        "listings/{slug}/enquire"
+    ));
+    assert!(!route_matches("listings/{slug}", "listings/{slug}/enquire"));
+    assert!(!route_matches("bookings/{id}", "bookings"));
 }

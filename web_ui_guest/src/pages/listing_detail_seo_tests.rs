@@ -240,7 +240,9 @@ async fn listing_metadata_shares_one_api_call_with_the_page() {
         "{html}"
     );
     assert!(
-        html.contains(r#"<link rel="canonical" href="https://ourplaces.io/listings/villa-azure">"#),
+        html.contains(
+            r#"<link rel="canonical" href="https://ourplaces.io/en/listings/villa-azure">"#
+        ),
         "{html}"
     );
     assert!(
@@ -270,7 +272,9 @@ async fn a_uuid_url_declares_the_slug_canonical() {
     let (status, html) = get(&api, id).await;
     assert_eq!(status, 200, "{html}");
     assert!(
-        html.contains(r#"<link rel="canonical" href="https://ourplaces.io/listings/villa-azure">"#),
+        html.contains(
+            r#"<link rel="canonical" href="https://ourplaces.io/en/listings/villa-azure">"#
+        ),
         "{html}"
     );
     assert!(!html.contains(&format!("listings/{id}\"")), "{html}");
@@ -332,7 +336,7 @@ async fn structured_data_is_rendered_once_with_the_canonical_url() {
     assert_eq!(status, 200, "{html}");
     let ld = structured_data(&html);
     assert_eq!(ld["@type"], "VacationRental");
-    assert_eq!(ld["url"], "https://ourplaces.io/listings/villa-azure");
+    assert_eq!(ld["url"], "https://ourplaces.io/en/listings/villa-azure");
     assert_eq!(ld["description"], "Sea views & a private pool.");
 }
 
@@ -350,9 +354,9 @@ async fn structured_data_on_a_uuid_url_uses_the_slug_canonical() {
         .await;
     let (_, html) = get(&api, id).await;
     let ld = structured_data(&html);
-    assert_eq!(ld["url"], "https://ourplaces.io/listings/villa-azure");
+    assert_eq!(ld["url"], "https://ourplaces.io/en/listings/villa-azure");
     assert_eq!(
         ld["@id"],
-        "https://ourplaces.io/listings/villa-azure#rental"
+        "https://ourplaces.io/en/listings/villa-azure#rental"
     );
 }

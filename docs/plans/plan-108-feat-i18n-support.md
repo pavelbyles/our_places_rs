@@ -239,12 +239,40 @@ Every task in this phase also has to:
       Task 20 keeps the sitemap, canonical and titles.
     - The page titles (`titles::SIGN_IN`, `REGISTER`) are still English; they are translated in Task 20.
 
-- [ ] **Task 12: Checkout, quote and add-ons**
+- [x] **Task 12: Checkout, quote and add-ons**
   - **Scope:** M
   - **Files Touched:** `pages/checkout.rs`, `quote.rs`, `addons.rs`, `web_ui_common/src/components/{domain/price_breakdown,steps}.rs`, `.ftl` × 3
-  - **Acceptance Criteria:** [ ] All checkout POST and HTMX targets are prefixed. [ ] **The breakdown amounts are value-identical across en/es/fr** (parsed-back test). [ ] API error codes go through `api_error_message`. [ ] The hold and pricing calls are unchanged (the wiremock request bodies are identical across locales).
+  - **Acceptance Criteria:** [x] All checkout POST and HTMX targets are prefixed. [x] **The breakdown amounts are value-identical across en/es/fr** (parsed-back test). [x] API error codes go through `api_error_message`. [x] The hold and pricing calls are unchanged (the wiremock request bodies are identical across locales).
   - **Verification Command:** `cargo test -p web_ui_guest checkout && cargo test -p web_ui_guest quote && cargo test -p web_ui_guest addons`
   - **Dependencies:** Tasks 6, 7 and 8
+  - **As built:**
+    - Routes moved: `/{locale}/checkout/{slug}` (GET and POST) and `/quote`. The form action, the HTMX quote URL and the login return URL are all prefixed. The listing page's "Book" link and the listing canonical are now prefixed too; the canonical was pulled forward from Task 20.
+    - The legacy `/checkout-{jmd,eur,gbp,cad}/{id}` routes still 301 to bare `/checkout/…`, marked `// l10n-allow`; the entry redirect adds the language.
+    - `price_breakdown` (web_ui_common):
+      - every amount goes through `format_money(active, …, Item)`;
+      - labels come from `breakdown.ftl`, with a plural for nights;
+      - it gained `#[default]` props `addons`, `addons_subtotal` and `pending_addons`, so the guest's `guest_price_breakdown` now only delegates to it;
+      - if a currency cannot be formatted, the panel shows `breakdown-unavailable` and no figure at all.
+    - **Admin side effect:** the admin request pages and the listing preview share this panel, so they now show the FR-12 `en` format (`US$…`) instead of `common::money`'s `USD $…`. Flagged for review.
+    - `NoQuote::message(cx)` and `NoQuote::from_error(cx, …)`. A refusal is translated when the `NoQuote` is built:
+      - `stay_refusal_text` shows the API message in `en`, and the translated text for the code in `es`/`fr`;
+      - `common::availability::stay_refusal_in_error` returns `(code, message)`.
+    - FR-19:
+      - `l10n::error_text` now maps `DATE_UNAVAILABLE`, `LISTING_UNAVAILABLE`, `CURRENCY_INACTIVE` and `UNAUTHORIZED`, plus every `RequestRefusal`;
+      - new `request_refusal_text` and `promo_refusal_text` cover every `RequestRefusal` and `PromoRefusal` variant;
+      - add-on codes go through `addon_error_message(cx, …)`.
+
+      The plan's `api_error_message(cx, &ApiError)` is `error_text(cx, code, english)`.
+    - Add-on helpers take `cx`: `pricing_unit_label` delegates to `listing_addon_unit_label`, and `converted_addon_price` uses `format_money` (a translated "Price unavailable", never a figure). Bookings, requests and booking_change got only these signature changes; their own strings follow in Tasks 13, 14 and 16b.
+    - Arrival times: the `<option>` value stays the English `ARRIVAL_TIMES` entry, which is stored for the host; the visible label is translated.
+    - Scan improvements:
+      - `// l10n-later` marks a link to a page not yet under `/{locale}`. The new test `deferred_links_point_at_pages_not_yet_localized` fails once the target route moves, so Tasks 13 and 16b must prefix those links: `/requests/{id}` and `/bookings?new_booking=true` in checkout, `/listings/{slug}/enquire` in listing_detail.
+      - `production_source` no longer stops at a `#[cfg(test)] mod x;` declaration or `use` line. Before, files that opened with one, such as `pages/listing_detail.rs`, went unscanned.
+    - Tests:
+      - `the_figures_are_the_same_in_every_language`: the digits parsed back from en, es and fr equal the `Decimal`'s;
+      - `the_hold_request_is_the_same_in_every_language`: the wiremock bodies from en and fr are identical, and the refusal is translated;
+      - French breakdown labels; an unknown currency shows no figures;
+      - money fixtures updated to FR-12 `en`.
 
 - [ ] **Task 13: Bookings (list, cancel, cancellation quote)**
   - **Scope:** M

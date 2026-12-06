@@ -99,6 +99,7 @@ struct BookingAddonLineView {
 }
 
 fn booking_addon_views(
+    cx: &Cx,
     addons: &[BookingAddonSnapshot],
     currency: &str,
 ) -> Vec<BookingAddonLineView> {
@@ -110,7 +111,7 @@ fn booking_addon_views(
             meta: format!(
                 "Qty {} · {}",
                 a.quantity,
-                pricing_unit_label(a.pricing_unit)
+                pricing_unit_label(cx, a.pricing_unit)
             ),
             service_date: a.service_date.map(|d| d.to_string()),
             guest_note: a
@@ -176,7 +177,7 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
     let is_confirmed = status == "confirmed";
     let is_pending = status == "pending";
     let has_receipt = is_confirmed || status == "completed";
-    let addon_rows = booking_addon_views(&b.addons, &b.currency);
+    let addon_rows = booking_addon_views(cx, &b.addons, &b.currency);
     let addons_subtotal =
         (b.addons_subtotal > Decimal::ZERO).then(|| money(&b.currency, b.addons_subtotal));
     let held_until = (b.created_at + Duration::hours(HOLD_HOURS))

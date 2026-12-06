@@ -7,26 +7,34 @@ use common::addon::{
     AddonDateMode, AddonPricingUnit, AddonValidationError, ListingAddonDto, SelectedAddonInput,
 };
 use rust_decimal::Decimal;
+use topcoat::context::Cx;
 use uuid::Uuid;
-use web_ui_common::components::domain::price_breakdown::money;
+use web_ui_common::components::domain::listing_detail::listing_addon_unit_label;
+use web_ui_common::l10n::money::{MoneyStyle, format_money};
+use web_ui_common::l10n::plain;
 
-/// Human-readable pricing unit label shown across guest portal views.
-pub fn pricing_unit_label(unit: AddonPricingUnit) -> &'static str {
-    match unit {
-        AddonPricingUnit::PerStay => "per stay",
-        AddonPricingUnit::PerNight => "per night",
-        AddonPricingUnit::PerPerson => "per guest",
-        AddonPricingUnit::PerPersonPerNight => "per guest / night",
-        AddonPricingUnit::PerTrip => "per trip",
-        AddonPricingUnit::QuoteOnRequest => "Quote on request",
-    }
+use crate::l10n::{active, t};
+
+/// The pricing unit as guests read it ("per night", "por noche").
+pub fn pricing_unit_label(cx: &Cx, unit: AddonPricingUnit) -> String {
+    listing_addon_unit_label(cx, unit)
 }
 
 /// Converts a listing-currency add-on unit price using `fx_rate` (rounded to
-/// 2 decimal places) and formats it in `currency`.
-pub fn converted_addon_price(unit_price: Decimal, fx_rate: Decimal, currency: &str) -> String {
+/// 2 decimal places) and formats it in `currency` for the request's language.
+/// A currency that cannot be formatted shows a translated "price unavailable",
+/// never a guessed figure.
+pub fn converted_addon_price(
+    cx: &Cx,
+    unit_price: Decimal,
+    fx_rate: Decimal,
+    currency: &str,
+) -> String {
     let converted = (unit_price * fx_rate).round_dp(2);
-    money(currency, converted)
+    format_money(active(cx), currency, converted, MoneyStyle::Item).unwrap_or_else(|error| {
+        tracing::error!(currency, %error, "add-on price could not be formatted");
+        plain(cx, t!(addon_price_unavailable))
+    })
 }
 
 /// Parses selected add-ons from flattened form fields (`addon_selected_<id>`,
@@ -140,36 +148,35 @@ pub fn quote_on_request_names(
         .collect()
 }
 
-/// Maps backend add-on API error codes to guest-friendly copy.
-pub fn addon_error_message(code_or_text: &str) -> Option<&'static str> {
-    if code_or_text.contains("ADDON_CHANGED") {
-        Some(
-            "One or more add-on prices or tax settings changed. Please review the updated quote and try again.",
-        )
+/// Maps backend add-on API error codes to guest-friendly copy in the
+/// request's language.
+pub fn addon_error_message(cx: &Cx, code_or_text: &str) -> Option<String> {
+    let text = if code_or_text.contains("ADDON_CHANGED") {
+        t!(addon_error_changed)
     } else if code_or_text.contains("ADDON_UNAVAILABLE") {
-        Some("One or more selected add-ons are no longer available for this property.")
+        t!(addon_error_unavailable)
     } else if code_or_text.contains("ADDON_QUOTE_REQUIRED") {
-        Some("One or more selected add-ons require a host quote. Please send a request to book.")
+        t!(addon_error_quote_required)
     } else if code_or_text.contains("INVALID_ADDON_QUANTITY") {
-        Some("Please choose a valid quantity within each add-on's allowed range.")
+        t!(addon_error_quantity)
     } else if code_or_text.contains("INVALID_ADDON_SERVICE_DATE") {
-        Some(
-            "Each add-on service date must fall between check-in and check-out (and is required where marked).",
-        )
+        t!(addon_error_service_date)
     } else if code_or_text.contains("INVALID_ADDON_NOTE") {
-        Some("Add-on notes must be 500 characters or fewer.")
+        t!(addon_error_note)
     } else if code_or_text.contains("DUPLICATE_ADDON") {
-        Some("Each add-on can only be selected once.")
+        t!(addon_error_duplicate)
     } else if code_or_text.contains("ADDON_AMOUNT_OVERFLOW") {
-        Some("The selected add-on total exceeds supported limits.")
+        t!(addon_error_overflow)
     } else {
-        None
-    }
+        return None;
+    };
+    Some(plain(cx, text))
 }
 
 /// Formats an [`AddonValidationError`] into guest-friendly copy.
-pub fn addon_validation_message(err: &AddonValidationError) -> String {
-    addon_error_message(err.code()).map_or_else(|| err.to_string(), str::to_string)
+pub fn addon_validation_message(cx: &Cx, err: &AddonValidationError) -> String {
+    addon_error_message(cx, err.code())
+        .unwrap_or_else(|| crate::l10n::error_text(cx, Some(err.code()), &err.to_string()))
 }
 
 /// Looks up a submitted form string for an add-on by field prefix and UUID.
@@ -207,32 +214,62 @@ mod tests {
         }
     }
 
+    fn cx(code: &str) -> topcoat::context::Cx {
+        match code {
+            "es" => topcoat::context::Cx::new().with(topcoat::l10n::locale!("es")),
+            "fr" => topcoat::context::Cx::new().with(topcoat::l10n::locale!("fr")),
+            _ => topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+        }
+    }
+
     #[test]
     fn pricing_unit_labels_match_guest_copy() {
-        assert_eq!(pricing_unit_label(AddonPricingUnit::PerStay), "per stay");
-        assert_eq!(pricing_unit_label(AddonPricingUnit::PerNight), "per night");
-        assert_eq!(pricing_unit_label(AddonPricingUnit::PerPerson), "per guest");
+        let en = cx("en");
+        let label = |unit| pricing_unit_label(&en, unit);
+        assert_eq!(label(AddonPricingUnit::PerStay), "per stay");
+        assert_eq!(label(AddonPricingUnit::PerNight), "per night");
+        assert_eq!(label(AddonPricingUnit::PerPerson), "per guest");
         assert_eq!(
-            pricing_unit_label(AddonPricingUnit::PerPersonPerNight),
+            label(AddonPricingUnit::PerPersonPerNight),
             "per guest / night"
         );
-        assert_eq!(pricing_unit_label(AddonPricingUnit::PerTrip), "per trip");
+        assert_eq!(label(AddonPricingUnit::PerTrip), "per trip");
+        assert_eq!(label(AddonPricingUnit::QuoteOnRequest), "Quote on request");
         assert_eq!(
-            pricing_unit_label(AddonPricingUnit::QuoteOnRequest),
-            "Quote on request"
+            pricing_unit_label(&cx("es"), AddonPricingUnit::PerNight),
+            "por noche"
         );
     }
 
     #[test]
     fn converted_price_rounds_and_formats_in_currency() {
         assert_eq!(
-            converted_addon_price(dec!(100.00), dec!(158.50), "JMD"),
-            "JMD $15,850.00"
+            converted_addon_price(&cx("en"), dec!(100.00), dec!(158.50), "JMD"),
+            "J$15,850.00"
         );
         assert_eq!(
-            converted_addon_price(dec!(125.00), dec!(1.00), "USD"),
-            "USD $125.00"
+            converted_addon_price(&cx("en"), dec!(125.00), dec!(1.00), "USD"),
+            "US$125.00"
         );
+        assert_eq!(
+            converted_addon_price(&cx("fr"), dec!(125.00), dec!(1.00), "USD"),
+            "125,00\u{a0}$US"
+        );
+    }
+
+    #[test]
+    fn an_unformattable_currency_shows_no_figure() {
+        let text = converted_addon_price(&cx("es"), dec!(125.00), dec!(1.00), "US");
+        assert_eq!(text, "Precio no disponible");
+    }
+
+    #[test]
+    fn addon_errors_are_translated_by_code() {
+        assert_eq!(
+            addon_error_message(&cx("fr"), "DUPLICATE_ADDON").as_deref(),
+            Some("Chaque service ne peut être choisi qu'une seule fois.")
+        );
+        assert!(addon_error_message(&cx("en"), "SOMETHING_ELSE").is_none());
     }
 
     #[test]

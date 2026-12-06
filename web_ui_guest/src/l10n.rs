@@ -7,7 +7,9 @@
 //! page, its layout and its components. Unprefixed URLs are sent to a
 //! prefixed one by [`crate::entry::EntryRedirect`].
 
+use common::booking_request::RequestRefusal;
 use common::locale::SupportedLocale;
+use common::promo::PromoRefusal;
 use topcoat::{
     Result,
     context::Cx,
@@ -62,7 +64,14 @@ pub fn path(cx: &Cx, path: &str) -> String {
 /// maps its own codes first. For any other code, English shows the API's
 /// own `english_detail` and the other languages show a generic message.
 pub fn error_text(cx: &Cx, code: Option<&str>, english_detail: &str) -> String {
+    if let Some(refusal) = code.and_then(RequestRefusal::from_code) {
+        return request_refusal_text(cx, refusal);
+    }
     let known = match code {
+        Some("DATE_UNAVAILABLE") => Some(t!(error_date_unavailable)),
+        Some("LISTING_UNAVAILABLE") => Some(t!(error_listing_unavailable)),
+        Some("CURRENCY_INACTIVE") => Some(t!(error_currency_inactive)),
+        Some("UNAUTHORIZED" | "HTTP_401") => Some(t!(error_session_expired)),
         Some("HTTP_503" | "SERVICE_UNAVAILABLE") => Some(t!(error_unavailable)),
         Some("HTTP_429" | "RATE_LIMITED") => Some(t!(error_rate_limited)),
         Some("FX_RATE_UNAVAILABLE") => Some(t!(error_fx_unavailable)),
@@ -76,4 +85,49 @@ pub fn error_text(cx: &Cx, code: Option<&str>, english_detail: &str) -> String {
             strip_isolation(&t!(error_generic).resolve(cx))
         }
     }
+}
+
+/// Why a request to book, or a host's quote, was refused, in the request's
+/// language (the `common` messages are the English source).
+pub fn request_refusal_text(cx: &Cx, refusal: RequestRefusal) -> String {
+    let text = match refusal {
+        RequestRefusal::BookingModeNotAllowed => t!(refusal_booking_mode),
+        RequestRefusal::RequestAlreadyLive => t!(refusal_request_live),
+        RequestRefusal::RequestNotOpen => t!(refusal_request_not_open),
+        RequestRefusal::RequestExpired => t!(refusal_request_expired),
+        RequestRefusal::QuoteExpired => t!(refusal_quote_expired),
+        RequestRefusal::QuoteSuperseded => t!(refusal_quote_superseded),
+        RequestRefusal::InvalidQuotePrice => t!(refusal_invalid_quote_price),
+        RequestRefusal::RequestWindowTooShort => t!(refusal_window_too_short),
+        RequestRefusal::DeclineNoteRequired => t!(refusal_decline_note),
+        RequestRefusal::OwnListing => t!(refusal_own_listing),
+        RequestRefusal::NotParty => t!(refusal_not_party),
+    };
+    strip_isolation(&text.resolve(cx))
+}
+
+/// Why a promo code was not applied, in the request's language.
+pub fn promo_refusal_text(cx: &Cx, refusal: PromoRefusal) -> String {
+    let text = match refusal {
+        PromoRefusal::NotFound => t!(promo_not_found),
+        PromoRefusal::Deactivated => t!(promo_deactivated),
+        PromoRefusal::NotYetValid => t!(promo_not_yet_valid),
+        PromoRefusal::Expired => t!(promo_expired),
+        PromoRefusal::ListingNotEligible => t!(promo_listing_not_eligible),
+        PromoRefusal::FxRateUnavailable => t!(promo_fx_unavailable),
+        PromoRefusal::MinNightsNotMet => t!(promo_min_nights),
+        PromoRefusal::StayDatesNotEligible => t!(promo_dates_not_eligible),
+        PromoRefusal::MinValueNotMet => t!(promo_min_value),
+        PromoRefusal::UsageLimitReached => t!(promo_usage_limit),
+        PromoRefusal::GuestLimitReached => t!(promo_guest_limit),
+    };
+    strip_isolation(&text.resolve(cx))
+}
+
+/// A context in `code` (`"en"`, `"es"`, `"fr"`; anything else is English),
+/// for rendering in unit tests.
+#[cfg(test)]
+pub(crate) fn test_cx(code: &str) -> Cx {
+    let locale = code.parse::<SupportedLocale>().unwrap_or_default();
+    Cx::new().with(to_topcoat(locale))
 }
