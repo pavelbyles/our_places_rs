@@ -417,7 +417,7 @@ Every task in this phase also has to:
       - the banner, in fr on an en page;
       - the dismiss route, including its cookie attributes and a tampered `next`.
 
-- [ ] **Task 20: SEO for prefixed URLs (FR-16, FR-17)**
+- [x] **Task 20: SEO for prefixed URLs (FR-16, FR-17)**
   - **Scope:** M
   - **Description:**
     - The sitemap lists each page once per locale.
@@ -426,9 +426,21 @@ Every task in this phase also has to:
     - Canonical URLs are prefixed.
     - `titles::*` constants become Fluent keys through `Metadata::from_fn`. Update `seo_tests`, `sitemap_tests`, `page_titles_tests` and `vacation_rental_tests`.
   - **Files Touched:** `web_ui_guest/src/seo/{mod.rs,titles.rs,*_tests.rs}`, `web_ui_guest/src/pages/seo.rs`, `web_ui_common/src/security_headers.rs`, `web_ui_guest/src/main.rs`
-  - **Acceptance Criteria:** [ ] The sitemap has 3 × (static + listings) prefixed entries. [ ] `noindex` is set on `/es/bookings` and not on `/es/listings`. [ ] The canonical of `/fr/listings/x` is `{base}/fr/listings/x`. [ ] Titles are localized. [ ] A non-indexable site still returns `Disallow: /`.
+  - **Acceptance Criteria:** [x] The sitemap has 3 × (static + listings) prefixed entries. [x] `noindex` is set on `/es/bookings` and not on `/es/listings`. [x] The canonical of `/fr/listings/x` is `{base}/fr/listings/x`. [x] Titles are localized. [x] A non-indexable site still returns `Disallow: /`.
   - **Verification Command:** `cargo test -p web_ui_guest seo && cargo test -p web_ui_common security_headers`
   - **Dependencies:** Tasks 9–17
+  - **As built:**
+    - **Robots, `noindex`, canonical.**
+      - Robots and `noindex` were already split in Task 11 (`private_rules()`, owned `noindex_prefixes`).
+      - New test `private_rules_cover_every_language_but_not_content` (`/es/bookings` is private, `/es/listings` is not).
+      - The canonical follows the request path (`site_metadata`) or `listing_canonical`. New test: `/fr/listings/villa-azure`.
+    - **Sitemap.** `sitemap_for` lists every static, policy and listing path once per locale, language by language, with `lastmod` kept: 3 × (7 + N) entries. The root is `/{code}`.
+    - **Titles.**
+      - `titles::*` are `Title` values now. `titles::metadata(title)` maps each one to its own `async fn` passed to `Metadata::from_fn`, so the page attributes are unchanged.
+      - `titles::text(cx, title)` uses `titles.ftl` plus `page_title`.
+      - `site_metadata`'s default title and description come from `default_title_and_description(locale)` (common catalog, `resolve_in`, so a context with no locale still gets English).
+    - **URL scan.** The seo robots rules and path templates carry `// l10n-allow`, and `NOT_YET_LOCALIZED` is now empty (originally Task 21's job).
+    - Non-indexable `Disallow: /` is unchanged (existing test).
 
 ### Phase 5: Close-out
 

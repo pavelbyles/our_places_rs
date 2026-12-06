@@ -185,3 +185,53 @@ fn private_pages_are_disallowed_under_every_locale_and_bare() {
     assert!(!body.contains("/es/logout"), "{body}");
     assert!(!body.contains("/es/currency/"), "{body}");
 }
+
+/// Spec 108 FR-17: account pages are private in every language; content
+/// pages are not.
+#[test]
+fn private_rules_cover_every_language_but_not_content() {
+    use web_ui_common::security_headers::robots_rule_matches;
+    let rules = super::private_rules();
+    let private = |path: &str| rules.iter().any(|rule| robots_rule_matches(rule, path));
+    for path in [
+        "/es/bookings",
+        "/fr/profile",
+        "/en/checkout/villa",
+        "/es/listings/villa/enquire",
+        "/language/fr",
+        "/currency/USD",
+    ] {
+        assert!(private(path), "{path} must be private");
+    }
+    for path in ["/es/listings", "/fr/listings/villa", "/en", "/fr/terms"] {
+        assert!(!private(path), "{path} must be indexable");
+    }
+}
+
+/// Spec 108 FR-17: a listing's canonical URL is under the page's language.
+#[test]
+fn the_canonical_is_the_prefixed_url() -> Result<(), Box<dyn std::error::Error>> {
+    let base = topcoat::context::BaseUrl::new("https://ourplaces.io")?;
+    let cx = crate::l10n::test_cx("fr").with(base);
+    let listing: common::models::ListingResponse = serde_json::from_value(serde_json::json!({
+        "id": "0190a0a0-0000-7000-8000-000000000001",
+        "user_id": "0190a0a0-0000-7000-8000-000000000002",
+        "name": "Villa Azure",
+        "description": "Sea views.",
+        "listing_structure": "Villa",
+        "country": "Jamaica",
+        "city": "Negril",
+        "is_active": true,
+        "added_at": "2026-01-01T00:00:00Z",
+        "max_guests": 6, "bedrooms": 3, "beds": 4,
+        "full_bathrooms": 2, "half_bathrooms": 1,
+        "price_per_night": "450.00",
+        "base_currency": "USD", "slug": "villa-azure",
+        "minimum_stay": 2, "days_between_bookings": 0
+    }))?;
+    assert_eq!(
+        crate::pages::listing_detail::listing_canonical(&cx, &listing).as_deref(),
+        Some("https://ourplaces.io/fr/listings/villa-azure")
+    );
+    Ok(())
+}

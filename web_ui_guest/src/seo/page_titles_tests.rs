@@ -21,6 +21,7 @@ const PAGES: [(&str, &str, &str); 8] = [
 
 #[test]
 fn page_titles_end_with_the_site_name() {
+    let cx = &crate::l10n::test_cx("en");
     for (title, expected) in [
         (titles::LISTINGS, "Villas in Jamaica · Our Places"),
         (titles::ABOUT, "About Our Places · Our Places"),
@@ -31,8 +32,23 @@ fn page_titles_end_with_the_site_name() {
         (titles::SIGN_IN, "Sign in · Our Places"),
         (titles::REGISTER, "Register · Our Places"),
     ] {
-        assert_eq!(web_ui_common::site_config::page_title(title), expected);
+        assert_eq!(titles::text(cx, title), expected);
     }
+}
+
+/// Spec 108 FR-16: titles are in the page's language.
+#[test]
+fn page_titles_are_localized() {
+    let fr = &crate::l10n::test_cx("fr");
+    assert_eq!(
+        titles::text(fr, titles::LISTINGS),
+        "Villas en Jamaïque · Our Places"
+    );
+    let es = &crate::l10n::test_cx("es");
+    assert_eq!(
+        titles::text(es, titles::SIGN_IN),
+        "Iniciar sesión · Our Places"
+    );
 }
 
 #[test]

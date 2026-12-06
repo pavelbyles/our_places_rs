@@ -396,7 +396,7 @@ const GUEST_SEGMENTS: [&str; 15] = [
 
 /// Files not yet localized. Each page-group task removes its files; Task 21
 /// empties the list (spec 108 plan, "the scan test ratchets").
-const NOT_YET_LOCALIZED: &[&str] = &["src/seo/mod.rs"];
+const NOT_YET_LOCALIZED: &[&str] = &[];
 
 /// Guest-facing `web_ui_common` files the scan also covers.
 const COMMON_GUEST_FILES: [&str; 10] = [

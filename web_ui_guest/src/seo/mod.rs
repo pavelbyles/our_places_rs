@@ -25,17 +25,17 @@ pub const DISALLOW_ALL: &str = "User-agent: *\nDisallow: /\n";
 /// `*` matches any run of characters, and each rule is a prefix. Emitted
 /// once per locale (`/es/bookings`) by [`private_rules`].
 pub const LOCALIZED_PRIVATE: &[&str] = &[
-    "/checkout/",
-    "/bookings",
-    "/profile",
-    "/requests",
-    "/reviews/",
-    "/login",
-    "/register",
-    "/verify",
-    "/listings/*/quote",
-    "/listings/*/enquire",
-    "/listings/*/calendar",
+    "/checkout/",           // l10n-allow: robots rule
+    "/bookings",            // l10n-allow: robots rule
+    "/profile",             // l10n-allow: robots rule
+    "/requests",            // l10n-allow: robots rule
+    "/reviews/",            // l10n-allow: robots rule
+    "/login",               // l10n-allow: robots rule
+    "/register",            // l10n-allow: robots rule
+    "/verify",              // l10n-allow: robots rule
+    "/listings/*/quote",    // l10n-allow: robots rule
+    "/listings/*/enquire",  // l10n-allow: robots rule
+    "/listings/*/calendar", // l10n-allow: robots rule
 ];
 
 /// Private rules for routes that stay unprefixed: the currency and language
@@ -45,7 +45,7 @@ pub const UNPREFIXED_PRIVATE: &[&str] = &[
     "/currency/",
     "/language/",
     "/logout",
-    "/listings/*/calendar",
+    "/listings/*/calendar", // l10n-allow: robots rule
 ];
 
 /// Every private robots rule: the unprefixed ones, then each localized rule
@@ -155,7 +155,7 @@ pub const SITEMAP_PAGE_SIZE: u32 = 100;
 pub const SITEMAP_MAX_PAGES: u32 = 50;
 
 /// Public pages listed before the listings.
-const STATIC_PATHS: [&str; 3] = ["/", "/listings", "/about"];
+const STATIC_PATHS: [&str; 3] = ["/", "/listings", "/about"]; // l10n-allow: prefixed per locale below
 
 /// Why the sitemap could not be built.
 #[derive(Debug)]
@@ -220,18 +220,32 @@ pub async fn collect_listings(
 pub fn sitemap_for(mut listings: Vec<ListingResponse>) -> Sitemap {
     listings.sort_by(|a, b| a.slug.cmp(&b.slug));
     listings.dedup_by(|a, b| a.slug == b.slug);
-    let pages = STATIC_PATHS
+    // Every page once per language (spec 108 FR-17): `/en/…`, `/es/…`, `/fr/…`.
+    let pages: Vec<(String, Option<SystemTime>)> = STATIC_PATHS
         .into_iter()
         .chain(POLICY_PATHS)
-        .map(SitemapUrl::new);
-    let listings = listings.into_iter().map(|listing| {
-        let url = SitemapUrl::new(format!("/listings/{}", listing.slug));
-        match listing.last_modified_at {
-            Some(at) => url.last_modified(SystemTime::from(at)),
-            None => url,
-        }
-    });
-    Sitemap::new().urls(pages).urls(listings)
+        .map(|path| (path.to_string(), None))
+        .chain(listings.into_iter().map(|listing| {
+            (
+                format!("/listings/{}", listing.slug), // l10n-allow: prefixed per locale below
+                listing.last_modified_at.map(SystemTime::from),
+            )
+        }))
+        .collect();
+    let urls = common::locale::SupportedLocale::ALL
+        .into_iter()
+        .flat_map(|locale| {
+            let prefix = format!("/{locale}");
+            pages.iter().map(move |(path, modified)| {
+                let url = SitemapUrl::new(web_ui_common::l10n::localized(&prefix, path));
+                match modified {
+                    Some(at) => url.last_modified(*at),
+                    None => url,
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    Sitemap::new().urls(urls)
 }
 
 #[cfg(test)]

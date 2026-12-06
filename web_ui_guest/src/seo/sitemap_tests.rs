@@ -161,15 +161,29 @@ fn locs(xml: &str) -> Vec<String> {
     out
 }
 
-const STATIC_LOCS: [&str; 7] = [
-    "https://ourplaces.io/",
-    "https://ourplaces.io/listings",
-    "https://ourplaces.io/about",
-    "https://ourplaces.io/terms",
-    "https://ourplaces.io/cancellation-policy",
-    "https://ourplaces.io/privacy-policy",
-    "https://ourplaces.io/house-rules",
-];
+/// The static pages, once per language, as the sitemap lists them.
+fn static_locs() -> Vec<String> {
+    let paths = [
+        "",
+        "/listings",
+        "/about",
+        "/terms",
+        "/cancellation-policy",
+        "/privacy-policy",
+        "/house-rules",
+    ];
+    ["en", "es", "fr"]
+        .into_iter()
+        .flat_map(|code| {
+            paths
+                .into_iter()
+                .map(move |path| format!("https://ourplaces.io/{code}{path}"))
+        })
+        .collect()
+}
+
+/// How many static pages each language has.
+const STATIC_PER_LOCALE: usize = 7;
 
 #[tokio::test]
 async fn an_empty_site_lists_the_static_pages() {
@@ -188,7 +202,7 @@ async fn an_empty_site_lists_the_static_pages() {
             .body
             .contains("http://www.sitemaps.org/schemas/sitemap/0.9")
     );
-    assert_eq!(locs(&reply.body), STATIC_LOCS);
+    assert_eq!(locs(&reply.body), static_locs());
 }
 
 #[tokio::test]
@@ -202,28 +216,37 @@ async fn listings_are_absolute_sorted_deduplicated_and_dated() {
     mock_page(&api, 1, body, 1).await;
     let reply = get_sitemap(&api).await;
     assert_eq!(reply.status, 200, "{}", reply.body);
-    let found = locs(&reply.body);
+    let found: Vec<String> = locs(&reply.body)
+        .into_iter()
+        .filter(|loc| loc.contains("/listings/"))
+        .collect();
     assert_eq!(
-        &found[STATIC_LOCS.len()..],
+        found,
         [
-            "https://ourplaces.io/listings/villa-a",
-            "https://ourplaces.io/listings/villa-b"
+            "https://ourplaces.io/en/listings/villa-a",
+            "https://ourplaces.io/en/listings/villa-b",
+            "https://ourplaces.io/es/listings/villa-a",
+            "https://ourplaces.io/es/listings/villa-b",
+            "https://ourplaces.io/fr/listings/villa-a",
+            "https://ourplaces.io/fr/listings/villa-b",
         ]
     );
-    assert!(
-        reply.body.contains(
-            "<loc>https://ourplaces.io/listings/villa-a</loc><lastmod>2026-11-16T12:30:00Z</lastmod>"
-        ),
-        "{}",
-        reply.body
-    );
-    assert!(
-        reply
-            .body
-            .contains("<loc>https://ourplaces.io/listings/villa-b</loc></url>"),
-        "villa-b has no lastmod: {}",
-        reply.body
-    );
+    for code in ["en", "es", "fr"] {
+        assert!(
+            reply.body.contains(&format!(
+                "<loc>https://ourplaces.io/{code}/listings/villa-a</loc><lastmod>2026-11-16T12:30:00Z</lastmod>"
+            )),
+            "{}",
+            reply.body
+        );
+        assert!(
+            reply.body.contains(&format!(
+                "<loc>https://ourplaces.io/{code}/listings/villa-b</loc></url>"
+            )),
+            "villa-b has no lastmod: {}",
+            reply.body
+        );
+    }
 }
 
 #[tokio::test]
@@ -236,7 +259,7 @@ async fn a_hostile_slug_is_escaped() {
         "{}",
         reply.body
     );
-    assert!(locs(&reply.body).contains(&"https://ourplaces.io/listings/a&b<c".to_string()));
+    assert!(locs(&reply.body).contains(&"https://ourplaces.io/en/listings/a&b<c".to_string()));
 }
 
 #[tokio::test]
@@ -246,7 +269,7 @@ async fn a_full_page_fetches_the_next_one() {
     mock_page(&api, 2, page_of(1, "p2"), 1).await;
     let reply = get_sitemap(&api).await;
     assert_eq!(reply.status, 200);
-    assert_eq!(locs(&reply.body).len(), STATIC_LOCS.len() + 101);
+    assert_eq!(locs(&reply.body).len(), 3 * (STATIC_PER_LOCALE + 101));
 }
 
 #[tokio::test]
