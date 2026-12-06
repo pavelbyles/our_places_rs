@@ -51,7 +51,7 @@ test.describe('Guest Portal - Languages (spec 108)', () => {
   test('the switcher keeps the page and its query, and is remembered', async ({ page }) => {
     await page.goto('/en/listings?guests=2');
     await page.locator('#language-switcher summary').click();
-    await page.locator('#language-switcher a[lang="es"]').click();
+    await page.locator('#language-switcher button[lang="es"]').click();
     await expect(page).toHaveURL(/\/es\/listings\?guests=2$/);
     await expect(page.locator('html')).toHaveAttribute('lang', 'es');
     // The choice is remembered for unprefixed links.
@@ -62,7 +62,10 @@ test.describe('Guest Portal - Languages (spec 108)', () => {
   test('a signed-in guest is offered their saved language until they dismiss it', async ({ page }) => {
     const guest = createGuest();
     await loginGuest(page, guest);
-    await page.goto('/language/fr?next=%2Ffr');
+    // The switch is a same-origin POST (the browser context's cookies).
+    await page.goto('/en');
+    await page.locator('#language-switcher summary').click();
+    await page.locator('#language-switcher button[lang="fr"]').click();
     await expect(page).toHaveURL(/\/fr$/);
     await expect(page.locator('#locale-offer')).toHaveCount(0);
 
@@ -70,7 +73,7 @@ test.describe('Guest Portal - Languages (spec 108)', () => {
     const offer = page.locator('#locale-offer');
     await expect(offer).toHaveAttribute('lang', 'fr');
     await expect(offer).toContainText('Voir cette page en français');
-    await offer.getByRole('link', { name: 'Ignorer' }).click();
+    await offer.getByRole('button', { name: 'Ignorer' }).click();
     await expect(page).toHaveURL(/\/en\/about$/);
     await expect(page.locator('#locale-offer')).toHaveCount(0);
     await page.reload();
@@ -78,7 +81,10 @@ test.describe('Guest Portal - Languages (spec 108)', () => {
   });
 
   test('signed-out guests never see the offer', async ({ page }) => {
-    await page.goto('/language/es?next=%2Fes');
+    await page.goto('/en');
+    await page.locator('#language-switcher summary').click();
+    await page.locator('#language-switcher button[lang="es"]').click();
+    await expect(page).toHaveURL(/\/es$/);
     await page.goto('/en/about');
     await expect(page.locator('#locale-offer')).toHaveCount(0);
   });
@@ -118,5 +124,17 @@ test.describe('Guest Portal - Languages (spec 108)', () => {
     await page.locator('#btn-guest-reg').click();
     await expect(page).toHaveURL(/\/es\/verify\?/);
     await expect(page.locator('html')).toHaveAttribute('lang', 'es');
+  });
+
+  test('another site cannot switch the language', async ({ page }) => {
+    await loginGuest(page, createGuest());
+    const res = await page.request.post('/language/fr', {
+      form: { next: '/en' },
+      headers: { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+      maxRedirects: 0,
+    });
+    expect(res.status()).toBe(403);
+    await page.goto('/about');
+    await expect(page).toHaveURL(/\/en\/about$/);
   });
 });

@@ -277,21 +277,48 @@ pub(crate) async fn sign_in(api: &MockServer, saved: Option<&str>) -> uuid::Uuid
 }
 
 #[tokio::test]
-async fn a_signed_in_guests_saved_language_beats_cookie_and_browser()
+async fn a_signed_in_guests_saved_language_beats_the_browser()
 -> Result<(), Box<dyn std::error::Error>> {
     let (base, api) = serve().await?;
     sign_in(&api, Some("es")).await;
     let res = no_redirects()?
         .get(format!("{base}/probe"))
-        .header(
-            "cookie",
-            format!("__Host-op_guest_session={SESSION_TOKEN}; op_locale=fr"),
-        )
+        .header("cookie", format!("__Host-op_guest_session={SESSION_TOKEN}"))
         .header("accept-language", "fr")
         .send()
         .await?;
     assert_eq!(res.status(), StatusCode::FOUND);
     assert_eq!(location(&res).as_deref(), Some("/es/probe"));
+    Ok(())
+}
+
+/// The remembered cookie mirrors the profile (set at sign-in and on every
+/// switch), so with one present an unmatched URL costs no user_api call:
+/// a stream of 404s cannot be turned into profile lookups.
+#[tokio::test]
+async fn a_remembered_language_skips_the_profile_lookup() -> Result<(), Box<dyn std::error::Error>>
+{
+    use wiremock::matchers::{method, path_regex};
+    use wiremock::{Mock, ResponseTemplate};
+    let (base, api) = serve().await?;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/v1/users/user/"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&api)
+        .await;
+    for _ in 0..3 {
+        let res = no_redirects()?
+            .get(format!("{base}/probe"))
+            .header(
+                "cookie",
+                format!("__Host-op_guest_session={SESSION_TOKEN}; op_locale=fr"),
+            )
+            .send()
+            .await?;
+        assert_eq!(location(&res).as_deref(), Some("/fr/probe"));
+    }
+    api.verify().await;
     Ok(())
 }
 

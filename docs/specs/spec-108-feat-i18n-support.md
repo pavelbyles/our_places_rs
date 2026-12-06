@@ -37,12 +37,12 @@ The site is **pre-launch**, so there are no URL-compatibility or legacy-redirect
 | `GET /robots.txt`, `GET /sitemap.xml` | Crawlers read them at the root. There is one of each for the whole site (Q1). |
 | `GET /listings/{slug}/calendar.ics` | Calendar clients; language-neutral. |
 | `GET /currency/{code}?next=` | Action route: it acts, then redirects to `next`, which already carries a prefix. |
-| `GET /language/{code}?next=`, `GET /language/offer/dismiss?next=` | New action routes (FR-8, FR-9). |
+| `POST /language/{code}`, `POST /language/offer/dismiss` (form field `next`) | New action routes (FR-8, FR-9). POST so Topcoat's origin policy refuses them cross-site. |
 | `GET\|POST /logout` | Action route. It redirects to `/`, and the entry redirect then picks the locale. |
 | Asset bundle URLs | Static. |
 
 **FR-5: Entry redirect.** A global layer, `EntryRedirect`, is a struct implementing `topcoat::router::Layer` with `path() == None`, like `SecurityHeaders`. It is registered explicitly with `.layer(...)` in `main.rs`; a path-less `#[layer]` fn is not a `Layer` value and cannot be. The spike confirmed it receives a `NotFoundError` both for unmatched routes and for the locale layer's `not_found()`. It runs `next.run(...)` first. It acts only when the result is the router's **not-found error**, the method is `GET` or `HEAD`, and the first path segment is **not locale-shaped** (see below). In that case it responds `302 Location: /{resolved}{path}{?query}`. The headers are `Vary: Cookie, Accept-Language` and `Cache-Control: private, no-store`. The locale is resolved in this order:
-1. A signed-in guest's `preferred_locale`, from one `get_user_profile` call. This is the only backend call this feature adds, and it happens only on this redirect.
+1. A signed-in guest's `preferred_locale`, from one `get_user_profile` call. This is the only backend call this feature adds. It happens only on this redirect, and only when the browser has no valid `op_locale` cookie: that cookie mirrors the profile (it is set at sign-in and on every switch), so a stream of unmatched URLs from a signed-in browser costs no `user_api` calls (security review, low finding).
 2. The `op_locale` cookie, validated against FR-1.
 3. `topcoat::l10n::negotiate(accept_language(cx), SupportedLocale::LOCALES)`. `es-MX` → `es`, and `fr-CA` → `fr`.
 4. `en`.
@@ -60,7 +60,7 @@ The site is **pre-launch**, so there are no URL-compatibility or legacy-redirect
 
 **FR-7: Translated UI.** Every user-visible string in `web_ui_guest` and in the guest-facing parts of `web_ui_common` comes from `t!`. That covers the shell, navbar, footer, toasts, steps, components, validation messages, `<title>`/meta descriptions, `aria-label`s and `alt` text. Host-entered content (listing name, description, house rules, add-on text, messages) is shown **as entered**.
 
-**FR-8: Language switcher.** The guest shell gets a switcher next to `currency_selector`. It is a `<details>` menu of plain `<a>` links with no JavaScript, one per other locale. Each link goes to `/language/{code}?next={same path and query under /{code}}`. The `/language/{code}` handler:
+**FR-8: Language switcher.** The guest shell gets a switcher next to `currency_selector`. It is a `<details>` menu with no JavaScript holding one small form per other locale: `POST /language/{code}` with a hidden `next` = the current path and query (the handler moves it under `/{code}`). It is a POST, not a link, because a signed-in switch also saves the profile: Topcoat's default origin policy then refuses a cross-site switch with 403 (security review, low finding). The `/language/{code}` handler:
    - validates `code` against FR-1 and ignores invalid codes with a `warn!`, as the currency route does;
    - sets the `op_locale` cookie with the currency cookie's attributes: `HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS, `Path=/` and a 365-day max-age;
    - clears `op_locale_offer_dismissed`;
@@ -70,8 +70,8 @@ The site is **pre-launch**, so there are no URL-compatibility or legacy-redirect
    Each link has a `hreflang` attribute and its label in its own language with a matching `lang` attribute (`<a lang="es" hreflang="es">Español</a>`).
 
 **FR-9: Profile/URL mismatch offer (Q2).** The guest layout compares the active URL locale `L` with the **`op_locale` cookie** `P`, which stands in for the profile preference: sign-in and every choice keep the cookie in sync with the profile, so the comparison needs no per-page API call. When the guest is signed in, `P ≠ L`, and `op_locale_offer_dismissed ≠ P`, the shell renders a dismissible `role="status"` banner with `lang=P`. Its text is resolved in `P` (`t!(locale_offer).resolve_in(&P)`, e.g. "Ver esta página en español") and it has two links:
-   - **Switch**: `/language/{P}?next={same page under /{P}}`.
-   - **Dismiss**: `/language/offer/dismiss?next={current page}`. This sets the session cookie `op_locale_offer_dismissed={P}` (no Max-Age) and redirects back. If the preference later changes, the stored `P` no longer matches and the offer comes back.
+   - **Switch**: a form posting `next={current page}` to `/language/{P}`.
+   - **Dismiss**: a form posting `next={current page}` to `/language/offer/dismiss`. This sets the session cookie `op_locale_offer_dismissed={P}` (no Max-Age) and redirects back. If the preference later changes, the stored `P` no longer matches and the offer comes back.
 
 **FR-10: Stored preference (Q7, refined).**
    - **Registration**: `NewUserRequest.preferred_locale = active(cx)`.
@@ -141,7 +141,7 @@ The site is **pre-launch**, so there are no URL-compatibility or legacy-redirect
 | 1 | `/de/listings`, `/EN/`, `/es-MX/` | `404` from the locale layer. Not redirected, because the segment is locale-shaped. |
 | 2 | `/listings/about` | Matches `/{locale}/about` with `locale=listings` → `404` from the locale layer. The entry redirect then sees a 404 with a first segment that is not locale-shaped → `302 /en/listings/about` → `404` in `en`. Acceptable; no loop. |
 | 3 | `//evil.example` (unprefixed) | The entry redirect targets `/en//evil.example`, which is a local path. A test asserts that the `Location` always starts with `/{code}/` or equals `/{code}`. |
-| 4 | Tampered `next` on `/language/fr?next=https://evil` | `local_path` → `/`, then re-prefixed → `/fr`. |
+| 4 | Tampered `next` posted to `/language/fr` (`https://evil`) | `local_path` → `/`, then re-prefixed → `/fr`. |
 | 5 | `next` already prefixed with another locale (`/es/x` on `/language/fr`) | `swap_locale_prefix` → `/fr/x`. |
 | 6 | Profile lookup fails during the entry redirect | `warn!`, then fall through to the cookie, `Accept-Language` and `en`. The redirect never errors. |
 | 7 | Garbage or oversized `Accept-Language` | Topcoat's parser ignores invalid entries. Header size is bounded by hyper's limits. Falls back to `en`. |
@@ -260,7 +260,7 @@ None. `email_worker` stays English. Its links stay unprefixed and resolve throug
 | **A04 Insecure design: cache poisoning** | Prefixed responses depend only on the URL. Entry redirects carry `Vary: Cookie, Accept-Language` and `Cache-Control: private, no-store`. |
 | **A05 Misconfiguration** | CSP is unchanged. Locale cookies copy the currency cookie's `HttpOnly`, `SameSite=Lax` and `Secure` attributes. Private pages stay `noindex` under every prefix (FR-17). |
 | **A07 Auth** | Guards are unchanged. Login redirects keep the prefix, and `redirect` targets go through the existing local-path sanitisation. |
-| **CSRF** | `/language/*` changes only a display preference, like `/currency/*`. It is a GET with no security impact. The profile save happens only with a valid session cookie, which is `SameSite=Lax`. |
+| **CSRF** | `/language/*` are POST forms, so Topcoat's default origin policy rejects cross-site submissions (403) before the route runs; a third-party page cannot change a signed-in guest's saved language. The profile save also needs a valid session cookie (`SameSite=Lax`). |
 | **Compliance** | The tax-document English invariant (FR-14) is enforced by a test. |
 
 ---
@@ -276,7 +276,7 @@ None. `email_worker` stays English. Its links stay unprefixed and resolve throug
 - Lint test: no `.ftl` file applies `NUMBER()` to `$amount`, `$total`, `$price` or `$*_amount`.
 - `fmt`: dates in all three locales; calendar captions `diciembre de 2026` and `décembre 2026`; the year is not grouped.
 - `localized` and `swap_locale_prefix`: root, nested paths, query preserved, other-locale prefix replaced, unprefixed input.
-- `shell_guest` render under `fr`: `lang="fr"`, prefixed nav links, a switcher that links to `/language/en|es?next=`, and `op-i18n` JSON that parses with no raw `</script`.
+- `shell_guest` render under `fr`: `lang="fr"`, prefixed nav links, a switcher of POST forms to `/language/en|es` carrying `next`, and `op-i18n` JSON that parses with no raw `</script`.
 - Offer banner: shown when `P≠L` and not dismissed; hidden when dismissed for the same `P`; shown again for a new `P`; never shown when signed out.
 - `tax_document_view`: output is identical when rendered under `en`, `es` and `fr` contexts.
 
@@ -284,7 +284,7 @@ None. `email_worker` stays English. Its links stay unprefixed and resolve throug
 - **Routing**: each page responds `200` under `/en`, `/es` and `/fr`; `/de/listings`, `/EN` and `/es-MX/x` return `404`.
 - **Entry redirect** table test: profile → cookie → `Accept-Language` → `en` precedence. Query preserved. The `Vary` and `Cache-Control` headers are set. `HEAD` redirects and `POST` returns 404. Profile API failure falls through. `//evil` stays local.
 - **Agnostic endpoints**: `/robots.txt`, `/sitemap.xml`, `.ics`, `/currency/USD` and `/logout` with `Accept-Language: fr` and a `fr` cookie are not redirected.
-- **`/language/{code}`**: sets the cookie with the right attributes, clears the dismiss flag, calls the profile update only when signed in, and re-prefixes `next`. An invalid code is ignored. Tampered `next` values are sanitised.
+- **`/language/{code}`**: sets the cookie with the right attributes, clears the dismiss flag, calls the profile update only when signed in, and re-prefixes `next`. An invalid code is ignored. Tampered `next` values are sanitised. A cross-site POST is refused with 403 and saves nothing; there is no GET switch.
 - **Registration** sends `preferred_locale = es` under `/es/register`. **Sign-in backfill** updates the profile when it is `None` and does not call the update when it is set; both set the cookie. **Profile language change** redirects to `/{new}/profile`.
 - **`no_unprefixed_internal_urls`**: a source scan in the style of the existing `seo_tests::routes` scanner (FR-6).
 - **`unprefixed_routes_are_not_locale_shaped`**: a source scan.

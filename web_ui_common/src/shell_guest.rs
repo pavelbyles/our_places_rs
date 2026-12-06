@@ -11,9 +11,7 @@ use topcoat::{
     view::{Child, Unescaped, View, component, view},
 };
 
-use crate::l10n::{
-    active_or_en, endonym, localized, plain, strip_isolation, swap_locale_prefix, t, to_topcoat,
-};
+use crate::l10n::{active_or_en, endonym, localized, plain, strip_isolation, t, to_topcoat};
 
 use crate::assets::{HTMX_CONFIG, HTMX_JS, UI_JS};
 use crate::components::domain::currency_selector::{currency_selector, return_to};
@@ -59,11 +57,12 @@ pub struct GuestShell {
 pub struct LocaleOffer {
     /// The saved language `P`.
     pub preferred: SupportedLocale,
-    /// `/language/{P}?next=` this page under `/{P}`.
-    pub switch_href: String,
-    /// `/language/offer/dismiss?next=` this page.
-    pub dismiss_href: String,
+    /// The page's path and query, posted as `next` by both actions.
+    pub next: String,
 }
+
+/// Where the offer's dismiss form posts (spec 108 FR-9).
+pub const OFFER_DISMISS_ACTION: &str = "/language/offer/dismiss";
 
 /// The offer for a page in `url_locale`, or `None`. Shown only to a
 /// signed-in guest whose remembered language (`cookie`, kept in step with
@@ -79,13 +78,9 @@ pub fn locale_offer(
 ) -> Option<LocaleOffer> {
     let preferred = cookie.and_then(|code| code.parse::<SupportedLocale>().ok())?;
     let show = signed_in && preferred != url_locale && dismissed != Some(preferred.code());
-    show.then(|| {
-        let next: String = form_urlencoded::byte_serialize(current.as_bytes()).collect();
-        LocaleOffer {
-            preferred,
-            switch_href: language_href(current, preferred),
-            dismiss_href: format!("/language/offer/dismiss?next={next}"),
-        }
+    show.then(|| LocaleOffer {
+        preferred,
+        next: current.to_string(),
     })
 }
 
@@ -107,10 +102,16 @@ pub async fn locale_offer_banner(
             lang=(offer.preferred.code())
             class="flex items-center justify-center gap-4 border-b border-border bg-chip px-4 py-2 text-sm"
         >
-            <a href=(offer.switch_href) hreflang=(offer.preferred.code()) class="font-medium">
-                (text)
-            </a>
-            <a href=(offer.dismiss_href) class="text-muted-foreground">(dismiss)</a>
+            // POSTs, so another site cannot change the guest's saved
+            // language (Topcoat rejects cross-site form posts).
+            <form method="post" action=(language_action(offer.preferred))>
+                <input type="hidden" name="next" value=(offer.next.clone()) />
+                <button type="submit" class="cursor-pointer font-medium underline">(text)</button>
+            </form>
+            <form method="post" action=(OFFER_DISMISS_ACTION)>
+                <input type="hidden" name="next" value=(offer.next) />
+                <button type="submit" class="cursor-pointer text-muted-foreground">(dismiss)</button>
+            </form>
         </div>
     })
 }
@@ -145,16 +146,15 @@ fn policy_links(cx: &Cx, shell: &GuestShell) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The language switcher's link to `to`: `/language/{code}?next=` with the
-/// current page moved under `to`.
-pub fn language_href(current: &str, to: SupportedLocale) -> String {
-    let next = swap_locale_prefix(current, to);
-    let next: String = form_urlencoded::byte_serialize(next.as_bytes()).collect();
-    format!("/language/{}?next={next}", to.code())
+/// Where a switch to `to` posts: `/language/{code}`, with the current page
+/// as the form's `next` (the server moves it under `to`).
+pub fn language_action(to: SupportedLocale) -> String {
+    format!("/language/{}", to.code())
 }
 
-/// A `<details>` menu with one plain link per other language, each named in
-/// its own language (spec 108 FR-8). No JavaScript.
+/// A `<details>` menu with one small form per other language, each named in
+/// its own language (spec 108 FR-8). No JavaScript. A POST, not a link, so
+/// a cross-site page cannot change a signed-in guest's saved language.
 #[component]
 pub async fn language_switcher(
     cx: &Cx,
@@ -163,10 +163,9 @@ pub async fn language_switcher(
     /// The page's path and query.
     current: String,
 ) -> Result<impl View> {
-    let others: Vec<(SupportedLocale, String)> = SupportedLocale::ALL
+    let others: Vec<SupportedLocale> = SupportedLocale::ALL
         .into_iter()
         .filter(|other| *other != locale)
-        .map(|other| (other, language_href(&current, other)))
         .collect();
     Ok(view! {
         <details id="language-switcher" data-dismiss-outside="" class="relative">
@@ -179,16 +178,18 @@ pub async fn language_switcher(
             <ul
                 class="absolute right-0 z-50 mt-2 w-40 rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-sm"
             >
-                for (other, href) in others {
+                for other in others {
                     <li>
-                        <a
-                            href=(href)
-                            lang=(other.code())
-                            hreflang=(other.code())
-                            class="block rounded-lg px-3 py-2 text-sm no-underline"
-                        >
-                            (endonym(other))
-                        </a>
+                        <form method="post" action=(language_action(other))>
+                            <input type="hidden" name="next" value=(current.clone()) />
+                            <button
+                                type="submit"
+                                lang=(other.code())
+                                class="block w-full cursor-pointer rounded-lg px-3 py-2 text-left text-sm"
+                            >
+                                (endonym(other))
+                            </button>
+                        </form>
                     </li>
                 }
             </ul>

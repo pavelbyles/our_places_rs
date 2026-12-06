@@ -328,17 +328,22 @@ async fn a_french_shell_is_prefixed_translated_and_offers_the_other_languages() 
         "Se connecter",
         "Aller au contenu",
         r#"id="language-switcher""#,
-        r#"lang="es" hreflang="es""#,
-        ">Español</a>",
-        ">English</a>",
-        r#"href="/language/es?next=%2Fes%2Flistings%2Fvilla%3Fcheck_in%3D2030-01-01""#,
+        // POST forms, not links (security review): a cross-site page
+        // cannot switch a signed-in guest's saved language.
+        r#"<form method="post" action="/language/es">"#,
+        r#"<form method="post" action="/language/en">"#,
+        r#"<input type="hidden" name="next" value="/fr/listings/villa?check_in=2030-01-01"/>"#,
+        r#"lang="es""#,
+        ">Español</button>",
+        ">English</button>",
     ] {
         assert!(out.contains(expected), "{expected}: {out}");
     }
     assert!(
-        !out.contains(r#"href="/language/fr"#),
-        "no link to the current language: {out}"
+        !out.contains(r#"action="/language/fr""#),
+        "no switch to the current language: {out}"
     );
+    assert!(!out.contains(r#"href="/language/"#), "{out}");
     assert!(!out.contains(r#"href="/listings""#), "{out}");
 }
 
@@ -364,14 +369,7 @@ mod locale_offer {
         let offer = locale_offer(true, SupportedLocale::En, Some("es"), None, PAGE);
         let offer = offer.expect("offered");
         assert_eq!(offer.preferred, SupportedLocale::Es);
-        assert_eq!(
-            offer.switch_href,
-            "/language/es?next=%2Fes%2Flistings%3Fguests%3D2"
-        );
-        assert_eq!(
-            offer.dismiss_href,
-            "/language/offer/dismiss?next=%2Fen%2Flistings%3Fguests%3D2"
-        );
+        assert_eq!(offer.next, PAGE);
         assert!(locale_offer(false, SupportedLocale::En, Some("es"), None, PAGE).is_none());
         assert!(locale_offer(true, SupportedLocale::Es, Some("es"), None, PAGE).is_none());
         assert!(locale_offer(true, SupportedLocale::En, Some("es"), Some("es"), PAGE).is_none());
@@ -400,7 +398,13 @@ mod locale_offer {
             "{out}"
         );
         assert!(out.contains("Voir cette page en français"), "{out}");
-        assert!(out.contains(">Ignorer</a>"), "{out}");
+        assert!(out.contains(">Ignorer</button>"), "{out}");
+        for form in [
+            r#"<form method="post" action="/language/fr">"#,
+            r#"<form method="post" action="/language/offer/dismiss">"#,
+        ] {
+            assert!(out.contains(form), "{form}: {out}");
+        }
         let plain = html(view! { guest_chrome(shell: guest(None)) }, cx).await;
         assert!(!plain.contains("locale-offer"), "{plain}");
     }

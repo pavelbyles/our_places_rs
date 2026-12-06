@@ -8,7 +8,7 @@ use topcoat::{
     Result,
     context::Cx,
     cookie::{Cookie, Cookies, cookies},
-    router::{error::see_other, page, parse_query_params, path_param},
+    router::{content::Form, error::see_other, page, path_param},
 };
 use web_client::session::require_guest;
 use web_ui_common::l10n::swap_locale_prefix;
@@ -23,8 +23,10 @@ path_param!(code);
 /// choice clears it so the offer can come back for a later preference.
 pub const OFFER_DISMISSED_COOKIE: &str = "op_locale_offer_dismissed";
 
+/// The switch and dismiss forms: the page to return to.
 #[derive(Deserialize, Default)]
-struct Next {
+pub struct Next {
+    /// The page's path and query; anything off-site becomes `/`.
     next: Option<String>,
 }
 
@@ -36,12 +38,17 @@ pub fn switch_target(next: Option<&str>, locale: SupportedLocale) -> String {
 }
 
 /// Remembers the chosen language, saves it to a signed-in guest's profile,
-/// and returns to `?next=` in that language. An unsupported code is
-/// ignored, as the currency route does.
-#[page("/language/{code}")]
-pub async fn choose_language(cx: &Cx) -> Result<()> {
+/// and returns to the form's `next` in that language. An unsupported code
+/// is ignored, as the currency route does. A POST, so Topcoat's origin
+/// policy refuses it from another site (no cross-site profile change).
+#[page(POST "/language/{code}")]
+pub async fn choose_language(
+    cx: &Cx,
+    /// The switcher's form.
+    Form(form): Form<Next>,
+) -> Result<()> {
     let requested: &str = code(cx);
-    let next = parse_query_params::<Next>(cx).unwrap_or_default().next;
+    let next = form.next;
     let Ok(locale) = requested.parse::<SupportedLocale>() else {
         tracing::warn!(requested, "language not supported; choice ignored");
         return Err(see_other(local_path(next.as_deref())).into());
@@ -55,11 +62,16 @@ pub async fn choose_language(cx: &Cx) -> Result<()> {
 }
 
 /// Hides the offer to switch to the saved language for the rest of the
-/// browser session, then returns to `?next=` (spec 108 FR-9). The cookie
-/// names the language dismissed, so a later preference is offered again.
-#[page("/language/offer/dismiss")]
-pub async fn dismiss_offer(cx: &Cx) -> Result<()> {
-    let next = parse_query_params::<Next>(cx).unwrap_or_default().next;
+/// browser session, then returns to the form's `next` (spec 108 FR-9). The
+/// cookie names the language dismissed, so a later preference is offered
+/// again.
+#[page(POST "/language/offer/dismiss")]
+pub async fn dismiss_offer(
+    cx: &Cx,
+    /// The offer's dismiss form.
+    Form(form): Form<Next>,
+) -> Result<()> {
+    let next = form.next;
     let preferred = cookies(cx)
         .get(LOCALE_COOKIE)
         .and_then(|c| c.value().parse::<SupportedLocale>().ok());
@@ -95,7 +107,9 @@ mod language_tests {
         assert_eq!(switch_target(None, Fr), "/fr");
     }
 
-    use crate::l10n_tests::{SESSION_TOKEN, location, no_redirects, serve_with, sign_in, user};
+    use crate::l10n_tests::{
+        SESSION_TOKEN, location, no_redirects, post_form, serve_with, sign_in, user,
+    };
     use wiremock::matchers::{body_partial_json, method, path};
     use wiremock::{Mock, ResponseTemplate};
 
@@ -124,13 +138,14 @@ mod language_tests {
             .expect(0)
             .mount(&api)
             .await;
-        let res = no_redirects()?
-            .get(format!(
-                "{base}/language/fr?next=%2Fen%2Flistings%2Fvilla%3Fguests%3D2"
-            ))
-            .header("cookie", "op_locale_offer_dismissed=es")
-            .send()
-            .await?;
+        let res = post_form(
+            &no_redirects()?,
+            format!("{base}/language/fr"),
+            &[("next", "/en/listings/villa?guests=2")],
+        )
+        .header("cookie", "op_locale_offer_dismissed=es")
+        .send()
+        .await?;
         assert_eq!(res.status(), reqwest::StatusCode::SEE_OTHER);
         assert_eq!(
             location(&res).as_deref(),
@@ -179,11 +194,14 @@ mod language_tests {
             .expect(1)
             .mount(&api)
             .await;
-        let res = no_redirects()?
-            .get(format!("{base}/language/es?next=%2Fen%2Fbookings"))
-            .header("cookie", format!("__Host-op_guest_session={SESSION_TOKEN}"))
-            .send()
-            .await?;
+        let res = post_form(
+            &no_redirects()?,
+            format!("{base}/language/es"),
+            &[("next", "/en/bookings")],
+        )
+        .header("cookie", format!("__Host-op_guest_session={SESSION_TOKEN}"))
+        .send()
+        .await?;
         assert_eq!(location(&res).as_deref(), Some("/es/bookings"));
         Ok(())
     }
@@ -198,10 +216,13 @@ mod language_tests {
                 .page(crate::pages::policies::terms_page)
         })
         .await?;
-        let res = no_redirects()?
-            .get(format!("{base}/language/de?next=%2Fen%2Fabout"))
-            .send()
-            .await?;
+        let res = post_form(
+            &no_redirects()?,
+            format!("{base}/language/de"),
+            &[("next", "/en/about")],
+        )
+        .send()
+        .await?;
         assert_eq!(location(&res).as_deref(), Some("/en/about"));
         assert!(
             !set_cookies(&res)
@@ -209,12 +230,13 @@ mod language_tests {
                 .any(|c| c.starts_with("op_locale=")),
             "an unsupported code is not remembered"
         );
-        let res = no_redirects()?
-            .get(format!(
-                "{base}/language/fr?next=https%3A%2F%2Fevil.example"
-            ))
-            .send()
-            .await?;
+        let res = post_form(
+            &no_redirects()?,
+            format!("{base}/language/fr"),
+            &[("next", "https://evil.example")],
+        )
+        .send()
+        .await?;
         assert_eq!(location(&res).as_deref(), Some("/fr"));
         Ok(())
     }
@@ -231,13 +253,14 @@ mod language_tests {
                 .page(crate::pages::policies::terms_page)
         })
         .await?;
-        let res = no_redirects()?
-            .get(format!(
-                "{base}/language/offer/dismiss?next=%2Fen%2Flistings%3Fguests%3D2"
-            ))
-            .header("cookie", "op_locale=es")
-            .send()
-            .await?;
+        let res = post_form(
+            &no_redirects()?,
+            format!("{base}/language/offer/dismiss"),
+            &[("next", "/en/listings?guests=2")],
+        )
+        .header("cookie", "op_locale=es")
+        .send()
+        .await?;
         assert_eq!(res.status(), reqwest::StatusCode::SEE_OTHER);
         assert_eq!(location(&res).as_deref(), Some("/en/listings?guests=2"));
         let cookies = set_cookies(&res);
@@ -255,13 +278,63 @@ mod language_tests {
         );
         assert!(dismissed.contains("HttpOnly"), "{dismissed}");
 
+        let res = post_form(
+            &no_redirects()?,
+            format!("{base}/language/offer/dismiss"),
+            &[("next", "https://evil.example")],
+        )
+        .send()
+        .await?;
+        assert_eq!(location(&res).as_deref(), Some("/"));
+        Ok(())
+    }
+
+    /// Security review (low): another site cannot change a signed-in
+    /// guest's saved language. The switch is a POST, so Topcoat's origin
+    /// policy refuses a cross-site one before the route runs, and the old
+    /// GET link no longer exists.
+    #[tokio::test]
+    async fn a_cross_site_switch_is_refused_and_saves_nothing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (base, api) = serve_with(|router| {
+            router
+                .page(super::choose_language)
+                .page(super::dismiss_offer)
+                .page(crate::pages::policies::terms_page)
+        })
+        .await?;
+        sign_in(&api, Some("en")).await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&api)
+            .await;
+        let cookie = format!("__Host-op_guest_session={SESSION_TOKEN}");
         let res = no_redirects()?
-            .get(format!(
-                "{base}/language/offer/dismiss?next=https%3A%2F%2Fevil.example"
-            ))
+            .post(format!("{base}/language/fr"))
+            .header("cookie", cookie.clone())
+            .header("origin", "https://evil.example")
+            .header("sec-fetch-site", "cross-site")
+            .form(&[("next", "/en")])
             .send()
             .await?;
-        assert_eq!(location(&res).as_deref(), Some("/"));
+        assert_eq!(res.status(), reqwest::StatusCode::FORBIDDEN);
+        assert!(
+            set_cookies(&res).is_empty(),
+            "no cookie from a refused switch"
+        );
+
+        let res = no_redirects()?
+            .get(format!("{base}/language/fr?next=%2Fen"))
+            .header("cookie", cookie)
+            .send()
+            .await?;
+        assert!(
+            !res.status().is_redirection() && !res.status().is_success(),
+            "a GET switch is gone: {}",
+            res.status()
+        );
+        api.verify().await;
         Ok(())
     }
 }

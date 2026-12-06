@@ -50,6 +50,11 @@ fn negotiated(accepted: &[Locale]) -> Option<SupportedLocale> {
     negotiate(accepted, &supported).and_then(|best| best.to_string().parse().ok())
 }
 
+/// The remembered-choice cookie's language, if it names a supported one.
+fn remembered(cookie: Option<&str>) -> Option<SupportedLocale> {
+    cookie.and_then(|value| value.parse().ok())
+}
+
 /// Whether an unmatched request may be redirected: a `GET` or `HEAD` whose
 /// first path segment is not a language tag. `/de/x` stays a 404 rather
 /// than becoming `/en/de/x`, and a form `POST` is never turned into a `GET`.
@@ -84,11 +89,16 @@ impl topcoat::router::Layer for EntryRedirect {
             // it sets (the sliding session refresh) with the redirect.
             let jar = cx.with(CookieJarCell::new());
             let cx = &jar;
-            let locale = resolve_entry_locale(
-                profile_locale(cx).await,
-                locale_cookie(cx),
-                accept_language(cx),
-            );
+            // The cookie mirrors a signed-in guest's profile (set at sign-in
+            // and on every switch), so the profile is only fetched when the
+            // cookie is missing or unusable: a stream of unmatched URLs costs
+            // no user_api calls.
+            let cookie = locale_cookie(cx);
+            let profile = match remembered(cookie) {
+                Some(_) => None,
+                None => profile_locale(cx).await,
+            };
+            let locale = resolve_entry_locale(profile, cookie, accept_language(cx));
             let target = uri(cx)
                 .path_and_query()
                 .map_or_else(|| "/".to_string(), |pq| pq.as_str().to_string());
@@ -138,7 +148,8 @@ pub fn cookie_value<'a>(headers: impl Iterator<Item = &'a str>, name: &str) -> O
 }
 
 /// A signed-in guest's saved language, if any. The only backend call the
-/// languages feature adds, and only on an unprefixed URL.
+/// languages feature adds, and only on an unprefixed URL from a browser
+/// with no remembered language.
 async fn profile_locale(cx: &Cx) -> Option<SupportedLocale> {
     let session = require_guest(cx).await.ok()?;
     match get_api_client(cx).get_user_profile(session.user_id).await {
