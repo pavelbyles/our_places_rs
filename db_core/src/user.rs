@@ -19,7 +19,7 @@ macro_rules! query_user {
         sqlx::query_as!(
             User,
             $($pre +)+
-            r#"id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, verification_code, verification_code_expires_at, created_at, updated_at, attributes, roles as "roles: Vec<UserRole>", default_currency, deleted_at, slug"#
+            r#"id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, verification_code, verification_code_expires_at, created_at, updated_at, attributes, roles as "roles: Vec<UserRole>", default_currency, preferred_locale, deleted_at, slug"#
             $(+ $post)*
             $(, $arg)*
         )
@@ -41,8 +41,8 @@ where
     let now = Utc::now();
     let user = query_user!(
         returning
-        r#"INSERT INTO "user" (id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, verification_code, verification_code_expires_at, created_at, updated_at, attributes, roles, default_currency)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"#,
+        r#"INSERT INTO "user" (id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, verification_code, verification_code_expires_at, created_at, updated_at, attributes, roles, default_currency, preferred_locale)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)"#,
         new_user_request.id,
         new_user_request.email,
         new_user_request.password_hash,
@@ -58,6 +58,7 @@ where
         new_user_request.attributes,
         new_user_request.roles.clone().unwrap_or_default() as Vec<UserRole>,
         new_user_request.default_currency,
+        new_user_request.preferred_locale,
     )
     .fetch_one(executor)
     .await?;
@@ -80,8 +81,8 @@ async fn record_user_history(conn: &mut PgConnection, current: &User) -> Result<
     sqlx::query!(
         r#"
         INSERT INTO user_history
-        (user_id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, valid_from, attributes, roles, default_currency)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        (user_id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, valid_from, attributes, roles, default_currency, preferred_locale)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         "#,
         current.id,
         current.email,
@@ -95,6 +96,7 @@ async fn record_user_history(conn: &mut PgConnection, current: &User) -> Result<
         current.attributes,
         &current.roles as &[UserRole],
         current.default_currency,
+        current.preferred_locale,
     )
     .execute(conn)
     .await?;
@@ -189,6 +191,7 @@ pub async fn update_user(pool: &PgPool, id: Uuid, updated_user: &UpdatedUser) ->
             roles = COALESCE($12, roles),
             default_currency = COALESCE($13, default_currency),
             slug = COALESCE($14, slug),
+            preferred_locale = COALESCE($15, preferred_locale),
             updated_at = now()
         WHERE id = $1"#,
         id,
@@ -205,6 +208,7 @@ pub async fn update_user(pool: &PgPool, id: Uuid, updated_user: &UpdatedUser) ->
         updated_user.roles.as_deref() as Option<&[UserRole]>,
         updated_user.default_currency,
         updated_user.slug,
+        updated_user.preferred_locale,
     )
     .fetch_one(&mut *tx)
     .await
@@ -356,7 +360,7 @@ where
 
     let mut query_builder = sqlx::QueryBuilder::new(
         r#"
-        SELECT id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, verification_code, verification_code_expires_at, created_at, updated_at, attributes, roles, default_currency, deleted_at, slug
+        SELECT id, email, password_hash, first_name, last_name, phone_number, is_active, is_verified, verification_code, verification_code_expires_at, created_at, updated_at, attributes, roles, default_currency, preferred_locale, deleted_at, slug
         FROM "user"
         WHERE 1 = 1
         "#,
@@ -460,6 +464,7 @@ pub async fn initialize_system_admin(pool: &PgPool, password: Option<&str>) -> a
         attributes: serde_json::json!({}),
         roles: Some(vec![UserRole::Admin]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
 
     match create_user(pool, &new_user).await {
@@ -647,7 +652,7 @@ mod slug_tests {
     use crate::models::NewUser;
     use sqlx::postgres::PgPoolOptions;
 
-    async fn pool() -> PgPool {
+    pub(super) async fn pool() -> PgPool {
         dotenvy::dotenv().ok();
         let url = std::env::var("DATABASE_URL")
             .unwrap_or_else(|_| "postgres://postgres:password@localhost:5432/our_places".into());
@@ -658,7 +663,7 @@ mod slug_tests {
             .expect("Failed to connect to Postgres")
     }
 
-    async fn user(pool: &PgPool, first: &str, last: &str) -> User {
+    pub(super) async fn user(pool: &PgPool, first: &str, last: &str) -> User {
         let id = Uuid::now_v7();
         create_user(
             pool,
@@ -676,13 +681,14 @@ mod slug_tests {
                 attributes: serde_json::json!({}),
                 roles: None,
                 default_currency: "USD".into(),
+                preferred_locale: None,
             },
         )
         .await
         .expect("create user")
     }
 
-    async fn cleanup(pool: &PgPool, ids: &[Uuid]) {
+    pub(super) async fn cleanup(pool: &PgPool, ids: &[Uuid]) {
         let _ = sqlx::query("DELETE FROM \"user\" WHERE id = ANY($1)")
             .bind(ids)
             .execute(pool)
@@ -749,5 +755,130 @@ mod slug_tests {
             "{clash:?}"
         );
         cleanup(&pool, &[a.id, b.id]).await;
+    }
+}
+
+#[cfg(test)]
+mod preferred_locale_tests {
+    use super::slug_tests::{cleanup, pool, user};
+    use super::*;
+
+    fn tag() -> String {
+        format!("Localetest{}", Uuid::now_v7().simple())
+    }
+
+    async fn set_locale(pool: &PgPool, id: Uuid, locale: Option<&str>) -> Result<User> {
+        update_user(
+            pool,
+            id,
+            &UpdatedUser {
+                preferred_locale: locale.map(str::to_string),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_new_user_has_no_preferred_locale_until_one_is_saved() {
+        let pool = pool().await;
+        let created = user(&pool, "Lou", &tag()).await;
+        assert_eq!(created.preferred_locale, None);
+
+        let saved = set_locale(&pool, created.id, Some("es"))
+            .await
+            .expect("save es");
+        assert_eq!(saved.preferred_locale.as_deref(), Some("es"));
+        let read = get_user_by_id(&pool, created.id).await.expect("read back");
+        assert_eq!(read.preferred_locale.as_deref(), Some("es"));
+        cleanup(&pool, &[created.id]).await;
+    }
+
+    #[tokio::test]
+    async fn create_user_stores_the_given_locale() {
+        let pool = pool().await;
+        let id = Uuid::now_v7();
+        let created = create_user(
+            &pool,
+            &NewUser {
+                id,
+                email: format!("locale_{id}@example.com"),
+                password_hash: "secret".into(),
+                first_name: "Fran".into(),
+                last_name: tag(),
+                phone_number: None,
+                is_active: true,
+                is_verified: true,
+                verification_code: None,
+                verification_code_expires_at: None,
+                attributes: serde_json::json!({}),
+                roles: None,
+                default_currency: "USD".into(),
+                preferred_locale: Some("fr".into()),
+            },
+        )
+        .await
+        .expect("create with fr");
+        assert_eq!(created.preferred_locale.as_deref(), Some("fr"));
+        cleanup(&pool, &[id]).await;
+    }
+
+    #[tokio::test]
+    async fn an_omitted_locale_keeps_the_saved_one() {
+        let pool = pool().await;
+        let created = user(&pool, "Kay", &tag()).await;
+        set_locale(&pool, created.id, Some("fr"))
+            .await
+            .expect("save fr");
+        let renamed = update_user(
+            &pool,
+            created.id,
+            &UpdatedUser {
+                first_name: Some("Kaye".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("rename");
+        assert_eq!(renamed.preferred_locale.as_deref(), Some("fr"));
+        cleanup(&pool, &[created.id]).await;
+    }
+
+    #[tokio::test]
+    async fn the_database_rejects_unsupported_locales() {
+        let pool = pool().await;
+        let created = user(&pool, "Dee", &tag()).await;
+        for bad in ["de", "EN", "es-MX", ""] {
+            let rejected = set_locale(&pool, created.id, Some(bad)).await;
+            assert!(rejected.is_err(), "{bad:?} must violate the check");
+        }
+        let unchanged = get_user_by_id(&pool, created.id).await.expect("read back");
+        assert_eq!(unchanged.preferred_locale, None);
+        cleanup(&pool, &[created.id]).await;
+    }
+
+    #[tokio::test]
+    async fn history_snapshots_carry_the_previous_locale() {
+        let pool = pool().await;
+        let created = user(&pool, "Hal", &tag()).await;
+        set_locale(&pool, created.id, Some("es"))
+            .await
+            .expect("save es");
+        set_locale(&pool, created.id, Some("fr"))
+            .await
+            .expect("save fr");
+        let snapshots: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT preferred_locale FROM user_history WHERE user_id = $1 ORDER BY valid_from",
+        )
+        .bind(created.id)
+        .fetch_all(&pool)
+        .await
+        .expect("history");
+        assert_eq!(snapshots, vec![None, Some("es".to_string())]);
+        let _ = sqlx::query("DELETE FROM user_history WHERE user_id = $1")
+            .bind(created.id)
+            .execute(&pool)
+            .await;
+        cleanup(&pool, &[created.id]).await;
     }
 }

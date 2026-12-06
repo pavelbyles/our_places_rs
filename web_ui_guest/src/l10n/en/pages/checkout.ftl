@@ -1,0 +1,55 @@
+# Checkout, quote and add-ons (spec 108).
+addon_price_unavailable = Price unavailable
+addon_error_changed = One or more add-on prices or tax settings changed. Please review the updated quote and try again.
+addon_error_unavailable = One or more selected add-ons are no longer available for this property.
+addon_error_quote_required = One or more selected add-ons require a host quote. Please send a request to book.
+addon_error_quantity = Please choose a valid quantity within each add-on's allowed range.
+addon_error_service_date = Each add-on service date must fall between check-in and check-out (and is required where marked).
+addon_error_note = Add-on notes must be 500 characters or fewer.
+addon_error_duplicate = Each add-on can only be selected once.
+addon_error_overflow = The selected add-on total exceeds supported limits.
+checkout_arrival_standard = 3:00 PM (Standard Check-in)
+checkout_arrival_5pm = 5:00 PM
+checkout_arrival_7pm = 7:00 PM
+checkout_arrival_late = 9:00 PM (Late arrival)
+checkout_confirm_reservation = Confirm reservation
+checkout_send_request = Send request to book
+checkout_request_instead = Request to book instead
+checkout_note_quote = Your selected add-on(s) require a host quote before payment. Your card isn't charged until you accept the host's quote.
+checkout_note_request = Your card isn't charged. The host has 24 hours to respond, and your dates are held meanwhile.
+checkout_note_hold = Confirming places a hold on these dates for 2 hours while payment is arranged.
+checkout_error_request = We couldn't send your request. Please try again.
+checkout_error_booking = We couldn't place your booking. Please try again.
+checkout_error_request_only = This property takes requests to book. Please send a request instead.
+checkout_error_dates_short = Please choose valid dates.
+checkout_error_dates = Please choose valid dates: check-out must be after check-in, starting today or later.
+checkout_error_fx = We can't take payment in this currency right now. Please choose another currency.
+checkout_error_guests = This stay allows 1 to { $max } guests.
+checkout_quote_on_request = Quote on request
+checkout_priced_in = Priced in { $currency }
+checkout_addon_note_prompt = Optional note for your host
+checkout_your_stay = Your stay
+checkout_stay_line = { $check_in } → { $check_out } · { $count ->
+    [one] { $count } guest
+   *[other] { $count } guests
+}
+checkout_quote_required_badge = Host quote required before payment
+checkout_quote_required_note = Your selection includes a Quote-on-Request add-on. Submitting sends a Request to Book so your host can price it before payment.
+checkout_step_dates = Dates
+checkout_step_details = Your details
+checkout_step_confirm = Confirm
+checkout_heading = Confirm and book
+checkout_choose_dates = Choose your dates
+checkout_check_in = Check in
+checkout_check_out = Check out
+checkout_guests = Guests
+checkout_see_price = See price
+checkout_arrival = Estimated arrival
+checkout_addons_heading = Add-on Services (Optional)
+checkout_quantity = Quantity ({ $min }–{ $max })
+checkout_service_date_required = Service date (required)
+checkout_service_date_optional = Service date (optional)
+checkout_promo_code = Promo code
+checkout_promo_apply = Apply
+checkout_promo_remove = Remove
+checkout_message = Message to your host (optional)

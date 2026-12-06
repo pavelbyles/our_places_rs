@@ -1,6 +1,7 @@
 //! The price breakdown shows each figure rounded to cents (as pricing rounds,
-//! not truncated), with thousands separators and currency symbols: line
-//! items show only the symbol, the total names the currency too.
+//! not truncated), with thousands separators and the spec 108 FR-12 symbol
+//! for the request's language on every line (`US$`, `J$`, `CA$`; never a
+//! bare `$`).
 
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -36,7 +37,7 @@ const IDS: [&str; 6] = [
 ];
 
 async fn compare(q: PriceBreakdown, legacy: [Option<&str>; 6], legacy_discount: bool) {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let r = q.clone();
     let redesigned = html(view! { price_breakdown(quote: r) }, cx).await;
     for (id, expected) in IDS.into_iter().zip(legacy) {
@@ -75,36 +76,36 @@ async fn every_display_currency_gets_its_symbol_and_separators() {
             "USD",
             dec!(1),
             [
-                "$650.00 × 5 nights",
-                "$3,250.00",
-                "$75.00",
-                "$498.75",
-                "$150.00",
-                "USD $3,648.62",
+                "US$650.00 × 5 nights",
+                "US$3,250.00",
+                "US$75.00",
+                "US$498.75",
+                "US$150.00",
+                "US$3,648.62",
             ],
         ),
         (
             "JMD",
             dec!(157.3245),
             [
-                "$102,260.92 × 5 nights",
-                "$511,304.62",
-                "$11,799.34",
-                "$78,465.59",
-                "$23,598.68",
-                "JMD $574,018.10",
+                "J$102,260.92 × 5 nights",
+                "J$511,304.62",
+                "J$11,799.34",
+                "J$78,465.59",
+                "J$23,598.68",
+                "J$574,018.10",
             ],
         ),
         (
             "EUR",
             dec!(0.9213),
             [
-                "598.84 × 5 nights",
-                "2,994.22",
-                "69.10",
-                "459.50",
-                "138.20",
-                "EUR 3,361.48",
+                "€598.84 × 5 nights",
+                "€2,994.22",
+                "€69.10",
+                "€459.50",
+                "€138.20",
+                "€3,361.48",
             ],
         ),
         (
@@ -116,19 +117,19 @@ async fn every_display_currency_gets_its_symbol_and_separators() {
                 "£59.18",
                 "£393.56",
                 "£118.36",
-                "GBP £2,879.13",
+                "£2,879.13",
             ],
         ),
         (
             "CAD",
             dec!(1.3602),
             [
-                "$884.13 × 5 nights",
-                "$4,420.65",
-                "$102.02",
-                "$678.40",
-                "$204.03",
-                "CAD $4,962.86",
+                "CA$884.13 × 5 nights",
+                "CA$4,420.65",
+                "CA$102.02",
+                "CA$678.40",
+                "CA$204.03",
+                "CA$4,962.86",
             ],
         ),
     ];
@@ -150,12 +151,12 @@ async fn optional_fees_that_are_absent_or_zero_are_left_off() {
             ..quote("USD", dec!(1))
         },
         [
-            Some("$650.00 × 5 nights"),
-            Some("$3,250.00"),
+            Some("US$650.00 × 5 nights"),
+            Some("US$3,250.00"),
             None,
-            Some("$498.75"),
+            Some("US$498.75"),
             None,
-            Some("USD $3,648.62"),
+            Some("US$3,648.62"),
         ],
         false,
     )
@@ -177,7 +178,7 @@ fn grouped_inserts_thousands_separators() {
 
 #[tokio::test]
 async fn one_night_is_singular() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let q = PriceBreakdown {
         nights: 1,
         ..quote("USD", dec!(1))
@@ -185,7 +186,7 @@ async fn one_night_is_singular() {
     let out = html(view! { price_breakdown(quote: q) }, cx).await;
     assert_eq!(
         text_of(&out, "breakdown-nights-label").as_deref(),
-        Some("$650.00 × 1 night")
+        Some("US$650.00 × 1 night")
     );
 }
 
@@ -235,4 +236,79 @@ async fn currency_selector_links_every_currency_and_marks_the_active_one() {
     )
     .await;
     assert!(!hidden.contains("<details"), "{hidden}");
+}
+
+/// Spec 108 FR-12: only the presentation changes with the language. Every
+/// figure, stripped of symbols and separators, has the same digits in en, es
+/// and fr, and those are the `Decimal`'s own digits.
+#[tokio::test]
+async fn the_figures_are_the_same_in_every_language() {
+    let q = quote("JMD", dec!(157.3245));
+    let mut per_locale = Vec::new();
+    for in_locale in [
+        Cx::new().with(topcoat::l10n::locale!("en")),
+        Cx::new().with(topcoat::l10n::locale!("es")),
+        Cx::new().with(topcoat::l10n::locale!("fr")),
+    ] {
+        let r = q.clone();
+        let cx = &in_locale;
+        let out = html(view! { price_breakdown(quote: r) }, cx).await;
+        let digits: Vec<String> = IDS[1..]
+            .iter()
+            .map(|id| {
+                text_of(&out, id)
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(char::is_ascii_digit)
+                    .collect()
+            })
+            .collect();
+        per_locale.push(digits);
+    }
+    assert_eq!(per_locale[0], per_locale[1], "en vs es");
+    assert_eq!(per_locale[0], per_locale[2], "en vs fr");
+    let expected: Vec<String> = [
+        q.subtotal,
+        q.cleaning_fee.unwrap_or_default(),
+        q.tax_amount,
+        q.damage_deposit.unwrap_or_default(),
+        q.total_amount,
+    ]
+    .iter()
+    .map(|amount| {
+        format!("{:.2}", amount.round_dp(2))
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect()
+    })
+    .collect();
+    assert_eq!(per_locale[0], expected);
+}
+
+#[tokio::test]
+async fn the_breakdown_speaks_french() {
+    let cx = &Cx::new().with(topcoat::l10n::locale!("fr"));
+    let q = quote("USD", dec!(1));
+    let out = html(view! { price_breakdown(quote: q) }, cx).await;
+    assert_eq!(
+        text_of(&out, "breakdown-nights-label").as_deref(),
+        Some("650,00\u{a0}$US × 5 nuits")
+    );
+    for label in [
+        "Détail du prix",
+        "Frais de ménage",
+        "Total dû",
+        "Réduction appliquée",
+    ] {
+        assert!(out.contains(label), "{label}: {out}");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_currency_shows_no_figures_at_all() {
+    let cx = &Cx::new().with(topcoat::l10n::locale!("es"));
+    let q = quote("US", dec!(1));
+    let out = html(view! { price_breakdown(quote: q) }, cx).await;
+    assert!(out.contains(r#"id="breakdown-unavailable""#), "{out}");
+    assert!(!out.contains("650"), "no figure may show: {out}");
 }

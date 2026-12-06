@@ -31,14 +31,17 @@ use crate::addons::{
     fixed_price_selected_addons, has_quote_on_request, parse_selected_addons, pricing_unit_label,
     quote_on_request_names,
 };
+use crate::l10n::{active, error_text, path, promo_refusal_text, request_refusal_text, t};
 use crate::quote::{GuestStayQuote, NoQuote, guest_price_breakdown, signed_in_quote_with_addons};
 use crate::support::{display_currency, guests_or_default, jamaica_today, service_token};
 use common::query::urlencode;
+use web_ui_common::l10n::{fmt::stay_date, plain};
 
 path_param!(slug);
 path_param!(id);
 
-/// Display currencies accepted at checkout.
+/// Estimated arrival times. The English value is what the host sees (it is
+/// stored with the booking); guests see [`arrival_label`].
 const ARRIVAL_TIMES: [&str; 4] = [
     "3:00 PM (Standard Check-in)",
     "5:00 PM",
@@ -99,15 +102,27 @@ pub struct CheckoutForm {
     pub fields: BTreeMap<String, String>,
 }
 
+/// The arrival time `ARRIVAL_TIMES[index]` as the guest reads it.
+fn arrival_label(cx: &Cx, index: usize) -> String {
+    let text = match index {
+        0 => t!(checkout_arrival_standard),
+        1 => t!(checkout_arrival_5pm),
+        2 => t!(checkout_arrival_7pm),
+        _ => t!(checkout_arrival_late),
+    };
+    plain(cx, text)
+}
+
 /// The submit buttons for a listing's booking mode: `(intent, label)`. An
 /// empty intent places an instant hold; `request` sends a request to book.
-pub fn checkout_actions(mode: BookingMode) -> Vec<(&'static str, &'static str)> {
+pub fn checkout_actions(cx: &Cx, mode: BookingMode) -> Vec<(&'static str, String)> {
+    let confirm = || plain(cx, t!(checkout_confirm_reservation));
     match mode {
-        BookingMode::Instant => vec![("", "Confirm reservation")],
-        BookingMode::Request => vec![("request", "Send request to book")],
+        BookingMode::Instant => vec![("", confirm())],
+        BookingMode::Request => vec![("request", plain(cx, t!(checkout_send_request)))],
         BookingMode::Both => vec![
-            ("", "Confirm reservation"),
-            ("request", "Request to book instead"),
+            ("", confirm()),
+            ("request", plain(cx, t!(checkout_request_instead))),
         ],
     }
 }
@@ -116,61 +131,64 @@ pub fn checkout_actions(mode: BookingMode) -> Vec<(&'static str, &'static str)> 
 /// Selecting any `quote_on_request` add-on routes checkout into Request-to-Book
 /// even when `listing.booking_mode == BookingMode::Instant`.
 pub fn effective_checkout_actions(
+    cx: &Cx,
     mode: BookingMode,
     has_quote_on_request: bool,
-) -> Vec<(&'static str, &'static str)> {
+) -> Vec<(&'static str, String)> {
     if has_quote_on_request {
-        vec![("request", "Send request to book")]
+        vec![("request", plain(cx, t!(checkout_send_request)))]
     } else {
-        checkout_actions(mode)
+        checkout_actions(cx, mode)
     }
 }
 
 /// The note under the form for a listing's booking mode and selected add-ons.
-fn checkout_note(mode: BookingMode, has_quote_on_request: bool) -> &'static str {
-    if has_quote_on_request {
-        "Your selected add-on(s) require a host quote before payment. Your card isn't charged until you accept the host's quote."
+fn checkout_note(cx: &Cx, mode: BookingMode, has_quote_on_request: bool) -> String {
+    let text = if has_quote_on_request {
+        t!(checkout_note_quote)
     } else {
         match mode {
-            BookingMode::Request => {
-                "Your card isn't charged. The host has 24 hours to respond, and your dates are held meanwhile."
-            }
-            _ => "Confirming places a hold on these dates for 2 hours while payment is arranged.",
+            BookingMode::Request => t!(checkout_note_request),
+            _ => t!(checkout_note_hold),
         }
-    }
+    };
+    plain(cx, text)
 }
 
 /// What to tell the guest when a request to book is refused.
-pub fn request_error_message(err: &anyhow::Error, max_guests: u32) -> String {
+pub fn request_error_message(cx: &Cx, err: &anyhow::Error, max_guests: u32) -> String {
     match common::app_client::booking_requests::api_error_code(err) {
         Some(code) => match RequestRefusal::from_code(code) {
-            Some(refusal) => refusal.message(),
-            None => booking_error_message(code, max_guests),
+            Some(refusal) => request_refusal_text(cx, refusal),
+            None => booking_error_message(cx, code, max_guests),
         },
-        None => "We couldn't send your request. Please try again.".to_string(),
+        None => plain(cx, t!(checkout_error_request)),
     }
 }
 
-fn user_call_error_message(err: &UserCallError, max_guests: u32, is_request: bool) -> String {
+fn user_call_error_message(
+    cx: &Cx,
+    err: &UserCallError,
+    max_guests: u32,
+    is_request: bool,
+) -> String {
     match err {
         UserCallError::Api(rejection) => {
             if is_request && let Some(refusal) = RequestRefusal::from_code(&rejection.code) {
-                return refusal.message();
+                return request_refusal_text(cx, refusal);
             }
-            if let Some(msg) = addon_error_message(&rejection.code) {
-                return msg.to_string();
+            if let Some(msg) = addon_error_message(cx, &rejection.code) {
+                return msg;
             }
             let combined = format!(
                 r#"{{"code":"{}","message":"{}"}}"#,
                 rejection.code, rejection.message
             );
-            booking_error_message(&combined, max_guests)
+            booking_error_message(cx, &combined, max_guests)
         }
-        UserCallError::Unauthorized => {
-            "Your session has expired. Please sign in and try again.".to_string()
-        }
-        _ if is_request => "We couldn't send your request. Please try again.".to_string(),
-        _ => "We couldn't place your booking. Please try again.".to_string(),
+        UserCallError::Unauthorized => error_text(cx, Some("UNAUTHORIZED"), ""),
+        _ if is_request => plain(cx, t!(checkout_error_request)),
+        _ => plain(cx, t!(checkout_error_booking)),
     }
 }
 
@@ -178,26 +196,30 @@ fn user_call_error_message(err: &UserCallError, max_guests: u32, is_request: boo
 /// after a refusal still knows the stay when the guest switches currency. The
 /// handler books from the form's fields, never from this query.
 fn form_action(
+    cx: &Cx,
     slug: &str,
     stay: Option<(NaiveDate, NaiveDate)>,
     guests: u32,
     currency: &str,
 ) -> String {
     match stay {
-        Some((check_in, check_out)) => checkout_url(slug, check_in, check_out, guests, currency),
-        None => format!("/checkout/{slug}"),
+        Some((check_in, check_out)) => {
+            checkout_url(cx, slug, check_in, check_out, guests, currency)
+        }
+        None => path(cx, &format!("/checkout/{slug}")),
     }
 }
 
 fn checkout_url(
+    cx: &Cx,
     slug: &str,
     check_in: NaiveDate,
     check_out: NaiveDate,
     guests: u32,
     currency: &str,
 ) -> String {
-    let mut url =
-        format!("/checkout/{slug}?check_in={check_in}&check_out={check_out}&guests={guests}");
+    let mut url = path(cx, &format!("/checkout/{slug}"))
+        + &format!("?check_in={check_in}&check_out={check_out}&guests={guests}");
     if !currency.is_empty() {
         url.push_str(&format!("&currency={}", urlencode(currency)));
     }
@@ -216,7 +238,7 @@ struct CheckoutAddonRow {
     id: String,
     name: String,
     description: String,
-    unit_label: &'static str,
+    unit_label: String,
     price_display: String,
     is_quote_on_request: bool,
     selected: bool,
@@ -259,6 +281,7 @@ struct CheckoutView {
 }
 
 fn build_addon_rows(
+    cx: &Cx,
     available: &[ListingAddonDto],
     fields: &BTreeMap<String, String>,
     addon_currency: &str,
@@ -287,11 +310,13 @@ fn build_addon_rows(
                 .cloned()
                 .unwrap_or_default();
             let price_display = if is_quote {
-                "Quote on request".to_string()
+                plain(cx, t!(checkout_quote_on_request))
             } else {
                 match (a.unit_price, addon_fx_rate) {
-                    (Some(price), Some(rate)) => converted_addon_price(price, rate, addon_currency),
-                    _ => format!("Priced in {addon_currency}"),
+                    (Some(price), Some(rate)) => {
+                        converted_addon_price(cx, price, rate, addon_currency)
+                    }
+                    _ => plain(cx, t!(checkout_priced_in, currency: addon_currency)),
                 }
             };
             let (expected_unit_price, expected_is_taxable) = if is_quote {
@@ -313,7 +338,7 @@ fn build_addon_rows(
                 id: id_str,
                 name: a.name.clone(),
                 description: a.description.clone(),
-                unit_label: pricing_unit_label(a.pricing_unit),
+                unit_label: pricing_unit_label(cx, a.pricing_unit),
                 price_display,
                 is_quote_on_request: is_quote,
                 selected,
@@ -327,8 +352,7 @@ fn build_addon_rows(
                     .as_deref()
                     .map(str::trim)
                     .filter(|p| !p.is_empty())
-                    .unwrap_or("Optional note for your host")
-                    .to_string(),
+                    .map_or_else(|| plain(cx, t!(checkout_addon_note_prompt)), str::to_string),
                 guest_note,
                 expected_unit_price,
                 expected_is_taxable,
@@ -346,24 +370,28 @@ async fn checkout_quote_summary(
     guests: u32,
     breakdown: Option<GuestStayQuote>,
 ) -> Result<impl View> {
-    let _ = cx;
+    let locale = active(cx);
+    let stay_line = stay.map(|(a, b)| {
+        plain(
+            cx,
+            t!(
+                checkout_stay_line,
+                check_in: stay_date(locale, a),
+                check_out: stay_date(locale, b),
+                count: guests
+            ),
+        )
+    });
     Ok(view! {
         <aside
             id="checkout-quote-summary"
-            aria-label="Your stay"
+            aria-label=(t!(checkout_your_stay))
             class="h-fit space-y-4 rounded-[var(--radius-surface,16px)] border border-border bg-card p-6"
         >
             <p class="font-serif text-xl">(summary_name)</p>
             <p class="text-sm text-muted-foreground">(summary_location)</p>
-            if let Some((a, b)) = stay {
-                <p class="text-sm">
-                    (format!(
-                        "{} → {} · {} guest(s)",
-                        a.format("%a %-d %b %Y"),
-                        b.format("%a %-d %b %Y"),
-                        guests,
-                    ))
-                </p>
+            if let Some(line) = stay_line {
+                <p class="text-sm">(line)</p>
             }
             if let Some(b) = breakdown {
                 guest_price_breakdown(quote: b)
@@ -381,9 +409,8 @@ async fn checkout_mode_and_actions(
     can_submit: bool,
     oob: bool,
 ) -> Result<impl View> {
-    let _ = cx;
-    let actions = effective_checkout_actions(mode, has_quote_on_request);
-    let note = checkout_note(mode, has_quote_on_request);
+    let actions = effective_checkout_actions(cx, mode, has_quote_on_request);
+    let note = checkout_note(cx, mode, has_quote_on_request);
     Ok(view! {
         <div
             id="checkout-mode-and-actions"
@@ -400,10 +427,10 @@ async fn checkout_mode_and_actions(
                         data-addon-quote-badge=""
                         class="inline-flex rounded-full border border-border bg-card px-2.5 py-0.5 text-xs font-medium"
                     >
-                        "Host quote required before payment"
+                        (t!(checkout_quote_required_badge))
                     </span>
                     <p class="text-xs text-muted-foreground">
-                        "Your selection includes a Quote-on-Request add-on. Submitting sends a Request to Book so your host can price it before payment."
+                        (t!(checkout_quote_required_note))
                     </p>
                 </div>
             }
@@ -450,8 +477,18 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
     let input = "mt-1 block h-11 w-full rounded-lg border border-border bg-card px-3 text-sm text-foreground normal-case tracking-normal font-normal";
     let today = jamaica_today().to_string();
     let current_step = if v.stay.is_some() { 1 } else { 0 };
-    let action = form_action(&v.slug, v.stay, v.guests, &v.currency);
-    let quote_url = format!("/checkout/{}/quote", v.slug);
+    let action = form_action(cx, &v.slug, v.stay, v.guests, &v.currency);
+    let quote_url = path(cx, &format!("/checkout/{}/quote", v.slug));
+    let step_labels = vec![
+        plain(cx, t!(checkout_step_dates)),
+        plain(cx, t!(checkout_step_details)),
+        plain(cx, t!(checkout_step_confirm)),
+    ];
+    let arrival_options: Vec<(&str, String, bool)> = ARRIVAL_TIMES
+        .iter()
+        .enumerate()
+        .map(|(i, value)| (*value, arrival_label(cx, i), v.arrival_time == *value))
+        .collect();
     let (check_in, check_out) = v
         .stay
         .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -463,10 +500,10 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
         <div class="space-y-8">
             <div class="space-y-3">
                 <h1 class="font-serif text-[clamp(32px,4vw,48px)]">
-                    "Confirm and book"
+                    (t!(checkout_heading))
                 </h1>
                 steps(
-                    labels: vec!["Dates".into(), "Your details".into(), "Confirm".into()],
+                    labels: step_labels,
                     current: current_step
                 )
             </div>
@@ -486,10 +523,10 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                         action=(action.clone())
                         class="space-y-4 rounded-[var(--radius-surface,16px)] border border-border bg-card p-6"
                     >
-                        <h2 class="font-serif text-2xl">"Choose your dates"</h2>
+                        <h2 class="font-serif text-2xl">(t!(checkout_choose_dates))</h2>
                         <div class="grid gap-3 sm:grid-cols-3">
                             <label class=(label)>
-                                "Check in"
+                                (t!(checkout_check_in))
                                 <input
                                     id="checkout-check-in"
                                     type="text"
@@ -503,7 +540,7 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                 />
                             </label>
                             <label class=(label)>
-                                "Check out"
+                                (t!(checkout_check_out))
                                 <input
                                     id="checkout-check-out"
                                     type="text"
@@ -517,7 +554,7 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                 />
                             </label>
                             <label class=(label)>
-                                "Guests"
+                                (t!(checkout_guests))
                                 <input
                                     type="number"
                                     name="guests"
@@ -539,7 +576,7 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                             type="submit"
                             class="h-11 rounded-[var(--radius-control,10px)] bg-primary px-6 text-[15px] font-medium text-primary-foreground"
                         >
-                            "See price"
+                            (t!(checkout_see_price))
                         </button>
                     </form>
                 } else {
@@ -572,10 +609,10 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                 value=(enquiry.to_string())
                             />
                         }
-                        <h2 class="font-serif text-2xl">"Your details"</h2>
+                        <h2 class="font-serif text-2xl">(t!(checkout_step_details))</h2>
                         <div class="grid gap-4 sm:grid-cols-2">
                             <label class=(label) for="guest-first-name">
-                                "First name"
+                                (t!(account_first_name))
                                 <input
                                     id="guest-first-name"
                                     name="first_name"
@@ -586,7 +623,7 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                 />
                             </label>
                             <label class=(label) for="guest-last-name">
-                                "Last name"
+                                (t!(account_last_name))
                                 <input
                                     id="guest-last-name"
                                     name="last_name"
@@ -597,7 +634,7 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                 />
                             </label>
                             <label class=(label) for="guest-email">
-                                "Email"
+                                (t!(account_email))
                                 <input
                                     id="guest-email"
                                     name="email"
@@ -609,7 +646,7 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                 />
                             </label>
                             <label class=(label) for="guest-phone">
-                                "Phone"
+                                (t!(profile_phone))
                                 <input
                                     id="guest-phone"
                                     name="phone"
@@ -621,16 +658,14 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                             </label>
                         </div>
                         <label class=(label) for="guest-arrival-time">
-                            "Estimated arrival"
+                            (t!(checkout_arrival))
                             <select
                                 id="guest-arrival-time"
                                 name="arrival_time"
                                 class=(input)
                             >
-                                for t in ARRIVAL_TIMES {
-                                    <option value=(t) selected=(v.arrival_time == t)>
-                                        (t)
-                                    </option>
+                                for (value, label, selected) in arrival_options {
+                                    <option value=(value) selected=(selected)>(label)</option>
                                 }
                             </select>
                         </label>
@@ -642,7 +677,7 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                 <legend
                                     class="px-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase"
                                 >
-                                    "Add-on Services (Optional)"
+                                    (t!(checkout_addons_heading))
                                 </legend>
                                 for addon in v.addons {
                                     <div
@@ -704,7 +739,7 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                                         data-addon-quote-badge=""
                                                         class="inline-flex rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium"
                                                     >
-                                                        "Quote on request"
+                                                        (t!(checkout_quote_on_request))
                                                     </span>
                                                 } else {
                                                     <span class="text-sm font-medium tabular-nums">
@@ -721,10 +756,13 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                                 class=(label)
                                                 for=(format!("addon-qty-{}", addon.id))
                                             >
-                                                (format!(
-                                                    "Quantity ({}–{})",
-                                                    addon.min_quantity,
-                                                    addon.max_quantity,
+                                                (plain(
+                                                    cx,
+                                                    t!(
+                                                        checkout_quantity,
+                                                        min: addon.min_quantity.to_string(),
+                                                        max: addon.max_quantity.to_string()
+                                                    ),
                                                 ))
                                                 <input
                                                     id=(format!("addon-qty-{}", addon.id))
@@ -747,9 +785,9 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                                     for=(format!("addon-date-{}", addon.id))
                                                 >
                                                     (if addon.date_mode == AddonDateMode::Required {
-                                                        "Service date (required)"
+                                                        t!(checkout_service_date_required)
                                                     } else {
-                                                        "Service date (optional)"
+                                                        t!(checkout_service_date_optional)
                                                     })
                                                     <input
                                                         id=(format!("addon-date-{}", addon.id))
@@ -797,7 +835,7 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                         }
                         <div class="space-y-2">
                             <label class=(label) for="checkout-promo-code">
-                                "Promo code"
+                                (t!(checkout_promo_code))
                             </label>
                             <div class="flex gap-2">
                                 <input
@@ -816,7 +854,7 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                     formnovalidate=(true)
                                     class="h-11 shrink-0 rounded-[var(--radius-control,10px)] border border-border px-4 text-sm font-medium"
                                 >
-                                    "Apply"
+                                    (t!(checkout_promo_apply))
                                 </button>
                                 if !v.promo_code.is_empty() {
                                     <button
@@ -827,7 +865,7 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                         formnovalidate=(true)
                                         class="h-11 shrink-0 rounded-[var(--radius-control,10px)] border border-border px-4 text-sm font-medium"
                                     >
-                                        "Remove"
+                                        (t!(checkout_promo_remove))
                                     </button>
                                 }
                             </div>
@@ -842,7 +880,7 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                             }
                         </div>
                         <label class=(label) for="guest-message">
-                            "Message to your host (optional)"
+                            (t!(checkout_message))
                             <textarea
                                 id="guest-message"
                                 name="message_to_host"
@@ -975,7 +1013,7 @@ async fn quote_checkout(
     };
     match quoted {
         Some(Ok((breakdown, refusal))) => (Some(breakdown), refusal, None),
-        Some(Err(why)) => (None, None, Some(why.message())),
+        Some(Err(why)) => (None, None, Some(why.message(cx))),
         None => (None, None, None),
     }
 }
@@ -991,7 +1029,13 @@ async fn build_view(
     let has_quote_req = has_quote_on_request(ctx.selected_addons, &ctx.details.addons);
     let (addon_currency, addon_fx_rate) =
         resolve_checkout_addon_fx(cx, &ctx.details.listing.slug, ctx.details, ctx.currency).await;
-    let addon_rows = build_addon_rows(&ctx.details.addons, fields, &addon_currency, addon_fx_rate);
+    let addon_rows = build_addon_rows(
+        cx,
+        &ctx.details.addons,
+        fields,
+        &addon_currency,
+        addon_fx_rate,
+    );
     let (breakdown, promo_refusal, no_quote) = quote_checkout(cx, ctx, &promo_code).await;
     CheckoutView {
         summary: ListingSummary::from(&ctx.details.listing),
@@ -1023,7 +1067,7 @@ async fn build_view(
 }
 
 /// Checkout. Signed-in guests only; without dates it asks for them first.
-#[page("/checkout/{slug}")]
+#[page("/{locale}/checkout/{slug}")]
 pub async fn checkout_page(cx: &Cx) -> Result<impl View> {
     let slug: &str = slug(cx);
     let guest = require_guest(cx).await.map_err(|e| guard_failure(cx, e))?;
@@ -1052,7 +1096,7 @@ pub async fn checkout_page(cx: &Cx) -> Result<impl View> {
 
 /// Live HTMX quote refresh triggered (debounced 300ms) when add-on selection,
 /// quantity, or service date inputs change (explicitly excluding `guest_note`).
-#[page(POST "/checkout/{slug}/quote")]
+#[page(POST "/{locale}/checkout/{slug}/quote")]
 pub async fn checkout_quote(
     cx: &Cx,
     /// Current checkout form fields for re-quoting.
@@ -1109,7 +1153,7 @@ pub async fn checkout_quote(
 
 /// Places the booking hold (or Request-to-Book when `intent == "request"` or
 /// any `quote_on_request` add-on is selected) for the signed-in guest.
-#[page(POST "/checkout/{slug}")]
+#[page(POST "/{locale}/checkout/{slug}")]
 pub async fn checkout_submit(
     cx: &Cx,
     /// The submitted checkout form.
@@ -1120,6 +1164,7 @@ pub async fn checkout_submit(
         Ok(guest) => guest,
         Err(GuardError::Unauthenticated) => {
             let back = checkout_url(
+                cx,
                 slug,
                 form.check_in,
                 form.check_out,
@@ -1172,12 +1217,12 @@ pub async fn checkout_submit(
     let repricing = form.intent == "apply_promo" || form.intent == "remove_promo";
     if !repricing && (form.intent == "request" || has_quote_req) {
         match place_request(cx, &ctx, &form, view_data.max_guests).await {
-            Ok(id) => return Err(see_other(format!("/requests/{id}")).into()),
+            Ok(id) => return Err(see_other(path(cx, &format!("/requests/{id}"))).into()),
             Err(message) => view_data.error = Some(message),
         }
     } else if !repricing && form.intent.is_empty() {
         match place_booking(cx, &ctx, &form, view_data.max_guests).await {
-            Ok(()) => return Err(see_other("/bookings?new_booking=true").into()),
+            Ok(()) => return Err(see_other(path(cx, "/bookings?new_booking=true")).into()),
             Err(message) => view_data.error = Some(message),
         }
     }
@@ -1188,6 +1233,7 @@ pub async fn checkout_submit(
 /// note length) without overriding server-side `expected_unit_price` /
 /// `expected_is_taxable` drift checks.
 fn validate_client_addons(
+    cx: &Cx,
     selected: &[SelectedAddonInput],
     available: &[ListingAddonDto],
     check_in: NaiveDate,
@@ -1213,7 +1259,7 @@ fn validate_client_addons(
         allow_quote_on_request,
     )
     .map(|_| ())
-    .map_err(|e| addon_validation_message(&e))
+    .map_err(|e| addon_validation_message(cx, &e))
 }
 
 /// Validates the stay and asks `booking_api` for a hold. `Err` carries the
@@ -1224,14 +1270,12 @@ async fn place_booking(
     form: &CheckoutForm,
     max_guests: u32,
 ) -> std::result::Result<(), String> {
-    let (check_in, check_out) = ctx.stay.ok_or_else(|| {
-        "Please choose valid dates: check-out must be after check-in, starting today or later."
-            .to_string()
-    })?;
+    let (check_in, check_out) = ctx.stay.ok_or_else(|| dates_error(cx))?;
     if form.guests == 0 || form.guests > max_guests {
-        return Err(format!("This stay allows 1 to {max_guests} guests."));
+        return Err(guests_error(cx, max_guests));
     }
     validate_client_addons(
+        cx,
         ctx.selected_addons,
         &ctx.details.addons,
         check_in,
@@ -1265,7 +1309,7 @@ async fn place_booking(
     };
     let token = service_token(cx, ctx.guest).map_err(|_| {
         tracing::error!(guest_id = %ctx.guest.user_id, "booking not placed: could not mint the guest's API token");
-        "We couldn't place your booking. Please try again.".to_string()
+        plain(cx, t!(checkout_error_booking))
     })?;
     match get_api_client(cx).create_booking_as(&token, &request).await {
         Ok(booking) => {
@@ -1274,7 +1318,7 @@ async fn place_booking(
         }
         Err(e) => {
             tracing::info!("booking rejected: {e}");
-            Err(user_call_error_message(&e, max_guests, false))
+            Err(user_call_error_message(cx, &e, max_guests, false))
         }
     }
 }
@@ -1287,14 +1331,12 @@ async fn place_request(
     form: &CheckoutForm,
     max_guests: u32,
 ) -> std::result::Result<Uuid, String> {
-    let (check_in, check_out) = ctx.stay.ok_or_else(|| {
-        "Please choose valid dates: check-out must be after check-in, starting today or later."
-            .to_string()
-    })?;
+    let (check_in, check_out) = ctx.stay.ok_or_else(|| dates_error(cx))?;
     if form.guests == 0 || form.guests > max_guests {
-        return Err(format!("This stay allows 1 to {max_guests} guests."));
+        return Err(guests_error(cx, max_guests));
     }
     validate_client_addons(
+        cx,
         ctx.selected_addons,
         &ctx.details.addons,
         check_in,
@@ -1328,7 +1370,7 @@ async fn place_request(
     };
     let token = service_token(cx, ctx.guest).map_err(|_| {
         tracing::error!(guest_id = %ctx.guest.user_id, "request not sent: could not mint the guest's API token");
-        "We couldn't send your request. Please try again.".to_string()
+        plain(cx, t!(checkout_error_request))
     })?;
     match get_api_client(cx)
         .create_booking_request(&token, &body)
@@ -1340,43 +1382,58 @@ async fn place_request(
         }
         Err(e) => {
             tracing::info!("request to book refused: {e}");
-            Err(user_call_error_message(&e, max_guests, true))
+            Err(user_call_error_message(cx, &e, max_guests, true))
         }
     }
 }
 
 /// What to tell the guest when `booking_api` refuses a hold. A refused promo code
 /// comes first: nothing else should hide why the discount wasn't given.
-fn booking_error_message(text: &str, max_guests: u32) -> String {
+fn booking_error_message(cx: &Cx, text: &str, max_guests: u32) -> String {
     // Codes come first: "unavailable" in a currency error's message would also
     // match the word check below.
     if let Some(refusal) = common::app_client::promo_refusal_in_error(text) {
-        refusal.message()
-    } else if let Some(msg) = addon_error_message(text) {
-        msg.to_string()
+        promo_refusal_text(cx, refusal)
+    } else if let Some(msg) = addon_error_message(cx, text) {
+        msg
     } else if text.contains("DATE_UNAVAILABLE") {
-        "Those dates are no longer available. Please choose different dates.".to_string()
+        error_text(cx, Some("DATE_UNAVAILABLE"), "")
     } else if text.contains("BOOKING_MODE_NOT_ALLOWED") {
-        "This property takes requests to book. Please send a request instead.".to_string()
+        plain(cx, t!(checkout_error_request_only))
     } else if text.contains("LISTING_UNAVAILABLE") {
-        "This property is no longer taking bookings.".to_string()
+        error_text(cx, Some("LISTING_UNAVAILABLE"), "")
     } else if text.contains("INVALID_STAY_DATES")
         || text.contains(common::pricing::MINIMUM_STAY_NOT_MET)
     {
-        common::availability::stay_refusal_message_in_error(text)
-            .unwrap_or_else(|| "Please choose valid dates.".to_string())
+        common::availability::stay_refusal_in_error(text).map_or_else(
+            || plain(cx, t!(checkout_error_dates_short)),
+            |(code, english)| {
+                web_ui_common::components::domain::price_breakdown::stay_refusal_text(
+                    cx, &code, &english,
+                )
+            },
+        )
     } else if text.contains("CURRENCY_INACTIVE") {
-        "This currency is no longer offered. Please choose another currency.".to_string()
+        error_text(cx, Some("CURRENCY_INACTIVE"), "")
     } else if text.contains("FX_RATE_UNAVAILABLE") {
-        "We can't take payment in this currency right now. Please choose another currency."
-            .to_string()
+        plain(cx, t!(checkout_error_fx))
     } else if text.contains("available") || text.contains("overlap") || text.contains("conflict") {
-        "Those dates are no longer available. Please choose different dates.".to_string()
+        error_text(cx, Some("DATE_UNAVAILABLE"), "")
     } else if text.contains("max_guests") {
-        format!("This stay allows 1 to {max_guests} guests.")
+        guests_error(cx, max_guests)
     } else {
-        "We couldn't place your booking. Please try again.".to_string()
+        plain(cx, t!(checkout_error_booking))
     }
+}
+
+/// "This stay allows 1 to N guests."
+fn guests_error(cx: &Cx, max_guests: u32) -> String {
+    plain(cx, t!(checkout_error_guests, max: max_guests.to_string()))
+}
+
+/// The dates are missing, in the past or out of order.
+fn dates_error(cx: &Cx) -> String {
+    plain(cx, t!(checkout_error_dates))
 }
 
 macro_rules! legacy_currency_checkout {
@@ -1385,7 +1442,8 @@ macro_rules! legacy_currency_checkout {
         #[page($path)]
         pub async fn $name(cx: &Cx) -> Result<()> {
             let id: &str = id(cx);
-            Err(redirect_permanent(format!("/checkout/{id}?currency={}", $currency)).into())
+            // Unprefixed: the entry redirect adds the guest's language.
+            Err(redirect_permanent(format!("/checkout/{id}?currency={}", $currency)).into()) // l10n-allow
         }
     };
 }
@@ -1410,25 +1468,41 @@ mod promo_tests {
                 r#"Failed to create booking (422): {{"code":"{}","message":"x"}}"#,
                 refusal.code()
             );
-            assert_eq!(booking_error_message(&text, 4), refusal.message());
+            assert_eq!(
+                booking_error_message(&crate::l10n::test_cx("en"), &text, 4),
+                refusal.message()
+            );
         }
     }
 
     #[test]
     fn other_refusals_keep_their_messages() {
         assert!(
-            booking_error_message("Listing is not available", 4).contains("no longer available")
+            booking_error_message(&crate::l10n::test_cx("en"), "Listing is not available", 4)
+                .contains("no longer available")
         );
         assert!(
-            booking_error_message(r#"{"code":"LISTING_UNAVAILABLE"}"#, 4)
-                .contains("no longer taking bookings")
+            booking_error_message(
+                &crate::l10n::test_cx("en"),
+                r#"{"code":"LISTING_UNAVAILABLE"}"#,
+                4
+            )
+            .contains("no longer taking bookings")
         );
-        assert!(booking_error_message("exceeds listing max_guests", 4).contains("1 to 4"));
-        assert!(booking_error_message("FX_RATE_UNAVAILABLE", 4).contains("currency"));
-        assert!(booking_error_message("boom", 4).contains("try again"));
+        assert!(
+            booking_error_message(&crate::l10n::test_cx("en"), "exceeds listing max_guests", 4)
+                .contains("1 to 4")
+        );
+        assert!(
+            booking_error_message(&crate::l10n::test_cx("en"), "FX_RATE_UNAVAILABLE", 4)
+                .contains("currency")
+        );
+        assert!(
+            booking_error_message(&crate::l10n::test_cx("en"), "boom", 4).contains("try again")
+        );
         let short = r#"Failed to create booking (400 Bad Request): {"code":"MINIMUM_STAY_NOT_MET","message":"These dates need a stay of at least 5 nights.","required_nights":5}"#;
         assert_eq!(
-            booking_error_message(short, 4),
+            booking_error_message(&crate::l10n::test_cx("en"), short, 4),
             "These dates need a stay of at least 5 nights."
         );
     }
@@ -1441,7 +1515,7 @@ mod booking_error_codes {
     #[test]
     fn a_currency_problem_never_says_the_dates_are_gone() {
         let text = r#"Failed to create booking (422 Unprocessable Entity): {"code":"FX_RATE_UNAVAILABLE","message":"Foreign exchange rate unavailable for currency pair: USD -> CAD"}"#;
-        let message = booking_error_message(text, 4);
+        let message = booking_error_message(&crate::l10n::test_cx("en"), text, 4);
         assert!(message.contains("currency"), "{message}");
         assert!(!message.contains("dates"), "{message}");
     }
@@ -1449,21 +1523,24 @@ mod booking_error_codes {
     #[test]
     fn taken_dates_ask_for_other_dates() {
         let text = r#"Failed to create booking (409 Conflict): {"code":"DATE_UNAVAILABLE","message":"The requested dates are no longer available."}"#;
-        assert!(booking_error_message(text, 4).contains("no longer available"));
+        assert!(
+            booking_error_message(&crate::l10n::test_cx("en"), text, 4)
+                .contains("no longer available")
+        );
     }
 
     #[test]
     fn invalid_stay_dates_show_their_own_message() {
         let text = r#"Failed to create booking (400 Bad Request): {"code":"INVALID_STAY_DATES","message":"Invalid date range: dates can't be in the past."}"#;
         assert_eq!(
-            booking_error_message(text, 4),
+            booking_error_message(&crate::l10n::test_cx("en"), text, 4),
             "Invalid date range: dates can't be in the past."
         );
     }
 
     #[test]
     fn an_unreadable_invalid_stay_dates_body_still_says_something_useful() {
-        let message = booking_error_message("INVALID_STAY_DATES", 4);
+        let message = booking_error_message(&crate::l10n::test_cx("en"), "INVALID_STAY_DATES", 4);
         assert!(message.contains("valid dates"), "{message}");
     }
 }
@@ -1480,22 +1557,34 @@ mod checkout_form_action {
     #[test]
     fn a_valid_stay_stays_in_the_url() {
         assert_eq!(
-            form_action("sea-grape", Some((day(1), day(4))), 2, "JMD"),
-            "/checkout/sea-grape?check_in=2030-08-01&check_out=2030-08-04&guests=2&currency=JMD"
+            form_action(
+                &crate::l10n::test_cx("en"),
+                "sea-grape",
+                Some((day(1), day(4))),
+                2,
+                "JMD"
+            ),
+            "/en/checkout/sea-grape?check_in=2030-08-01&check_out=2030-08-04&guests=2&currency=JMD"
         );
     }
 
     #[test]
     fn no_stay_posts_to_the_plain_url() {
         assert_eq!(
-            form_action("sea-grape", None, 2, "JMD"),
-            "/checkout/sea-grape"
+            form_action(&crate::l10n::test_cx("en"), "sea-grape", None, 2, "JMD"),
+            "/en/checkout/sea-grape"
         );
     }
 
     #[test]
     fn the_currency_menu_keeps_the_stay_from_that_url() {
-        let action = form_action("sea-grape", Some((day(1), day(4))), 2, "JMD");
+        let action = form_action(
+            &crate::l10n::test_cx("en"),
+            "sea-grape",
+            Some((day(1), day(4))),
+            2,
+            "JMD",
+        );
         let query = action.split_once('?').map(|(_, q)| q).unwrap_or_default();
         let kept =
             web_ui_common::components::domain::currency_selector::search_params_from_query(query);
@@ -1514,7 +1603,7 @@ mod checkout_request {
     #[test]
     fn checkout_request_buttons_follow_the_booking_mode() {
         let intents = |mode| {
-            checkout_actions(mode)
+            checkout_actions(&crate::l10n::test_cx("en"), mode)
                 .into_iter()
                 .map(|(intent, _)| intent)
                 .collect::<Vec<_>>()
@@ -1530,25 +1619,44 @@ mod checkout_request {
             ApiCallError::from_body(409, &format!(r#"{{"code":"{code}","message":"raw"}}"#)).into()
         };
         assert_eq!(
-            request_error_message(&err("REQUEST_ALREADY_LIVE"), 4),
+            request_error_message(&crate::l10n::test_cx("en"), &err("REQUEST_ALREADY_LIVE"), 4),
             RequestRefusal::RequestAlreadyLive.message()
         );
         assert_eq!(
-            request_error_message(&err("REQUEST_WINDOW_TOO_SHORT"), 4),
+            request_error_message(
+                &crate::l10n::test_cx("en"),
+                &err("REQUEST_WINDOW_TOO_SHORT"),
+                4
+            ),
             RequestRefusal::RequestWindowTooShort.message()
         );
-        assert!(request_error_message(&err("DATE_UNAVAILABLE"), 4).contains("no longer available"));
+        assert!(
+            request_error_message(&crate::l10n::test_cx("en"), &err("DATE_UNAVAILABLE"), 4)
+                .contains("no longer available")
+        );
         assert_eq!(
-            request_error_message(&err("PROMO_EXPIRED"), 4),
+            request_error_message(&crate::l10n::test_cx("en"), &err("PROMO_EXPIRED"), 4),
             "That promo code has expired."
         );
-        assert!(request_error_message(&anyhow::anyhow!("network down"), 4).contains("try again"));
+        assert!(
+            request_error_message(
+                &crate::l10n::test_cx("en"),
+                &anyhow::anyhow!("network down"),
+                4
+            )
+            .contains("try again")
+        );
     }
 
     #[test]
     fn checkout_request_a_hold_refused_by_mode_says_to_request() {
         assert!(
-            booking_error_message(r#"{"code":"BOOKING_MODE_NOT_ALLOWED"}"#, 4).contains("request")
+            booking_error_message(
+                &crate::l10n::test_cx("en"),
+                r#"{"code":"BOOKING_MODE_NOT_ALLOWED"}"#,
+                4
+            )
+            .contains("request")
         );
     }
 }
@@ -1562,7 +1670,6 @@ mod checkout_addons_tests {
     use common::models::ListingResponse;
     use rust_decimal_macros::dec;
     use std::sync::Arc;
-    use topcoat::context::Cx;
     use topcoat::view::ViewExt;
     use web_client::TopcoatApiClient;
     use web_ui_common::components::domain::price_breakdown::PriceBreakdown;
@@ -1633,16 +1740,16 @@ mod checkout_addons_tests {
     #[test]
     fn quote_on_request_addon_forces_request_to_book_even_on_instant_listing() {
         assert_eq!(
-            effective_checkout_actions(BookingMode::Instant, false),
-            vec![("", "Confirm reservation")]
+            effective_checkout_actions(&crate::l10n::test_cx("en"), BookingMode::Instant, false),
+            vec![("", "Confirm reservation".to_string())]
         );
         assert_eq!(
-            effective_checkout_actions(BookingMode::Instant, true),
-            vec![("request", "Send request to book")]
+            effective_checkout_actions(&crate::l10n::test_cx("en"), BookingMode::Instant, true),
+            vec![("request", "Send request to book".to_string())]
         );
         assert_eq!(
-            effective_checkout_actions(BookingMode::Both, true),
-            vec![("request", "Send request to book")]
+            effective_checkout_actions(&crate::l10n::test_cx("en"), BookingMode::Both, true),
+            vec![("request", "Send request to book".to_string())]
         );
     }
 
@@ -1680,7 +1787,13 @@ mod checkout_addons_tests {
         );
         fields.insert(format!("addon_selected_{quote_id}"), "on".to_string());
 
-        let rows = build_addon_rows(&addons, &fields, "USD", Some(Decimal::ONE));
+        let rows = build_addon_rows(
+            &crate::l10n::test_cx("en"),
+            &addons,
+            &fields,
+            "USD",
+            Some(Decimal::ONE),
+        );
         let listing = sample_listing(BookingMode::Instant);
         let check_in = day(2030, 8, 1);
         let check_out = day(2030, 8, 5);
@@ -1743,7 +1856,7 @@ mod checkout_addons_tests {
             has_quote_on_request: true,
         };
 
-        let cx = &Cx::default();
+        let cx = &crate::l10n::test_cx("en");
         let html = view! { checkout_view(v: view_data) }
             .first()
             .await
@@ -1773,7 +1886,7 @@ mod checkout_addons_tests {
 
         // 300ms debounce on selection/qty/date, and note input excluded from hx-post/hx-trigger
         assert!(
-            html.contains(r#"hx-post="/checkout/sea-grape/quote""#),
+            html.contains(r#"hx-post="/en/checkout/sea-grape/quote""#),
             "{html}"
         );
         assert!(html.contains("delay:300ms"), "{html}");
@@ -1904,7 +2017,7 @@ mod checkout_addons_tests {
             server.uri(),
         );
         let jwt = web_client::jwt::ServiceJwt::from_secret("test-secret-key-for-unit-tests-1234")?;
-        let cx = Cx::default().with(api).with(jwt);
+        let cx = crate::l10n::test_cx("en").with(api).with(jwt);
         let guest = GuestSession {
             user_id: Uuid::now_v7(),
             email: "guest@example.com".to_string(),
@@ -1944,6 +2057,93 @@ mod checkout_addons_tests {
             .await
             .map_err(|e| format!("expected request creation to succeed: {e}"))?;
         assert_eq!(created_id, req_id);
+        Ok(())
+    }
+
+    /// Spec 108: the language changes only what the guest reads. The hold
+    /// `booking_api` receives is byte-identical from `/en` and `/fr` (the
+    /// arrival time stays the host's English value), and the refusal comes
+    /// back in each language.
+    #[tokio::test]
+    async fn the_hold_request_is_the_same_in_every_language()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let mut bodies = Vec::new();
+        let mut messages = Vec::new();
+        for code in ["en", "fr"] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/api/v1/bookings"))
+                .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
+                    "code": "DATE_UNAVAILABLE",
+                    "message": "The requested dates are no longer available."
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let api = TopcoatApiClient::new(
+                AuthenticatedClient::with_token_provider(Arc::new(DummyToken)),
+                server.uri(),
+                server.uri(),
+                server.uri(),
+            );
+            let jwt =
+                web_client::jwt::ServiceJwt::from_secret("test-secret-key-for-unit-tests-1234")?;
+            let cx = crate::l10n::test_cx(code).with(api).with(jwt);
+            let details = ListingDetails {
+                listing: sample_listing(BookingMode::Instant),
+                images: Vec::new(),
+                host_name: None,
+                rating_summary: None,
+                addons: Vec::new(),
+            };
+            let guest = GuestSession {
+                user_id: Uuid::nil(),
+                email: "guest@example.com".to_string(),
+                name: "Guest User".to_string(),
+            };
+            let form = CheckoutForm {
+                check_in: day(2030, 8, 1),
+                check_out: day(2030, 8, 5),
+                guests: 2,
+                currency: "USD".to_string(),
+                first_name: "Guest".to_string(),
+                last_name: "User".to_string(),
+                email: "guest@example.com".to_string(),
+                phone: String::default(),
+                arrival_time: ARRIVAL_TIMES[3].to_string(),
+                message_to_host: "Hola".to_string(),
+                promo_code: String::default(),
+                intent: String::default(),
+                enquiry_id: None,
+                fields: BTreeMap::new(),
+            };
+            let ctx = CheckoutStayContext {
+                details: &details,
+                guest: &guest,
+                stay: Some((day(2030, 8, 1), day(2030, 8, 5))),
+                guests: 2,
+                currency: "USD",
+                selected_addons: &[],
+            };
+            let refused = place_booking(&cx, &ctx, &form, 6).await;
+            messages.push(refused.err().unwrap_or_default());
+            let received = server.received_requests().await.unwrap_or_default();
+            bodies.push(received.into_iter().map(|r| r.body).collect::<Vec<_>>());
+        }
+        assert_eq!(bodies[0].len(), 1, "one hold per language");
+        assert_eq!(
+            bodies[0], bodies[1],
+            "the hold request must not depend on language"
+        );
+        let body: serde_json::Value = serde_json::from_slice(&bodies[0][0])?;
+        assert_eq!(body["estimated_arrival_time"], "9:00 PM (Late arrival)");
+        assert_eq!(
+            messages,
+            [
+                "Those dates are no longer available. Please choose different dates.",
+                "Ces dates ne sont plus disponibles. Veuillez choisir d'autres dates.",
+            ]
+        );
         Ok(())
     }
 }

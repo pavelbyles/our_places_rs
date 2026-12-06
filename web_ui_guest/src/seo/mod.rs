@@ -9,7 +9,7 @@ use common::models::ListingResponse;
 use topcoat::context::BaseUrl;
 use topcoat::router::content::sitemap::{Sitemap, SitemapUrl};
 use web_client::TopcoatApiClient;
-use web_ui_common::shell_guest::POLICY_LINKS;
+use web_ui_common::shell_guest::POLICY_PATHS;
 
 /// The listing's `VacationRental` structured data.
 pub mod json_ld;
@@ -19,37 +19,70 @@ pub mod titles;
 /// robots.txt for an environment search engines must stay out of.
 pub const DISALLOW_ALL: &str = "User-agent: *\nDisallow: /\n";
 
-/// robots.txt `Disallow` rules for the guest portal (spec 102 §1.3): sign-in
-/// and account pages, checkout and booking flows, and listing sub-routes
-/// that are not content. `*` matches any run of characters, and each rule is
-/// a prefix (`/listings/*/calendar` also covers `calendar.ics`). These paths
-/// also stay `X-Robots-Tag: noindex` on an indexable site (§1.6).
-pub const PRIVATE_PREFIXES: &[&str] = &[
-    "/checkout/",
-    "/bookings",
-    "/profile",
-    "/requests",
-    "/reviews/",
-    "/login",
-    "/logout",
-    "/register",
-    "/verify",
-    "/currency/",
-    "/listings/*/quote",
-    "/listings/*/enquire",
-    "/listings/*/calendar",
+/// robots.txt `Disallow` rules for pages that live under every `/{locale}`
+/// prefix (spec 102 §1.3, spec 108 §SEO): sign-in and account pages,
+/// checkout and booking flows, and listing sub-routes that are not content.
+/// `*` matches any run of characters, and each rule is a prefix. Emitted
+/// once per locale (`/es/bookings`) by [`private_rules`].
+pub const LOCALIZED_PRIVATE: &[&str] = &[
+    "/checkout/",           // l10n-allow: robots rule
+    "/bookings",            // l10n-allow: robots rule
+    "/profile",             // l10n-allow: robots rule
+    "/requests",            // l10n-allow: robots rule
+    "/reviews/",            // l10n-allow: robots rule
+    "/login",               // l10n-allow: robots rule
+    "/register",            // l10n-allow: robots rule
+    "/verify",              // l10n-allow: robots rule
+    "/listings/*/quote",    // l10n-allow: robots rule
+    "/listings/*/enquire",  // l10n-allow: robots rule
+    "/listings/*/calendar", // l10n-allow: robots rule
 ];
+
+/// Private rules for routes that stay unprefixed: the currency and language
+/// switches, sign-out, and the `.ics` feeds (`/listings/*/calendar` covers
+/// `calendar.ics`).
+pub const UNPREFIXED_PRIVATE: &[&str] = &[
+    "/currency/",
+    "/language/",
+    "/logout",
+    "/listings/*/calendar", // l10n-allow: robots rule
+];
+
+/// Every private robots rule: the unprefixed ones, then each localized rule
+/// bare and under every locale. The bare form covers pages not yet moved
+/// under `/{locale}` and, after that, the entry redirects to them. These
+/// paths also stay `X-Robots-Tag: noindex` on an indexable site (§1.6).
+pub fn private_rules() -> Vec<String> {
+    let bare = UNPREFIXED_PRIVATE
+        .iter()
+        .chain(LOCALIZED_PRIVATE)
+        .map(|rule| (*rule).to_string());
+    let prefixed = common::locale::SupportedLocale::ALL
+        .into_iter()
+        .flat_map(|locale| {
+            LOCALIZED_PRIVATE
+                .iter()
+                .map(move |rule| format!("/{locale}{rule}"))
+        });
+    let mut rules: Vec<String> = Vec::new();
+    for rule in bare.chain(prefixed) {
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
+    }
+    rules
+}
 
 /// The guest robots.txt (spec 102 §1.3). Not indexable: everything is
 /// disallowed and no sitemap is named. Indexable: every
-/// [`PRIVATE_PREFIXES`] rule is disallowed, everything else (including
+/// [`private_rules`] rule is disallowed, everything else (including
 /// assets, which pages need to render) is allowed, and the sitemap is named
 /// by its absolute URL.
 pub fn robots_txt(base: &BaseUrl, indexable: bool) -> String {
     if !indexable {
         return DISALLOW_ALL.to_string();
     }
-    let disallows: String = PRIVATE_PREFIXES
+    let disallows: String = private_rules()
         .iter()
         .map(|rule| format!("Disallow: {rule}\n"))
         .collect();
@@ -122,7 +155,7 @@ pub const SITEMAP_PAGE_SIZE: u32 = 100;
 pub const SITEMAP_MAX_PAGES: u32 = 50;
 
 /// Public pages listed before the listings.
-const STATIC_PATHS: [&str; 3] = ["/", "/listings", "/about"];
+const STATIC_PATHS: [&str; 3] = ["/", "/listings", "/about"]; // l10n-allow: prefixed per locale below
 
 /// Why the sitemap could not be built.
 #[derive(Debug)]
@@ -187,18 +220,32 @@ pub async fn collect_listings(
 pub fn sitemap_for(mut listings: Vec<ListingResponse>) -> Sitemap {
     listings.sort_by(|a, b| a.slug.cmp(&b.slug));
     listings.dedup_by(|a, b| a.slug == b.slug);
-    let pages = STATIC_PATHS
+    // Every page once per language (spec 108 FR-17): `/en/…`, `/es/…`, `/fr/…`.
+    let pages: Vec<(String, Option<SystemTime>)> = STATIC_PATHS
         .into_iter()
-        .chain(POLICY_LINKS.iter().map(|(path, _)| *path))
-        .map(SitemapUrl::new);
-    let listings = listings.into_iter().map(|listing| {
-        let url = SitemapUrl::new(format!("/listings/{}", listing.slug));
-        match listing.last_modified_at {
-            Some(at) => url.last_modified(SystemTime::from(at)),
-            None => url,
-        }
-    });
-    Sitemap::new().urls(pages).urls(listings)
+        .chain(POLICY_PATHS)
+        .map(|path| (path.to_string(), None))
+        .chain(listings.into_iter().map(|listing| {
+            (
+                format!("/listings/{}", listing.slug), // l10n-allow: prefixed per locale below
+                listing.last_modified_at.map(SystemTime::from),
+            )
+        }))
+        .collect();
+    let urls = common::locale::SupportedLocale::ALL
+        .into_iter()
+        .flat_map(|locale| {
+            let prefix = format!("/{locale}");
+            pages.iter().map(move |(path, modified)| {
+                let url = SitemapUrl::new(web_ui_common::l10n::localized(&prefix, path));
+                match modified {
+                    Some(at) => url.last_modified(*at),
+                    None => url,
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    Sitemap::new().urls(urls)
 }
 
 #[cfg(test)]

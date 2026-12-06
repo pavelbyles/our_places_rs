@@ -25,7 +25,7 @@ test.describe('Guest Portal - Listing Detail & Dynamic Pricing', () => {
     await expect(page.locator('text=What this place offers')).toBeVisible();
 
     // 4. Reserve button linking to checkout
-    const reserveBtn = page.locator(`a[href="/checkout/${targetVilla.slug}"]`).first();
+    const reserveBtn = page.locator(`a[href="/en/checkout/${targetVilla.slug}"]`).first();
     await expect(reserveBtn).toBeVisible();
     // The hold window is deploy configuration, so only the action is asserted.
     await expect(reserveBtn).toContainText('Reserve');
@@ -103,7 +103,7 @@ test.describe('Guest Portal - Luxury listing page (#122)', () => {
     }
     await expect(page.getByTestId('drive-times')).toContainText('30 min');
     await expect(page.getByTestId('plan-your-stay')).toBeVisible();
-    await expect(page.getByTestId('site-footer').locator('a[href="/terms"]')).toBeVisible();
+    await expect(page.getByTestId('site-footer').locator('a[href="/en/terms"]')).toBeVisible();
   });
 
   test('an add-on opens the enquiry with the service named', { tag: '@new-only' }, async ({ page }) => {

@@ -3,6 +3,12 @@
 
 /// Shared add-on service presentation and form helpers.
 pub mod addons;
+/// Redirects unprefixed URLs to their locale-prefixed page.
+pub mod entry;
+/// The `/{locale}` prefix, the guest catalog and translated API errors.
+pub mod l10n;
+#[cfg(test)]
+mod l10n_tests;
 /// The `/` layout wrapping every page in the guest shell.
 pub mod layout;
 /// Routed pages of the guest portal.

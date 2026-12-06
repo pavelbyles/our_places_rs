@@ -5,6 +5,7 @@ use actix_web::web;
 use api_core::api_common::content_negotiation_middleware;
 use api_core::{error::ApiError, models::BookingResponse, pagination};
 use chrono::{DateTime, Utc};
+use common::locale::SupportedLocale;
 use common::models::ListingResponse;
 use db_core::models::User;
 use serde::{Deserialize, Serialize};
@@ -122,6 +123,8 @@ pub struct UserResponse {
     pub roles: Vec<String>,
     /// Preferred currency code.
     pub default_currency: String,
+    /// Preferred guest-portal language code, or `None` until one is saved.
+    pub preferred_locale: Option<String>,
     /// When this was soft-deleted, if it was.
     pub deleted_at: Option<DateTime<Utc>>,
     /// Unique public handle, e.g. `jane-brown`.
@@ -153,6 +156,23 @@ fn field_error(field: &'static str, message: String) -> ApiError {
     ApiError::ValidationError(errors)
 }
 
+/// `raw` as a canonical [`SupportedLocale`] code, or a 400 on
+/// `preferred_locale` when it is not one (spec 108 FR-1).
+fn locale_field(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    raw.map(|code| {
+        code.parse::<SupportedLocale>()
+            .map(|locale| locale.code().to_string())
+            .map_err(|_| {
+                tracing::warn!(requested = code, "unsupported preferred_locale rejected");
+                field_error(
+                    "preferred_locale",
+                    "Choose one of the supported languages: en, es or fr.".to_string(),
+                )
+            })
+    })
+    .transpose()
+}
+
 fn map_user_to_response(user: User) -> UserResponse {
     UserResponse {
         id: user.id,
@@ -168,6 +188,7 @@ fn map_user_to_response(user: User) -> UserResponse {
         attributes: user.attributes,
         roles: user.roles.into_iter().map(|r| r.to_string()).collect(),
         default_currency: user.default_currency,
+        preferred_locale: user.preferred_locale,
         deleted_at: user.deleted_at,
         slug: user.slug,
     }

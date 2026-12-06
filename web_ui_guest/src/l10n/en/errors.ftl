@@ -1,0 +1,33 @@
+# Backend rejections shown to guests (spec 108 FR-19). Pages translate
+# their own codes; these cover codes any page can meet.
+error_generic = Something went wrong. Please try again, or contact us if it keeps happening.
+error_unavailable = This service is busy right now. Please try again in a minute.
+error_rate_limited = Too many attempts. Please wait a moment and try again.
+error_fx_unavailable = We can't show prices in your currency right now. Please try again shortly.
+error_date_unavailable = Those dates are no longer available. Please choose different dates.
+error_listing_unavailable = This property is no longer taking bookings.
+error_currency_inactive = This currency is no longer offered. Please choose another currency.
+error_session_expired = Your session has expired. Please sign in and try again.
+refusal_booking_mode = This property doesn't accept that kind of booking.
+refusal_request_live = You already have an open request for this property.
+refusal_request_not_open = This request is no longer open.
+refusal_request_expired = This request has expired.
+refusal_quote_expired = This quote has expired.
+refusal_quote_superseded = The host has sent a newer quote. Please review it before continuing.
+refusal_invalid_quote_price = Please enter a stay price above zero with at most 2 decimal places.
+refusal_window_too_short = Check-in is too soon for a request. Please book instantly if available.
+refusal_decline_note = Please explain the reason for declining.
+refusal_own_listing = You can't book your own property.
+refusal_not_party = You don't have access to this request.
+promo_not_found = That promo code isn't valid.
+promo_deactivated = That promo code is no longer active.
+promo_not_yet_valid = That promo code isn't valid yet.
+promo_expired = That promo code has expired.
+promo_listing_not_eligible = That promo code can't be used for this property.
+promo_fx_unavailable = That promo code can't be used in this currency right now.
+promo_min_nights = This stay is too short for that promo code.
+promo_dates_not_eligible = That promo code can't be used for these dates.
+promo_min_value = This booking doesn't reach the minimum value for that promo code.
+promo_usage_limit = That promo code has reached its usage limit.
+promo_guest_limit = You've already used that promo code the maximum number of times.
+money_unavailable = Amount unavailable

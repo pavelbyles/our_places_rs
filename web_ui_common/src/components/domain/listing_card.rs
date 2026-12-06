@@ -8,10 +8,11 @@ use topcoat::{
     view::{Attributes, View, attributes, class, component, view},
 };
 
-use super::price_breakdown::money;
 use super::responsive_image::responsive_image;
 use crate::components::map::MapPoint;
 use crate::components::star_rating::star_rating;
+use crate::l10n::money::{MoneyStyle, format_money};
+use crate::l10n::{active_or_en, plain, prefix, t};
 use topcoat::context::Cx;
 
 /// A listing's host, for "Hosted by" links to `/listings?host={slug}`.
@@ -25,8 +26,8 @@ pub struct HostLink {
 
 impl HostLink {
     /// `/listings?host={slug}`.
-    pub fn href(&self) -> String {
-        format!("/listings?host={}", self.slug)
+    pub fn href(&self, cx: &Cx) -> String {
+        format!("{}/listings?host={}", prefix(cx), urlencode(&self.slug))
     }
 }
 
@@ -39,8 +40,9 @@ pub struct ListingSummary {
     pub name: String,
     /// Primary photo URL, if any.
     pub image_url: Option<String>,
-    /// Nightly price, already formatted (e.g. `1,650`).
-    pub price: String,
+    /// Nightly rate in `currency`; `None` when the listing has none, which
+    /// the card shows as unavailable rather than as an amount.
+    pub nightly: Option<Decimal>,
     /// Currency of `price`.
     pub currency: String,
     /// Country.
@@ -136,51 +138,61 @@ pub enum StayTotalLines {
 }
 
 impl ListingSummary {
-    /// The card's price line: `Ok("US$1,650")`, or `Err("Price unavailable in JMD")`
-    /// when no rate could quote it (never a made-up amount).
-    pub fn price_text(&self) -> std::result::Result<String, String> {
-        match &self.price_unavailable_in {
-            Some(code) => Err(format!("Price unavailable in {code}")),
-            None => Ok(format!(
-                "{}{}",
-                common::money::price_prefix(&self.currency),
-                self.price
-            )),
+    /// The card's price line in the request's language: `Ok("US$1,650")`,
+    /// or `Err("Price unavailable in JMD")` when no rate could quote it or
+    /// it cannot be formatted (never a made-up amount).
+    pub fn price_text(&self, cx: &Cx) -> std::result::Result<String, String> {
+        let unavailable = |code: &str| plain(cx, t!(card_price_unavailable, currency: code));
+        if let Some(code) = &self.price_unavailable_in {
+            return Err(unavailable(code));
         }
+        let Some(nightly) = self.nightly else {
+            tracing::warn!(slug = %self.slug, "listing has no nightly rate");
+            return Err(unavailable(&self.currency));
+        };
+        format_money(
+            active_or_en(cx),
+            &self.currency,
+            nightly,
+            MoneyStyle::Headline,
+        )
+        .map_err(|error| {
+            tracing::error!(slug = %self.slug, %error, "nightly rate could not be formatted");
+            unavailable(&self.currency)
+        })
     }
 
-    /// `/listings/{slug}`, carrying any search.
-    pub fn href(&self) -> String {
+    /// `/{locale}/listings/{slug}`, carrying any search.
+    pub fn href(&self, cx: &Cx) -> String {
+        let base = format!("{}/listings/{}", prefix(cx), self.slug);
         match &self.search_query {
-            Some(query) => format!("/listings/{}?{query}", self.slug),
-            None => format!("/listings/{}", self.slug),
+            Some(query) => format!("{base}?{query}"),
+            None => base,
         }
     }
 
     /// The lines about a searched stay. `None` with no dates, and when a missing
     /// rate already says "Price unavailable" on the card.
-    pub fn stay_total_lines(&self) -> Option<StayTotalLines> {
+    /// A total that cannot be formatted is shown as unavailable.
+    pub fn stay_total_lines(&self, cx: &Cx) -> Option<StayTotalLines> {
         match &self.stay_total {
             Some(total) => {
-                let nights = match total.nights {
-                    1 => "1 night".to_string(),
-                    n => format!("{n} nights"),
-                };
-                let includes = if total.damage_deposit > Decimal::ZERO {
-                    format!(
-                        "Includes taxes, fees and a {} refundable deposit",
-                        money(&total.currency, total.damage_deposit)
-                    )
-                } else {
-                    "Includes taxes and fees".to_string()
-                };
-                Some(StayTotalLines::Total {
-                    amount: format!(
-                        "{} total for {nights}",
-                        money(&total.currency, total.total_amount)
-                    ),
-                    includes,
-                })
+                let locale = active_or_en(cx);
+                let item = |amount| format_money(locale, &total.currency, amount, MoneyStyle::Item);
+                let lines = item(total.total_amount).and_then(|amount| {
+                    let includes = if total.damage_deposit > Decimal::ZERO {
+                        let deposit = item(total.damage_deposit)?;
+                        plain(cx, t!(card_includes_deposit, deposit))
+                    } else {
+                        plain(cx, t!(card_includes))
+                    };
+                    let amount = plain(cx, t!(card_stay_total, amount, nights: total.nights));
+                    Ok(StayTotalLines::Total { amount, includes })
+                });
+                Some(lines.unwrap_or_else(|error| {
+                    tracing::error!(slug = %self.slug, %error, "stay total could not be formatted");
+                    StayTotalLines::Unavailable
+                }))
             }
             None => (self.stay_searched && self.price_unavailable_in.is_none())
                 .then_some(StayTotalLines::Unavailable),
@@ -195,11 +207,16 @@ impl ListingSummary {
         }
     }
 
-    /// "4 Guests · 2 Bedrooms · 2 Baths".
-    pub fn specs(&self) -> String {
-        format!(
-            "{} Guests · {} Bedrooms · {} Baths",
-            self.max_guests, self.bedrooms, self.full_bathrooms
+    /// "4 Guests · 2 Bedrooms · 2 Baths", in the request's language.
+    pub fn specs(&self, cx: &Cx) -> String {
+        plain(
+            cx,
+            t!(
+                card_specs,
+                guests: self.max_guests,
+                bedrooms: self.bedrooms,
+                baths: self.full_bathrooms
+            ),
         )
     }
 }
@@ -216,11 +233,11 @@ pub async fn listing_card(
     #[default]
     mut attrs: Attributes,
 ) -> Result<impl View> {
-    let href = listing.href();
+    let href = listing.href(cx);
     let location = listing.location();
-    let specs = listing.specs();
-    let price = listing.price_text();
-    let stay_lines = listing.stay_total_lines();
+    let specs = listing.specs(cx);
+    let price = listing.price_text(cx);
+    let stay_lines = listing.stay_total_lines(cx);
     let ListingSummary {
         name,
         image_url,
@@ -266,9 +283,9 @@ pub async fn listing_card(
                 match price {
                     Ok(price) => {
                         <p class="text-sm">
-                            <span class="text-muted-foreground">"from "</span>
+                            <span class="text-muted-foreground">(t!(card_from)) " "</span>
                             <span class="font-medium">(price)</span>
-                            <span class="text-muted-foreground">" per night"</span>
+                            <span class="text-muted-foreground">" " (t!(card_per_night))</span>
                         </p>
                     }
                     Err(unavailable) => {
@@ -280,7 +297,7 @@ pub async fn listing_card(
                         </p>
                     }
                 }
-                <a href=(href) class="text-sm font-medium">"View Listing"</a>
+                <a href=(href) class="text-sm font-medium">(t!(card_view_listing))</a>
             </div>
             match stay_lines {
                 Some(StayTotalLines::Total { amount, includes }) => {
@@ -294,7 +311,7 @@ pub async fn listing_card(
                         class="text-sm text-muted-foreground"
                         data-stay-total-unavailable=""
                     >
-                        "Total unavailable for these dates"
+                        (t!(card_total_unavailable))
                     </p>
                 }
                 None => {
@@ -311,11 +328,7 @@ impl From<&common::models::ListingResponse> for ListingSummary {
             slug: l.slug.clone(),
             name: l.name.clone(),
             image_url: l.primary_image_url.clone(),
-            // Whole units, grouped ("1,650").
-            price: l
-                .price_per_night
-                .map(common::money::grouped_whole)
-                .unwrap_or_else(|| "0".to_string()),
+            nightly: l.price_per_night,
             currency: l.base_currency.clone(),
             country: l.country.clone(),
             city: l.city.clone(),
@@ -345,7 +358,7 @@ pub fn listing_card_map_attrs(cx: &Cx, listing: &ListingSummary) -> Attributes {
     match listing.map_point {
         Some(point) => {
             let price = listing
-                .price_text()
+                .price_text(cx)
                 .unwrap_or_else(|unavailable| unavailable);
             attributes! {
                 data-map-lat=(point.lat.to_string())
@@ -368,9 +381,9 @@ pub async fn map_card_template(
     /// The listing to show.
     listing: ListingSummary,
 ) -> Result<impl View> {
-    let href = listing.href();
-    let price = listing.price_text();
-    let total = match listing.stay_total_lines() {
+    let href = listing.href(cx);
+    let price = listing.price_text(cx);
+    let total = match listing.stay_total_lines(cx) {
         Some(StayTotalLines::Total { amount, .. }) => Some(amount),
         _ => None,
     };
@@ -395,7 +408,7 @@ pub async fn map_card_template(
                         Ok(price) => {
                             <span class="text-sm">
                                 <span class="font-medium">(price)</span>
-                                <span class="text-muted-foreground">" per night"</span>
+                                <span class="text-muted-foreground">" " (t!(card_per_night))</span>
                             </span>
                         }
                         Err(unavailable) => {
@@ -405,7 +418,7 @@ pub async fn map_card_template(
                     if let Some(total) = total {
                         <span class="text-xs text-muted-foreground">(total)</span>
                     }
-                    <span class="text-sm font-medium text-primary">"View Listing"</span>
+                    <span class="text-sm font-medium text-primary">(t!(card_view_listing))</span>
                 </span>
             </a>
         </template>
@@ -424,7 +437,7 @@ mod stay_card_tests {
             slug: "sea-grape".into(),
             name: "Sea Grape".into(),
             image_url: None,
-            price: "650".into(),
+            nightly: Some(Decimal::from(650)),
             currency: "USD".into(),
             country: "Jamaica".into(),
             city: None,
@@ -444,17 +457,26 @@ mod stay_card_tests {
 
     #[test]
     fn price_text_has_one_unambiguous_prefix() {
-        assert_eq!(summary().price_text(), Ok("US$650".to_string()));
+        assert_eq!(
+            summary().price_text(&Cx::new().with(topcoat::l10n::locale!("en"))),
+            Ok("US$650".to_string())
+        );
         let jmd = ListingSummary {
             currency: "JMD".into(),
             ..summary()
         };
-        assert_eq!(jmd.price_text(), Ok("J$650".to_string()));
+        assert_eq!(
+            jmd.price_text(&Cx::new().with(topcoat::l10n::locale!("en"))),
+            Ok("J$650".to_string())
+        );
     }
 
     #[test]
     fn specs_name_bedrooms_as_bedrooms() {
-        assert_eq!(summary().specs(), "4 Guests · 2 Bedrooms · 2 Baths");
+        assert_eq!(
+            summary().specs(&Cx::new().with(topcoat::l10n::locale!("en"))),
+            "4 Guests · 2 Bedrooms · 2 Baths"
+        );
     }
 
     fn total(nights: i32, deposit: Decimal) -> StayTotal {
@@ -474,7 +496,7 @@ mod stay_card_tests {
     }
 
     async fn both_cards(listing: ListingSummary) -> [String; 2] {
-        let cx = &Cx::default();
+        let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
         let other = listing.clone();
         [
             html(view! { listing_card(listing: listing) }, cx).await,
@@ -490,9 +512,9 @@ mod stay_card_tests {
             ..summary()
         };
         for out in both_cards(listing).await {
-            assert!(out.contains("USD $3,420.50 total for 5 nights"), "{out}");
+            assert!(out.contains("US$3,420.50 total for 5 nights"), "{out}");
             assert!(
-                out.contains("Includes taxes, fees and a USD $500.00 refundable deposit"),
+                out.contains("Includes taxes, fees and a US$500.00 refundable deposit"),
                 "{out}"
             );
             assert!(out.contains("US$650"), "the nightly line stays: {out}");
@@ -507,7 +529,7 @@ mod stay_card_tests {
             ..summary()
         };
         for out in both_cards(listing).await {
-            assert!(out.contains("USD $3,420.50 total for 1 night"), "{out}");
+            assert!(out.contains("US$3,420.50 total for 1 night"), "{out}");
             assert!(!out.contains("1 nights"), "{out}");
             assert!(out.contains("Includes taxes and fees"), "{out}");
             assert!(!out.contains("deposit"), "{out}");
@@ -544,7 +566,7 @@ mod stay_card_tests {
             assert!(!out.contains("total for"), "{out}");
             assert!(!out.contains("Total unavailable"), "{out}");
             assert!(!out.contains("data-stay-total"), "{out}");
-            assert!(out.contains(r#"href="/listings/sea-grape""#), "{out}");
+            assert!(out.contains(r#"href="/en/listings/sea-grape""#), "{out}");
         }
     }
 
@@ -557,7 +579,7 @@ mod stay_card_tests {
         for out in both_cards(listing).await {
             assert!(
                 out.contains(
-                    r#"href="/listings/sea-grape?check_in=2030-08-01&amp;check_out=2030-08-04&amp;guests=2""#
+                    r#"href="/en/listings/sea-grape?check_in=2030-08-01&amp;check_out=2030-08-04&amp;guests=2""#
                 ),
                 "{out}"
             );

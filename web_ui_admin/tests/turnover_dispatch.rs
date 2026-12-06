@@ -126,6 +126,7 @@ async fn login_cookie(
                 roles: vec![role.to_string()],
                 slug: format!("{role}-user"),
                 default_currency: "USD".to_string(),
+                preferred_locale: None,
                 deleted_at: None,
             }),
         )

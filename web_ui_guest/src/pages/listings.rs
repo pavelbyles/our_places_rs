@@ -1,3 +1,4 @@
+use crate::l10n::{error_text, path, prefix, t};
 use common::app_client::ListingSearchRefusal;
 use common::models::ListingResponse;
 use common::query::urlencode;
@@ -8,6 +9,7 @@ use topcoat::{
     router::{page, parse_query_params},
     view::{View, attributes, class, component, view},
 };
+use web_ui_common::l10n::plain;
 
 use crate::seo::titles;
 use web_client::{client::ListingSearchParams, get_api_client};
@@ -76,8 +78,8 @@ impl SearchQuery {
         }
     }
 
-    /// This search, shown as `view`.
-    fn view_href(&self, view: ResultsView, currency: Option<String>) -> String {
+    /// This search, shown as `view`, under the locale `prefix` (`"/es"`).
+    fn view_href(&self, prefix: &str, view: ResultsView, currency: Option<String>) -> String {
         let pairs = [("q", given(&self.q)), ("host", self.host())]
             .into_iter()
             .filter_map(|(key, value)| value.map(|v| format!("{key}={}", urlencode(&v))))
@@ -85,7 +87,7 @@ impl SearchQuery {
             .chain(std::iter::once(format!("view={}", view.as_str())))
             .collect::<Vec<_>>()
             .join("&");
-        format!("/listings?{pairs}")
+        format!("{prefix}/listings?{pairs}")
     }
 
     fn has_dates(&self) -> bool {
@@ -115,8 +117,8 @@ impl SearchQuery {
         }
     }
 
-    /// This search without its host.
-    fn all_listings_href(&self, currency: Option<String>) -> String {
+    /// This search without its host, under the locale `prefix`.
+    fn all_listings_href(&self, prefix: &str, currency: Option<String>) -> String {
         let text = given(&self.q).map(|q| format!("q={}", urlencode(&q)));
         let query = text
             .into_iter()
@@ -124,9 +126,9 @@ impl SearchQuery {
             .collect::<Vec<_>>()
             .join("&");
         if query.is_empty() {
-            "/listings".to_string()
+            format!("{prefix}/listings")
         } else {
-            format!("/listings?{query}")
+            format!("{prefix}/listings?{query}")
         }
     }
 }
@@ -141,8 +143,6 @@ enum SearchOutcome {
     /// Anything else went wrong.
     Failed,
 }
-
-const SEARCH_FAILED: &str = "We couldn't load listings. Please try again.";
 
 /// Sorts a search result, and logs a failure. Only the error's outermost text is
 /// logged, because the causes can include the URL, and so the search text.
@@ -193,7 +193,7 @@ async fn listing_search_form(
         <form
             id="listing-search-form"
             method="get"
-            action="/listings"
+            action=(path(cx, "/listings"))
             role="search"
             class="grid grid-cols-2 items-end gap-3 md:flex md:flex-wrap md:justify-end"
         >
@@ -204,18 +204,18 @@ async fn listing_search_form(
                 <input type="hidden" name="currency" value=(currency) />
             }
             <div class="col-span-2 flex flex-col gap-1">
-                <label for="listing-search" class=(label)>"Where"</label>
+                <label for="listing-search" class=(label)>(t!(listings_where))</label>
                 <input
                     id="listing-search"
                     name="q"
                     type="search"
                     value=(given(&query.q).unwrap_or_default())
-                    placeholder="Search by name or place..."
+                    placeholder=(plain(cx, t!(listings_where_placeholder)))
                     class=(format!("{input} w-full md:w-64"))
                 />
             </div>
             <label class=(label)>
-                "Check in"
+                (t!(listings_check_in))
                 <input
                     id="search-check-in"
                     type="text"
@@ -229,7 +229,7 @@ async fn listing_search_form(
                 />
             </label>
             <label class=(label)>
-                "Check out"
+                (t!(listings_check_out))
                 <input
                     id="search-check-out"
                     type="text"
@@ -243,7 +243,7 @@ async fn listing_search_form(
                 />
             </label>
             <label class=(label)>
-                "Guests"
+                (t!(listings_guests))
                 <input
                     id="search-guests"
                     type="number"
@@ -257,7 +257,7 @@ async fn listing_search_form(
                 type="submit"
                 class="h-11 rounded-full bg-primary px-5 text-sm font-medium text-primary-foreground"
             >
-                "Search"
+                (t!(listings_search))
             </button>
         </form>
     })
@@ -309,7 +309,7 @@ async fn listings_results(
                         if maps_on {
                             <nav
                                 data-view-toggle=""
-                                aria-label="Show results as"
+                                aria-label=(plain(cx, t!(listings_view_as)))
                                 class="mb-6 flex gap-2 md:hidden"
                             >
                                 <a
@@ -318,7 +318,7 @@ async fn listings_results(
                                     aria-current=(list_current)
                                     class=(TOGGLE_LINK)
                                 >
-                                    "List"
+                                    (t!(listings_view_list))
                                 </a>
                                 <a
                                     href=(links.map)
@@ -326,7 +326,7 @@ async fn listings_results(
                                     aria-current=(map_current)
                                     class=(TOGGLE_LINK)
                                 >
-                                    "Map"
+                                    (t!(listings_view_map))
                                 </a>
                             </nav>
                         }
@@ -334,7 +334,7 @@ async fn listings_results(
                             id="listings-grid"
                             data-results-list=""
                             role="region"
-                            aria-label="Available villas"
+                            aria-label=(plain(cx, t!(listings_results_label)))
                             class=(class!(
                                 "grid-cols-1 gap-x-6 gap-y-10 sm:grid-cols-2",
                                 "hidden md:grid" if on_map else "grid",
@@ -362,7 +362,7 @@ async fn listings_results(
                             >
                                 map_container(
                                     kind: MapKind::Search,
-                                    label: Some("Map of the results".to_string()),
+                                    label: Some(plain(cx, t!(listings_map_label))),
                                     attrs: attributes! { class="h-[70dvh] md:h-full" }
                                 )
                             </div>
@@ -376,7 +376,7 @@ async fn listings_results(
                     role="alert"
                     class="py-10 text-center text-foreground"
                 >
-                    (message)
+                    (error_text(cx, None, &message))
                 </p>
             }
             SearchOutcome::Failed => {
@@ -385,7 +385,7 @@ async fn listings_results(
                     role="alert"
                     class="py-10 text-center text-foreground"
                 >
-                    (SEARCH_FAILED)
+                    (t!(listings_search_failed))
                 </p>
             }
         }
@@ -393,26 +393,29 @@ async fn listings_results(
 }
 
 /// The "N stays" line, shown only when the search worked.
-fn stays_line(outcome: &SearchOutcome) -> Option<String> {
+fn stays_line(cx: &Cx, outcome: &SearchOutcome) -> Option<String> {
     match outcome {
-        SearchOutcome::Found(listings) => Some(format!("{} stays across Jamaica", listings.len())),
+        SearchOutcome::Found(listings) => {
+            Some(plain(cx, t!(listings_stays_count, count: listings.len())))
+        }
         SearchOutcome::Refused(_) | SearchOutcome::Failed => None,
     }
 }
 
 /// The empty state, which mentions dates when they were given.
-fn empty_message(query: &SearchQuery) -> &'static str {
-    if query.has_dates() {
-        "No stays match those dates. Try different dates or fewer guests."
+fn empty_message(cx: &Cx, query: &SearchQuery) -> String {
+    let message = if query.has_dates() {
+        t!(listings_empty_dates)
     } else if query.host().is_some() && given(&query.q).is_none() {
-        "This host has no listings yet"
+        t!(listings_empty_host)
     } else {
-        "No listings match your search criteria"
-    }
+        t!(listings_empty)
+    };
+    plain(cx, message)
 }
 
 /// Listings, optionally filtered by text, dates, guests and host (`?host={slug}`).
-#[page("/listings", with(titles::metadata(titles::LISTINGS)))]
+#[page("/{locale}/listings", with(titles::metadata(titles::LISTINGS)))]
 pub async fn listings_page(cx: &Cx) -> Result<impl View> {
     let query = parse_query_params::<SearchQuery>(cx).unwrap_or_default();
     let currency = display_currency(cx).await;
@@ -433,17 +436,18 @@ pub async fn listings_page(cx: &Cx) -> Result<impl View> {
         _ => None,
     };
     let heading = match (&host, &host_name) {
-        (Some(_), Some(name)) => format!("Listings by {name}"),
-        (Some(_), None) => "Host listings".to_string(),
-        (None, _) => "Explore All Listings".to_string(),
+        (Some(_), Some(name)) => plain(cx, t!(listings_heading_host, name: name.as_str())),
+        (Some(_), None) => plain(cx, t!(listings_heading_host_unknown)),
+        (None, _) => plain(cx, t!(listings_heading)),
     };
-    let summary = stays_line(&outcome);
-    let empty = empty_message(&query).to_string();
-    let all_listings = query.all_listings_href(currency.clone());
+    let summary = stays_line(cx, &outcome);
+    let empty = empty_message(cx, &query);
+    let prefix = prefix(cx);
+    let all_listings = query.all_listings_href(&prefix, currency.clone());
     let view = query.view();
     let links = ViewLinks {
-        list: query.view_href(ResultsView::List, currency.clone()),
-        map: query.view_href(ResultsView::Map, currency.clone()),
+        list: query.view_href(&prefix, ResultsView::List, currency.clone()),
+        map: query.view_href(&prefix, ResultsView::Map, currency.clone()),
     };
     let today = jamaica_today().to_string();
     Ok(view! {
@@ -466,7 +470,7 @@ pub async fn listings_page(cx: &Cx) -> Result<impl View> {
                                 href=(all_listings)
                                 class="font-medium text-foreground hover:underline underline-offset-4"
                             >
-                                "Show all listings"
+                                (t!(listings_show_all))
                             </a>
                         }
                     </p>
@@ -481,6 +485,11 @@ pub async fn listings_page(cx: &Cx) -> Result<impl View> {
 #[cfg(test)]
 mod listings_page_tests {
     use super::*;
+    use topcoat::l10n::locale;
+
+    fn en() -> Cx {
+        Cx::new().with(locale!("en"))
+    }
     use common::models::StayTotal;
     use rust_decimal::Decimal;
     use std::io::Write;
@@ -524,7 +533,7 @@ mod listings_page_tests {
     }
 
     async fn html(v: impl View) -> String {
-        let cx = Cx::default();
+        let cx = en();
         match v.first().await {
             Ok(handle) => handle.render(&cx),
             Err(e) => panic!("render failed: {e}"),
@@ -532,7 +541,7 @@ mod listings_page_tests {
     }
 
     async fn results(outcome: SearchOutcome, empty: &str) -> String {
-        let cx = &Cx::default();
+        let cx = &en();
         let empty = empty.to_string();
         html(view! { listings_results(outcome: outcome, empty: empty) }).await
     }
@@ -665,7 +674,7 @@ mod listings_page_tests {
     #[tokio::test]
     async fn a_failure_never_reads_as_no_listings() {
         let out = results(SearchOutcome::Failed, "No listings").await;
-        assert!(out.contains(SEARCH_FAILED), "{out}");
+        assert!(out.contains("We couldn"), "{out}");
         assert!(out.contains(r#"role="alert""#), "{out}");
         assert!(!out.contains("No listings"), "{out}");
     }
@@ -680,24 +689,37 @@ mod listings_page_tests {
     #[test]
     fn the_stays_line_shows_only_when_the_search_worked() {
         assert_eq!(
-            stays_line(&SearchOutcome::Found(vec![])).as_deref(),
+            stays_line(&en(), &SearchOutcome::Found(vec![])).as_deref(),
             Some("0 stays across Jamaica")
         );
-        assert_eq!(stays_line(&SearchOutcome::Refused("x".to_string())), None);
-        assert_eq!(stays_line(&SearchOutcome::Failed), None);
+        assert_eq!(
+            stays_line(
+                &Cx::new().with(locale!("fr")),
+                &SearchOutcome::Found(vec![])
+            )
+            .as_deref(),
+            Some("0 séjour en Jamaïque"),
+            "French treats zero as singular"
+        );
+        assert_eq!(
+            stays_line(&en(), &SearchOutcome::Refused("x".to_string())),
+            None
+        );
+        assert_eq!(stays_line(&en(), &SearchOutcome::Failed), None);
     }
 
     #[test]
     fn the_empty_state_mentions_dates_when_they_were_given() {
         assert!(
-            empty_message(&parse("check_in=2030-08-01&check_out=2030-08-04")).contains("dates")
+            empty_message(&en(), &parse("check_in=2030-08-01&check_out=2030-08-04"))
+                .contains("dates")
         );
         assert_eq!(
-            empty_message(&parse("host=sea-grape")),
+            empty_message(&en(), &parse("host=sea-grape")),
             "This host has no listings yet"
         );
         assert_eq!(
-            empty_message(&parse("q=x")),
+            empty_message(&en(), &parse("q=x")),
             "No listings match your search criteria"
         );
     }
@@ -708,15 +730,18 @@ mod listings_page_tests {
             "host=sea-grape&q=Runaway%20Bay&check_in=2030-08-01&check_out=2030-08-04&guests=2",
         );
         assert_eq!(
-            query.all_listings_href(Some("JMD".to_string())),
-            "/listings?q=Runaway%20Bay&check_in=2030-08-01&check_out=2030-08-04&guests=2&currency=JMD"
+            query.all_listings_href("/en", Some("JMD".to_string())),
+            "/en/listings?q=Runaway%20Bay&check_in=2030-08-01&check_out=2030-08-04&guests=2&currency=JMD"
         );
-        assert_eq!(parse("host=sea-grape").all_listings_href(None), "/listings");
+        assert_eq!(
+            parse("host=sea-grape").all_listings_href("/fr", None),
+            "/fr/listings"
+        );
     }
 
     #[tokio::test]
     async fn the_form_is_filled_in_from_the_url() {
-        let cx = &Cx::default();
+        let cx = &en();
         let query =
             parse("q=Runaway&check_in=2030-08-01&check_out=2030-08-04&guests=2&host=Sea-Grape");
         let out = html(view! {
@@ -810,6 +835,36 @@ mod listings_map_layout_tests {
         }
     }
 
+    /// Spec 108: results and the form in French, with prefixed links and
+    /// French money.
+    #[tokio::test]
+    async fn the_results_and_form_speak_french() {
+        let cx = &maps_on().with(topcoat::l10n::locale!("fr"));
+        let out = render(cx, found(), ResultsView::List).await;
+        assert!(out.contains(r#"href="/fr/listings/sea-grape""#), "{out}");
+        assert!(out.contains("650\u{a0}$US"), "{out}");
+        assert!(out.contains("à partir de"), "{out}");
+        assert!(out.contains(r#"aria-label="Villas disponibles""#), "{out}");
+        assert!(out.contains("Liste"), "{out}");
+
+        let query = parse("q=Runaway");
+        let today = "2030-06-15".to_string();
+        let form = match view! { listing_search_form(query: query, today: today, currency: None) }
+            .first()
+            .await
+        {
+            Ok(handle) => handle.render(cx),
+            Err(e) => panic!("render failed: {e}"),
+        };
+        assert!(form.contains(r#"action="/fr/listings""#), "{form}");
+        assert!(form.contains("Rechercher"), "{form}");
+        assert!(form.contains("Arrivée"), "{form}");
+        assert!(
+            !form.contains('\u{2068}'),
+            "no isolation marks in attributes: {form}"
+        );
+    }
+
     /// The `class` of the element that has `marker`.
     fn class_of<'a>(html: &'a str, marker: &str) -> &'a str {
         let at = html
@@ -851,14 +906,14 @@ mod listings_map_layout_tests {
         let q = parse(
             "q=Runaway%20Bay&host=Sea&check_in=2030-08-01&check_out=2030-08-04&guests=2&view=list",
         );
-        let href = q.view_href(ResultsView::Map, Some("JMD".into()));
+        let href = q.view_href("/es", ResultsView::Map, Some("JMD".into()));
         assert_eq!(
             href,
-            "/listings?q=Runaway%20Bay&host=sea&check_in=2030-08-01&check_out=2030-08-04&guests=2&currency=JMD&view=map"
+            "/es/listings?q=Runaway%20Bay&host=sea&check_in=2030-08-01&check_out=2030-08-04&guests=2&currency=JMD&view=map"
         );
         assert_eq!(
-            parse("").view_href(ResultsView::List, None),
-            "/listings?view=list"
+            parse("").view_href("/en", ResultsView::List, None),
+            "/en/listings?view=list"
         );
     }
 

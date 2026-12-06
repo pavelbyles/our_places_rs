@@ -4,11 +4,47 @@
 (function () {
   "use strict";
 
+  // Spec 108 FR-13: guest pages carry the strings this script shows in
+  // <script type="application/json" id="op-i18n">. Without the block (the
+  // admin portal) every string keeps its English fallback.
+  var I18N = (function () {
+    var block = document.getElementById("op-i18n");
+    if (!block) return {};
+    try {
+      var parsed = JSON.parse(block.textContent || "{}");
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  })();
+
+  // The translation for `key`, or `fallback`; "{name}" is replaced by
+  // vars.name.
+  function msg(key, fallback, vars) {
+    var text = typeof I18N[key] === "string" ? I18N[key] : fallback;
+    if (vars) {
+      Object.keys(vars).forEach(function (name) {
+        text = text.split("{" + name + "}").join(String(vars[name]));
+      });
+    }
+    return text;
+  }
+
+  // A list of `size` strings from the block, or `fallback`.
+  function msgList(key, fallback, size) {
+    var list = I18N[key];
+    if (!Array.isArray(list) || list.length !== size) return fallback;
+    for (var i = 0; i < size; i++) {
+      if (typeof list[i] !== "string") return fallback;
+    }
+    return list;
+  }
+
   var THEMES = ["light", "dim", "dark"];
   var THEME_LABELS = {
-    light: "Switch to light theme",
-    dim: "Switch to dim theme",
-    dark: "Switch to dark theme",
+    light: msg("theme_light", "Switch to light theme"),
+    dim: msg("theme_dim", "Switch to dim theme"),
+    dark: msg("theme_dark", "Switch to dark theme"),
   };
   var YEAR_SECONDS = 31536000;
 
@@ -932,20 +968,38 @@
       if (state === "past" || !rangeIsFree(root, start, iso)) {
         announce(
           root,
-          "Those dates include unavailable nights. Choose an earlier check-out.",
+          msg(
+            "cal_range_unavailable",
+            "Those dates include unavailable nights. Choose an earlier check-out.",
+          ),
         );
         return;
       }
       p.checkOut.value = iso;
-      announce(root, "Check-out " + iso + " selected.");
+      announce(
+        root,
+        msg("cal_check_out_selected", "Check-out {date} selected.", {
+          date: iso,
+        }),
+      );
     } else {
       if (state !== "available") {
-        announce(root, "That night is not available.");
+        announce(
+          root,
+          msg("cal_night_unavailable", "That night is not available."),
+        );
         return;
       }
       p.checkIn.value = iso;
       p.checkOut.value = "";
-      announce(root, "Check-in " + iso + " selected. Choose a check-out date.");
+      announce(
+        root,
+        msg(
+          "cal_check_in_selected",
+          "Check-in {date} selected. Choose a check-out date.",
+          { date: iso },
+        ),
+      );
     }
     root.setAttribute("data-check-in", p.checkIn.value);
     root.setAttribute("data-check-out", p.checkOut.value);
@@ -995,8 +1049,8 @@
       // Outside the shown months: ask the server for the next/previous page.
       var nav = root.querySelector(
         step > 0
-          ? '[aria-label="Next month"]'
-          : '[aria-label="Previous month"]',
+          ? '[data-calendar-nav="next"]'
+          : '[data-calendar-nav="prev"]',
       );
       if (nav && !nav.disabled) nav.click();
     }
@@ -1239,21 +1293,29 @@
   var dpViewYear = 0;
   var dpViewMonth = 0; // 0-11
 
-  var MONTH_NAMES = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-  ];
-  var DAY_NAMES = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+  var MONTH_NAMES = msgList(
+    "month_names",
+    [
+      "January",
+      "February",
+      "March",
+      "April",
+      "May",
+      "June",
+      "July",
+      "August",
+      "September",
+      "October",
+      "November",
+      "December",
+    ],
+    12,
+  );
+  var DAY_NAMES = msgList(
+    "day_names",
+    ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
+    7,
+  );
 
   function padZero(n) {
     return (n < 10 ? "0" : "") + n;
@@ -1282,7 +1344,7 @@
     dpPopup = document.createElement("div");
     dpPopup.className = "op-datepicker-popup";
     dpPopup.setAttribute("role", "dialog");
-    dpPopup.setAttribute("aria-label", "Date picker");
+    dpPopup.setAttribute("aria-label", msg("date_picker", "Date picker"));
     document.body.appendChild(dpPopup);
     return dpPopup;
   }
@@ -1316,7 +1378,7 @@
     var prevBtn = document.createElement("button");
     prevBtn.type = "button";
     prevBtn.className = "op-dp-nav";
-    prevBtn.setAttribute("aria-label", "Previous month");
+    prevBtn.setAttribute("aria-label", msg("previous_month", "Previous month"));
     prevBtn.textContent = "‹";
     prevBtn.addEventListener("click", function (e) {
       e.preventDefault();
@@ -1331,12 +1393,15 @@
 
     var title = document.createElement("span");
     title.className = "op-dp-title";
-    title.textContent = MONTH_NAMES[dpViewMonth] + " " + dpViewYear;
+    title.textContent = msg("month_caption", "{month} {year}", {
+      month: MONTH_NAMES[dpViewMonth],
+      year: dpViewYear,
+    });
 
     var nextBtn = document.createElement("button");
     nextBtn.type = "button";
     nextBtn.className = "op-dp-nav";
-    nextBtn.setAttribute("aria-label", "Next month");
+    nextBtn.setAttribute("aria-label", msg("next_month", "Next month"));
     nextBtn.textContent = "›";
     nextBtn.addEventListener("click", function (e) {
       e.preventDefault();

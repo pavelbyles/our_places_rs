@@ -41,6 +41,7 @@ async fn host(conn: &mut PgConnection) -> Uuid {
         attributes: serde_json::json!({}),
         roles: None,
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     if let Err(e) = create_user(&mut *conn, &user).await {
         panic!("create user: {e}");

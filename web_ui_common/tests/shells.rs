@@ -1,6 +1,7 @@
 //! Render tests for the guest and admin chrome (spec AC 7: a signed-out
 //! guest never receives signed-in navigation; hosts never see user admin).
 
+use common::locale::SupportedLocale;
 use topcoat::context::Cx;
 use topcoat::view::{ViewExt, view};
 use web_client::session::AdminRole;
@@ -20,13 +21,20 @@ fn guest(user: Option<NavUser>) -> GuestShell {
         user,
         theme: ThemeChoice::Dim,
         currency: None,
-        return_to: "/".into(),
+        return_to: "/en".into(),
+        locale: SupportedLocale::En,
+        current: "/en".into(),
+        offer: None,
     }
+}
+
+fn in_locale(locale: SupportedLocale) -> Cx {
+    Cx::new().with(web_ui_common::l10n::to_topcoat(locale))
 }
 
 #[tokio::test]
 async fn signed_out_guest_gets_no_account_menu() {
-    let cx = &Cx::default();
+    let cx = &in_locale(SupportedLocale::En);
     let out = html(
         view! { guest_chrome(shell: guest(None), <p>"page"</p>) },
         cx,
@@ -38,7 +46,7 @@ async fn signed_out_guest_gets_no_account_menu() {
         "{out}"
     );
     assert!(
-        out.contains(r#"id="nav-guest-actions""#) && out.contains(r#"href="/login""#),
+        out.contains(r#"id="nav-guest-actions""#) && out.contains(r#"href="/en/login""#),
         "{out}"
     );
     assert!(
@@ -49,7 +57,7 @@ async fn signed_out_guest_gets_no_account_menu() {
 
 #[tokio::test]
 async fn signed_in_guest_gets_account_menu_and_post_logout() {
-    let cx = &Cx::default();
+    let cx = &in_locale(SupportedLocale::En);
     let user = NavUser {
         name: "Casey <E2E>".into(),
         email: "casey@example.com".into(),
@@ -65,7 +73,7 @@ async fn signed_in_guest_gets_account_menu_and_post_logout() {
 
 #[tokio::test]
 async fn theme_toggle_names_the_next_theme() {
-    let cx = &Cx::default();
+    let cx = &in_locale(SupportedLocale::En);
     let out = html(view! { guest_chrome(shell: guest(None)) }, cx).await;
     assert!(
         out.contains(r#"aria-label="Switch to dark theme""#),
@@ -99,7 +107,7 @@ fn unread_badge_label_hides_at_zero_and_caps_at_99() {
 
 #[tokio::test]
 async fn admin_nav_shows_unread_guest_messages_on_inbox() {
-    let cx = &Cx::default();
+    let cx = &in_locale(SupportedLocale::En);
     let quiet_shell = admin(Some(AdminRole::Host));
     let quiet = html(view! { admin_chrome(shell: quiet_shell) }, cx).await;
     assert!(
@@ -120,7 +128,7 @@ async fn admin_nav_shows_unread_guest_messages_on_inbox() {
 
 #[tokio::test]
 async fn hosts_do_not_see_user_management() {
-    let cx = &Cx::default();
+    let cx = &in_locale(SupportedLocale::En);
     let host = html(
         view! { admin_chrome(shell: admin(Some(AdminRole::Host))) },
         cx,
@@ -144,7 +152,7 @@ async fn hosts_do_not_see_user_management() {
 
 #[tokio::test]
 async fn signed_out_admin_pages_have_no_console_navigation() {
-    let cx = &Cx::default();
+    let cx = &in_locale(SupportedLocale::En);
     let out = html(
         view! { admin_chrome(shell: admin(None), <form id="login"></form>) },
         cx,
@@ -159,7 +167,7 @@ async fn signed_out_admin_pages_have_no_console_navigation() {
 
 #[tokio::test]
 async fn guest_main_is_a_content_grid_with_a_full_bleed_track() {
-    let cx = &Cx::default();
+    let cx = &in_locale(SupportedLocale::En);
     let out = html(
         view! { guest_chrome(shell: guest(None), <p>"page"</p>) },
         cx,
@@ -189,7 +197,7 @@ fn page_grid_keeps_the_old_content_width_and_offers_full_bleed() {
 
 #[tokio::test]
 async fn guest_footer_links_explore_and_policy_pages() {
-    let cx = &Cx::default();
+    let cx = &in_locale(SupportedLocale::En);
     let out = html(
         view! { guest_chrome(shell: guest(None), <p>"page"</p>) },
         cx,
@@ -204,7 +212,10 @@ async fn guest_footer_links_explore_and_policy_pages() {
         "/privacy-policy",
         "/house-rules",
     ] {
-        assert!(out.contains(&format!(r#"href="{href}""#)), "{href}: {out}");
+        assert!(
+            out.contains(&format!(r#"href="/en{href}""#)),
+            "{href}: {out}"
+        );
     }
     assert!(out.contains("Prices include GCT where stated"), "{out}");
     assert!(
@@ -215,7 +226,7 @@ async fn guest_footer_links_explore_and_policy_pages() {
 
 #[tokio::test]
 async fn staff_session_sees_only_turnover_dispatch_and_sign_out() {
-    let cx = &Cx::default();
+    let cx = &in_locale(SupportedLocale::En);
     let out = html(
         view! { admin_chrome(shell: admin(Some(AdminRole::Staff))) },
         cx,
@@ -255,7 +266,7 @@ async fn staff_session_sees_only_turnover_dispatch_and_sign_out() {
 
 #[tokio::test]
 async fn hosts_and_admins_see_staff_and_crew_link() {
-    let cx = &Cx::default();
+    let cx = &in_locale(SupportedLocale::En);
     for role in [AdminRole::Host, AdminRole::Admin] {
         let out = html(view! { admin_chrome(shell: admin(Some(role))) }, cx).await;
         assert!(
@@ -267,7 +278,7 @@ async fn hosts_and_admins_see_staff_and_crew_link() {
 
 #[tokio::test]
 async fn hosts_and_admins_see_message_templates_link() {
-    let cx = &Cx::default();
+    let cx = &in_locale(SupportedLocale::En);
     for role in [AdminRole::Host, AdminRole::Admin] {
         let out = html(view! { admin_chrome(shell: admin(Some(role))) }, cx).await;
         assert!(
@@ -294,5 +305,125 @@ fn ui_js_includes_template_picker_and_alert_reset_guard() {
         "counter.textContent =",
     ] {
         assert!(js.contains(token), "ui.js is missing `{token}`");
+    }
+}
+
+/// Spec 108 FR-7/FR-8: a French shell links under `/fr`, speaks French, and
+/// offers the other languages, each named in itself, returning to this page.
+#[tokio::test]
+async fn a_french_shell_is_prefixed_translated_and_offers_the_other_languages() {
+    let cx = &in_locale(SupportedLocale::Fr);
+    let shell = GuestShell {
+        locale: SupportedLocale::Fr,
+        current: "/fr/listings/villa?check_in=2030-01-01".into(),
+        return_to: "/fr/listings/villa".into(),
+        ..guest(None)
+    };
+    let out = html(view! { guest_chrome(shell: shell, <p>"page"</p>) }, cx).await;
+    for expected in [
+        r#"href="/fr/listings""#,
+        r#"href="/fr/login""#,
+        r#"href="/fr/terms""#,
+        r#"href="/fr""#,
+        "Se connecter",
+        "Aller au contenu",
+        r#"id="language-switcher""#,
+        // POST forms, not links (security review): a cross-site page
+        // cannot switch a signed-in guest's saved language.
+        r#"<form method="post" action="/language/es">"#,
+        r#"<form method="post" action="/language/en">"#,
+        r#"<input type="hidden" name="next" value="/fr/listings/villa?check_in=2030-01-01"/>"#,
+        r#"lang="es""#,
+        ">Español</button>",
+        ">English</button>",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    assert!(
+        !out.contains(r#"action="/language/fr""#),
+        "no switch to the current language: {out}"
+    );
+    assert!(!out.contains(r#"href="/language/"#), "{out}");
+    assert!(!out.contains(r#"href="/listings""#), "{out}");
+}
+
+/// Spec 108 FR-16: `<html lang dir>` follows the locale.
+#[test]
+fn the_document_declares_the_language_and_direction() {
+    use web_ui_common::shell_guest::html_lang_dir;
+    assert_eq!(html_lang_dir(SupportedLocale::En), ("en", "ltr"));
+    assert_eq!(html_lang_dir(SupportedLocale::Es), ("es", "ltr"));
+    assert_eq!(html_lang_dir(SupportedLocale::Fr), ("fr", "ltr"));
+}
+
+mod locale_offer {
+    use super::*;
+    use web_ui_common::shell_guest::locale_offer;
+
+    const PAGE: &str = "/en/listings?guests=2";
+
+    /// FR-9: shown to a signed-in guest whose saved language differs from
+    /// the page's, until dismissed for that language.
+    #[test]
+    fn locale_offer_follows_the_saved_language_and_its_dismissal() {
+        let offer = locale_offer(true, SupportedLocale::En, Some("es"), None, PAGE);
+        let offer = offer.expect("offered");
+        assert_eq!(offer.preferred, SupportedLocale::Es);
+        assert_eq!(offer.next, PAGE);
+        assert!(locale_offer(false, SupportedLocale::En, Some("es"), None, PAGE).is_none());
+        assert!(locale_offer(true, SupportedLocale::Es, Some("es"), None, PAGE).is_none());
+        assert!(locale_offer(true, SupportedLocale::En, Some("es"), Some("es"), PAGE).is_none());
+        assert!(
+            locale_offer(true, SupportedLocale::En, Some("fr"), Some("es"), PAGE).is_some(),
+            "a new preference brings the offer back"
+        );
+        assert!(locale_offer(true, SupportedLocale::En, None, None, PAGE).is_none());
+        assert!(locale_offer(true, SupportedLocale::En, Some("de"), None, PAGE).is_none());
+    }
+
+    /// The banner speaks the saved language, on any page language.
+    #[tokio::test]
+    async fn locale_offer_banner_is_in_the_saved_language() {
+        let cx = &in_locale(SupportedLocale::En);
+        let shell = GuestShell {
+            offer: locale_offer(true, SupportedLocale::En, Some("fr"), None, PAGE),
+            ..guest(Some(NavUser {
+                name: "Ada".into(),
+                email: "ada@example.com".into(),
+            }))
+        };
+        let out = html(view! { guest_chrome(shell: shell) }, cx).await;
+        assert!(
+            out.contains(r#"id="locale-offer" role="status" lang="fr""#),
+            "{out}"
+        );
+        assert!(out.contains("Voir cette page en français"), "{out}");
+        assert!(out.contains(">Ignorer</button>"), "{out}");
+        for form in [
+            r#"<form method="post" action="/language/fr">"#,
+            r#"<form method="post" action="/language/offer/dismiss">"#,
+        ] {
+            assert!(out.contains(form), "{form}: {out}");
+        }
+        let plain = html(view! { guest_chrome(shell: guest(None)) }, cx).await;
+        assert!(!plain.contains("locale-offer"), "{plain}");
+    }
+}
+
+/// Spec 108 FR-18: the admin portal stays English. Its chrome uses shared
+/// translated components; with the admin's pinned `en` or no locale at all,
+/// they show English text, never a bare Fluent key or isolation marks.
+#[tokio::test]
+async fn admin_chrome_is_english_with_no_message_keys() {
+    for cx in [&in_locale(SupportedLocale::En), &Cx::new()] {
+        let out = html(
+            view! { admin_chrome(shell: admin(Some(AdminRole::Admin))) },
+            cx,
+        )
+        .await;
+        assert!(out.contains("Switch to"), "{out}");
+        for leak in ["client_theme_", "shell_", "{ $", "\u{2068}", "\u{2069}"] {
+            assert!(!out.contains(leak), "{leak:?} leaked: {out}");
+        }
     }
 }

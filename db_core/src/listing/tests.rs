@@ -39,6 +39,7 @@ async fn create_test_user_no_profile(conn: &mut PgConnection) -> Uuid {
         attributes: serde_json::json!({}),
         roles: None,
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     create_user(&mut *conn, &new_user)
         .await
@@ -681,6 +682,7 @@ async fn test_get_listings_owner_exact_email_filtering() {
             attributes: serde_json::json!({}),
             roles: None,
             default_currency: "USD".to_string(),
+            preferred_locale: None,
         },
     )
     .await
@@ -717,6 +719,7 @@ async fn test_get_listings_owner_exact_email_filtering() {
             attributes: serde_json::json!({}),
             roles: None,
             default_currency: "USD".to_string(),
+            preferred_locale: None,
         },
     )
     .await

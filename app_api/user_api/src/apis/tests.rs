@@ -908,6 +908,158 @@ async fn user_listings_drop_coordinates() {
     assert_eq!(listings[0]["city"], "Ocho Rios");
 }
 
+/// Spec 108 FR-10: the guest portal's language preference.
+mod preferred_locale_tests {
+    use super::*;
+
+    /// A fresh test database (kept alive by the returned guard) and the
+    /// user routes over it.
+    macro_rules! app {
+        ($db:ident, $app:ident) => {
+            dotenvy::dotenv().ok();
+            let db_url = env::var(DATABASE_URL_ENV).expect("DATABASE_URL must be set");
+            let $db = TestPg::new(db_url, Path::new("../../db_core/migrations"));
+            let pool = $db.get_pool().await;
+            let $app = test::init_service(
+                App::new()
+                    .app_data(web::Data::new(pool))
+                    .app_data(web::Data::new(get_test_settings()))
+                    .configure(configure_routes),
+            )
+            .await;
+        };
+    }
+
+    fn registration(locale: Option<&str>) -> serde_json::Value {
+        let mut body = json!({
+            "email": format!("loc_{}@example.com", Uuid::now_v7()),
+            "password": "password123",
+            "first_name": "Lo",
+            "last_name": "Cale",
+            "is_active": true,
+            "roles": ["booker"],
+            "booker_profile": { "loyalty": {} }
+        });
+        if let Some(locale) = locale {
+            body["preferred_locale"] = json!(locale);
+        }
+        body
+    }
+
+    #[actix_web::test]
+    async fn registration_saves_and_returns_the_locale() {
+        app!(_db, app);
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri("/api/v1/users")
+                .set_json(registration(Some("es")))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status(), 201);
+        let user: UserResponse = test::read_body_json(resp).await;
+        assert_eq!(user.preferred_locale.as_deref(), Some("es"));
+    }
+
+    #[actix_web::test]
+    async fn registration_without_a_locale_leaves_it_unset() {
+        app!(_db, app);
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri("/api/v1/users")
+                .set_json(registration(None))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status(), 201);
+        let user: UserResponse = test::read_body_json(resp).await;
+        assert_eq!(user.preferred_locale, None);
+    }
+
+    #[actix_web::test]
+    async fn unsupported_locales_are_a_validation_error() {
+        app!(_db, app);
+        for bad in ["de", "EN", "es-MX", ""] {
+            let resp = test::call_service(
+                &app,
+                test::TestRequest::post()
+                    .uri("/api/v1/users")
+                    .set_json(registration(Some(bad)))
+                    .to_request(),
+            )
+            .await;
+            assert_eq!(resp.status(), 400, "registration with {bad:?}");
+            let body: serde_json::Value = test::read_body_json(resp).await;
+            assert!(
+                body.get("preferred_locale").is_some(),
+                "registration with {bad:?}: {body}"
+            );
+        }
+
+        let created = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri("/api/v1/users")
+                .set_json(registration(None))
+                .to_request(),
+        )
+        .await;
+        let user: UserResponse = test::read_body_json(created).await;
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::patch()
+                .uri(&format!("/api/v1/users/user/{}", user.id))
+                .set_json(json!({ "preferred_locale": "de" }))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status(), 400);
+        let body: serde_json::Value = test::read_body_json(resp).await;
+        assert!(body.get("preferred_locale").is_some(), "{body}");
+    }
+
+    #[actix_web::test]
+    async fn an_update_changes_the_locale_and_an_omitted_one_keeps_it() {
+        app!(_db, app);
+        let created = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri("/api/v1/users")
+                .set_json(registration(Some("en")))
+                .to_request(),
+        )
+        .await;
+        let user: UserResponse = test::read_body_json(created).await;
+        let uri = format!("/api/v1/users/user/{}", user.id);
+
+        let changed = test::call_service(
+            &app,
+            test::TestRequest::patch()
+                .uri(&uri)
+                .set_json(json!({ "preferred_locale": "fr" }))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(changed.status(), 200);
+        let changed: UserResponse = test::read_body_json(changed).await;
+        assert_eq!(changed.preferred_locale.as_deref(), Some("fr"));
+
+        let renamed = test::call_service(
+            &app,
+            test::TestRequest::patch()
+                .uri(&uri)
+                .set_json(json!({ "first_name": "Renamed" }))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(renamed.status(), 200);
+        let renamed: UserResponse = test::read_body_json(renamed).await;
+        assert_eq!(renamed.preferred_locale.as_deref(), Some("fr"));
+    }
+}
+
 mod password_reset_tests {
     use super::*;
 

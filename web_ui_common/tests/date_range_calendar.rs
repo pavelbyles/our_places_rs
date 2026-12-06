@@ -63,12 +63,28 @@ fn past_beats_booked_and_labels_say_why() {
         DayState::Available
     );
     assert_eq!(
-        day_label(d(2027, 1, 12), DayState::Booked),
-        "Tuesday, 12 January 2027, unavailable"
+        day_label(
+            &Cx::new().with(topcoat::l10n::locale!("en")),
+            d(2027, 1, 12),
+            DayState::Booked
+        ),
+        "Tuesday, January 12, 2027, unavailable"
     );
     assert_eq!(
-        day_label(d(2027, 1, 25), DayState::Available),
-        "Monday, 25 January 2027, available"
+        day_label(
+            &Cx::new().with(topcoat::l10n::locale!("en")),
+            d(2027, 1, 25),
+            DayState::Available
+        ),
+        "Monday, January 25, 2027, available"
+    );
+    assert_eq!(
+        day_label(
+            &Cx::new().with(topcoat::l10n::locale!("es")),
+            d(2027, 1, 25),
+            DayState::Booked
+        ),
+        "lunes, 25 de enero de 2027, no disponible"
     );
 }
 
@@ -96,7 +112,7 @@ fn fragment_url_keeps_the_selection() {
 
 #[tokio::test]
 async fn renders_two_months_with_booked_nights_disabled() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let props = CalendarProps {
         calendar_url_prefix: "/listings/villa-a/calendar".into(),
         month: d(2027, 1, 1),
@@ -147,7 +163,7 @@ async fn renders_two_months_with_booked_nights_disabled() {
 /// Regenerate with `UPDATE_FIXTURES=1 cargo test -p web_ui_common --test date_range_calendar`.
 #[tokio::test]
 async fn ui_js_fixture_matches_the_component() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let props = CalendarProps {
         calendar_url_prefix: "/listings/villa-a/calendar".into(),
         month: d(2027, 1, 1),
@@ -175,4 +191,35 @@ async fn ui_js_fixture_matches_the_component() {
         committed, rendered,
         "fixture is stale; rerun with UPDATE_FIXTURES=1"
     );
+}
+
+/// Spec 108 FR-11: captions, weekday headers, day labels and nav labels in
+/// the request's language; the fragment URLs keep the caller's prefix.
+#[tokio::test]
+async fn the_calendar_speaks_french() {
+    let cx = &Cx::new().with(topcoat::l10n::locale!("fr"));
+    let props = CalendarProps {
+        calendar_url_prefix: "/fr/listings/villa-a/calendar".into(),
+        month: d(2027, 1, 1),
+        months: 2,
+        today: d(2027, 1, 5),
+        ranges: vec![],
+        check_in: None,
+        check_out: None,
+        check_in_id: "reserve-check-in".into(),
+        check_out_id: "reserve-check-out".into(),
+    };
+    let out = html(view! { date_range_calendar(props: props) }, cx).await;
+    for expected in [
+        ">janvier 2027</caption>",
+        ">février 2027</caption>",
+        r#"abbr="dim." class="pb-1 text-xs font-medium text-muted-foreground">di</th>"#,
+        r#"aria-label="lundi 25 janvier 2027, disponible""#,
+        r#"data-calendar-nav="next" aria-label="Mois suivant""#,
+        r#"hx-get="/fr/listings/villa-a/calendar?month=2027-02""#,
+        ">Arrivée<",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    assert!(!out.contains('\u{2068}'), "no isolation marks: {out}");
 }

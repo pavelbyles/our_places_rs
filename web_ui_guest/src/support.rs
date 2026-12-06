@@ -1,3 +1,4 @@
+use common::locale::SupportedLocale;
 use common::models::{CreateSessionRequest, UpdateUserRequest, UserResponse};
 use serde::Deserialize;
 use topcoat::context::{Cx, try_context};
@@ -91,6 +92,58 @@ pub fn remember_currency(cx: &Cx, code: &str) {
     cookies(cx).add(cookie);
 }
 
+/// How long the remembered language lasts (spec 108 FR-8).
+const REMEMBER_LOCALE_FOR: Duration = Duration::days(365);
+
+/// Remembers `locale` as the guest's language (the [`LOCALE_COOKIE`]), for
+/// URLs that carry none. Call only from handlers, before the response is
+/// written.
+///
+/// [`LOCALE_COOKIE`]: crate::l10n::LOCALE_COOKIE
+pub fn remember_locale(cx: &Cx, locale: SupportedLocale) {
+    let cookie = Cookie::build((crate::l10n::LOCALE_COOKIE, locale.code()))
+        .path("/")
+        .max_age(REMEMBER_LOCALE_FOR)
+        .same_site(SameSite::Lax)
+        .http_only(true)
+        .secure(is_https(cx));
+    cookies(cx).add(cookie);
+}
+
+/// Remembers, for this browser session only, that the guest dismissed the
+/// offer to switch to `preferred` (spec 108 FR-9).
+pub fn remember_offer_dismissed(cx: &Cx, preferred: SupportedLocale) {
+    let cookie = Cookie::build((
+        crate::pages::language::OFFER_DISMISSED_COOKIE,
+        preferred.code(),
+    ))
+    .path("/")
+    .same_site(SameSite::Lax)
+    .http_only(true)
+    .secure(is_https(cx));
+    cookies(cx).add(cookie);
+}
+
+/// The language a guest who has just signed in browses in: their saved
+/// preference, or for an account without one, the language they signed in
+/// under, which is saved to the profile (spec 108 FR-10 backfill). `user` is
+/// the account that has just authenticated, so its ID is the guest's own.
+async fn sign_in_locale(cx: &Cx, user: &UserResponse) -> SupportedLocale {
+    let saved = user.preferred_locale.as_deref().and_then(|code| {
+        code.parse::<SupportedLocale>()
+            .inspect_err(|_| tracing::warn!(user_id = %user.id, code, "stored preferred_locale is not supported"))
+            .ok()
+    });
+    match saved {
+        Some(locale) => locale,
+        None => {
+            let active = crate::l10n::active(cx);
+            save_profile_locale(cx, user.id, active).await;
+            active
+        }
+    }
+}
+
 /// Saves `code` as the guest's profile default currency (only that field
 /// changes). The display choice is already remembered in the cookie, so a
 /// failure here is logged and the guest is not interrupted.
@@ -100,6 +153,7 @@ pub async fn save_profile_currency(cx: &Cx, user_id: uuid::Uuid, code: &str) {
         last_name: None,
         phone_number: None,
         default_currency: Some(code.to_string()),
+        preferred_locale: None,
         email: None,
         password: None,
         is_active: None,
@@ -112,6 +166,33 @@ pub async fn save_profile_currency(cx: &Cx, user_id: uuid::Uuid, code: &str) {
     };
     if let Err(e) = get_api_client(cx).update_user(user_id, &request).await {
         tracing::warn!(%user_id, currency = code, error = %e, "display currency not saved to the profile");
+    }
+}
+
+/// Saves `locale` as the guest's preferred portal language (only that field
+/// changes; spec 108 FR-10). `user_id` must be the signed-in guest's own ID,
+/// taken from the session and never from the request. The choice is already
+/// remembered in the locale cookie, so a failure here is logged and the guest
+/// is not interrupted.
+pub async fn save_profile_locale(cx: &Cx, user_id: uuid::Uuid, locale: SupportedLocale) {
+    let request = UpdateUserRequest {
+        first_name: None,
+        last_name: None,
+        phone_number: None,
+        default_currency: None,
+        preferred_locale: Some(locale.code().to_string()),
+        email: None,
+        password: None,
+        is_active: None,
+        is_verified: None,
+        attributes: None,
+        roles: None,
+        booker_profile: None,
+        host_profile: None,
+        slug: None,
+    };
+    if let Err(e) = get_api_client(cx).update_user(user_id, &request).await {
+        tracing::warn!(%user_id, %locale, error = %e, "preferred language not saved to the profile");
     }
 }
 
@@ -173,6 +254,8 @@ pub async fn start_guest_session(cx: &Cx, user: &UserResponse) -> Result<(), Str
     {
         remember_currency(cx, &code);
     }
+    let locale = sign_in_locale(cx, user).await;
+    remember_locale(cx, locale);
     Ok(())
 }
 

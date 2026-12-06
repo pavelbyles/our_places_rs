@@ -12,6 +12,7 @@ use topcoat::{
 
 use crate::components::domain::responsive_image::{responsive_image, variant_srcset, variant_url};
 use crate::components::svg_icon::svg_icon;
+use crate::l10n::{plain, t};
 
 /// A resolved photo rendered inside a suite card and its lightbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,11 +29,8 @@ pub struct SuiteCardPhoto {
 pub const SUITES_SHOWN: usize = 4;
 
 /// "2 guests" / "1 guest".
-fn guests(n: i32) -> String {
-    match n {
-        1 => "1 guest".to_string(),
-        n => format!("{} guests", n.max(0)),
-    }
+fn guests(cx: &Cx, n: i32) -> String {
+    plain(cx, t!(suite_guests, count: n.max(0)))
 }
 
 /// One suite card. `photos` are the suite's resolved listing image URLs in
@@ -55,7 +53,7 @@ pub async fn suite_card(
     } = suite;
     let bath = en_suite
         .filter(|b| !b.trim().is_empty())
-        .unwrap_or_else(|| "Shared bathroom".to_string());
+        .unwrap_or_else(|| plain(cx, t!(suite_shared_bathroom)));
     let photo_count = photos.len();
     let suite_name = name.clone();
     Ok(view! {
@@ -80,7 +78,7 @@ pub async fn suite_card(
                             data-full-srcset=(variant_srcset(&p.url).unwrap_or_default())
                             data-alt=(p.alt.clone())
                             data-caption=(p.caption.unwrap_or_default())
-                            aria-label=(format!("View {suite_name} photo full size"))
+                            aria-label=(plain(cx, t!(suite_view_photo, suite: suite_name.as_str())))
                             class="block size-full cursor-zoom-in overflow-hidden border-0 p-0"
                         >
                             responsive_image(
@@ -118,11 +116,9 @@ pub async fn suite_card(
                                 data-full-srcset=(variant_srcset(&p.url).unwrap_or_default())
                                 data-alt=(p.alt.clone())
                                 data-caption=(p.caption.unwrap_or_default())
-                                aria-label=(format!(
-                                    "View {} photo {} of {} full size",
-                                    suite_name,
-                                    i + 1,
-                                    photo_count,
+                                aria-label=(plain(
+                                    cx,
+                                    t!(suite_view_photo_n, suite: suite_name.as_str(), number: i + 1, total: photo_count),
                                 ))
                                 class="relative block size-full shrink-0 snap-start cursor-zoom-in overflow-hidden border-0 p-0"
                             >
@@ -142,8 +138,8 @@ pub async fn suite_card(
                         }
                     </div>
                     for (step, aria, side, symbol) in [
-                        ("-1", "Previous suite photo", "left-2.5", "‹"),
-                        ("1", "Next suite photo", "right-2.5", "›"),
+                        ("-1", plain(cx, t!(suite_previous_photo)), "left-2.5", "‹"),
+                        ("1", plain(cx, t!(suite_next_photo)), "right-2.5", "›"),
                     ] {
                         <button
                             type="button"
@@ -182,7 +178,7 @@ pub async fn suite_card(
                             data: iconify_icon!("lucide:users"),
                             attrs: attributes! { class="size-4" }
                         )
-                        (guests(max_guests))
+                        (guests(cx, max_guests))
                     </span>
                     <span class="inline-flex items-center gap-1.5">
                         svg_icon(
@@ -228,7 +224,7 @@ pub async fn suites_grid(
                 <summary
                     class="w-fit cursor-pointer list-none text-sm text-primary underline underline-offset-4 group-open/more:hidden"
                 >
-                    (format!("Show all {total} suites"))
+                    (plain(cx, t!(suite_show_all, total)))
                 </summary>
                 <div class="mt-6 grid gap-6 sm:grid-cols-2">
                     for (suite, photos) in rest {

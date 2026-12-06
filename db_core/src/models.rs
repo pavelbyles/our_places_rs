@@ -67,6 +67,9 @@ pub struct User {
     pub roles: Vec<UserRole>,
     /// Preferred currency code.
     pub default_currency: String,
+    /// Preferred guest-portal language (`common::locale::SupportedLocale`
+    /// code), or `None` until one is saved.
+    pub preferred_locale: Option<String>,
     /// When this was soft-deleted, if it was.
     pub deleted_at: Option<DateTime<Utc>>,
     /// Unique public handle, e.g. `jane-brown` (see `common::slug`).
@@ -136,6 +139,8 @@ pub struct NewUser {
     pub roles: Option<Vec<UserRole>>,
     /// Preferred currency code.
     pub default_currency: String,
+    /// Preferred guest-portal language code, if known at sign-up.
+    pub preferred_locale: Option<String>,
 }
 
 pub use common::models::{NewBookerProfile, NewHostProfile};
@@ -167,6 +172,8 @@ pub struct UpdatedUser {
     pub roles: Option<Vec<UserRole>>,
     /// Updated preferred currency code.
     pub default_currency: Option<String>,
+    /// Updated preferred guest-portal language code.
+    pub preferred_locale: Option<String>,
     /// New slug, already cleaned up with `common::slug::user_slug`.
     pub slug: Option<String>,
 }

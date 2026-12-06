@@ -8,23 +8,9 @@ use web_client::{client::ListingSearchParams, get_api_client};
 use web_ui_common::assets::HERO_IMAGE;
 use web_ui_common::components::domain::{listing_card::ListingSummary, villa_card::villa_carousel};
 
+use crate::l10n::{path, t};
 use crate::support::{DEFAULT_GUESTS, display_currency, jamaica_today};
-
-/// Trust strip items (docs/design/guest-theme.md §4).
-const PERKS: [(&str, &str); 3] = [
-    (
-        "Dedicated Butler & Staff",
-        "Every villa comes with a trained team, from chef to concierge.",
-    ),
-    (
-        "Verified reviews",
-        "Only guests who stayed can review, so every rating is real.",
-    ),
-    (
-        "Prices in your currency",
-        "See every stay in USD, JMD, EUR, GBP or CAD before you book.",
-    ),
-];
+use web_ui_common::l10n::plain;
 
 /// The hero's search form, which leads to `/listings`.
 #[component]
@@ -40,20 +26,24 @@ async fn home_search_form(
     Ok(view! {
         <form
             method="get"
-            action="/listings"
+            action=(path(cx, "/listings"))
             role="search"
-            aria-label="Search villas"
-            class="absolute inset-x-4 bottom-4 grid items-center divide-divider rounded-[var(--radius-surface,16px)] bg-card shadow-xs md:inset-x-8 md:bottom-8 md:grid-cols-[2fr_1fr_1fr_1fr_auto] md:divide-x"
+            aria-label=(plain(cx, t!(home_search_label)))
+            class="absolute inset-x-4 bottom-4 grid items-center divide-divider rounded-[var(--radius-surface,16px)] bg-card shadow-xs md:inset-x-8 md:bottom-8 md:grid-cols-[minmax(0,2fr)_minmax(9.5rem,1fr)_minmax(9.5rem,1fr)_minmax(7.5rem,0.7fr)] lg:grid-cols-[minmax(0,2fr)_minmax(9.5rem,1fr)_minmax(9.5rem,1fr)_minmax(7.5rem,0.7fr)_auto] md:divide-x"
         >
             if let Some(currency) = currency {
                 <input type="hidden" name="currency" value=(currency) />
             }
             <label class=(field)>
-                "Where"
-                <input name="q" placeholder="Runaway Bay, Kingston…" class=(input) />
+                (t!(home_search_where))
+                <input
+                    name="q"
+                    placeholder=(plain(cx, t!(home_search_where_placeholder)))
+                    class=(input)
+                />
             </label>
             <label class=(field)>
-                "Check in"
+                (t!(home_search_check_in))
                 <input
                     type="text"
                     data-date-picker=""
@@ -65,7 +55,7 @@ async fn home_search_form(
                 />
             </label>
             <label class=(field)>
-                "Check out"
+                (t!(home_search_check_out))
                 <input
                     type="text"
                     data-date-picker=""
@@ -77,7 +67,7 @@ async fn home_search_form(
                 />
             </label>
             <label class=(field)>
-                "Guests"
+                (t!(home_search_guests))
                 <input
                     type="number"
                     name="guests"
@@ -86,12 +76,14 @@ async fn home_search_form(
                     class=(input)
                 />
             </label>
-            <div class="p-2">
+            // Its own row on tablets, so the fields keep their width in
+            // every language; beside them from `lg`.
+            <div class="p-2 md:col-span-4 lg:col-span-1">
                 <button
                     type="submit"
-                    class="h-11 w-full rounded-[var(--radius-control,10px)] bg-primary px-6 text-[15px] font-medium text-primary-foreground"
+                    class="h-11 w-full rounded-[var(--radius-control,10px)] bg-primary px-6 text-[15px] font-medium whitespace-nowrap text-primary-foreground"
                 >
-                    "Search villas"
+                    (t!(home_search_submit))
                 </button>
             </div>
         </form>
@@ -99,7 +91,7 @@ async fn home_search_form(
 }
 
 /// Home: hero with search, this season's stays, and the trust strip.
-#[page("/")]
+#[page("/{locale}")]
 pub async fn home_page(cx: &Cx) -> Result<impl View> {
     let featured: Vec<ListingSummary> = get_api_client(cx)
         .search_listings(ListingSearchParams {
@@ -118,16 +110,16 @@ pub async fn home_page(cx: &Cx) -> Result<impl View> {
             <h1
                 class="font-serif text-[clamp(48px,7vw,96px)] leading-[1.02] font-light tracking-[-0.025em]"
             >
-                "Jamaica's Finest Escapes"
+                (t!(home_hero_title))
             </h1>
             <p class="text-lg text-muted-foreground">
-                "Hand-picked private villas and apartments in Runaway Bay and Kingston."
+                (t!(home_hero_lede))
             </p>
         </section>
         <section class="relative">
             <img
                 src=(HERO_IMAGE)
-                alt="A villa terrace overlooking the Caribbean Sea"
+                alt=(plain(cx, t!(home_hero_image_alt)))
                 class="h-[560px] w-full rounded-[var(--radius-surface,16px)] bg-photo-placeholder object-cover"
             />
             home_search_form(today: today, currency: currency)
@@ -139,16 +131,16 @@ pub async fn home_page(cx: &Cx) -> Result<impl View> {
                     id="season-heading"
                     class="font-serif text-[40px] tracking-[-0.015em]"
                 >
-                    "This season's stays"
+                    (t!(home_season_heading))
                 </h2>
-                <a href="/listings" class="text-sm font-medium">
-                    "View all listings →"
+                <a href=(path(cx, "/listings")) class="text-sm font-medium">
+                    (t!(home_view_all))
                 </a>
             </div>
             villa_carousel(
                 listings: featured,
                 track_id: "featured-villas".to_string(),
-                label: "This season's stays".to_string()
+                label: Some(plain(cx, t!(home_season_heading)))
             )
         </section>
 
@@ -157,10 +149,14 @@ pub async fn home_page(cx: &Cx) -> Result<impl View> {
             aria-labelledby="trust-heading"
         >
             <h2 id="trust-heading" class="font-serif text-[32px]">
-                "Booking, without the noise."
+                (t!(home_trust_heading))
             </h2>
             <ul class="mt-8 grid grid-cols-[repeat(auto-fit,minmax(260px,1fr))] gap-8">
-                for (title, body) in PERKS {
+                for (title, body) in [
+                    (t!(home_perk_staff_title), t!(home_perk_staff_body)),
+                    (t!(home_perk_reviews_title), t!(home_perk_reviews_body)),
+                    (t!(home_perk_currency_title), t!(home_perk_currency_body)),
+                ] {
                     <li class="space-y-2">
                         <h3 class="font-medium">(title)</h3>
                         <p class="text-sm text-muted-foreground">(body)</p>

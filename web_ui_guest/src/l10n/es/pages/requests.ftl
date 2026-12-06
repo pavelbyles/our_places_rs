@@ -1,0 +1,47 @@
+req_time_now = ahora
+req_time_minutes = en { $minutes } min
+req_time_hours = en { $hours } h { $minutes } min
+req_time_days = { $days ->
+    [one] en 1 día
+   *[other] en { $days } días
+}
+req_notice_withdrawn = Tu solicitud se retiró y las fechas quedaron libres.
+req_status_open = Esperando al anfitrión
+req_status_accepted = Aceptada
+req_status_quoted = Presupuesto recibido
+req_status_declined = Rechazada
+req_status_expired = Caducada
+req_status_withdrawn = Retirada
+req_status_cancelled = Cancelada
+req_status_converted = Reservada
+req_decline_dates = Las fechas no están disponibles
+req_decline_group = El tamaño del grupo no es adecuado
+req_decline_length = La duración de la estancia no es adecuada
+req_decline_event = No se permiten eventos
+req_decline_other = Otro motivo
+req_addon_declined = Rechazado / omitido
+req_addon_omitted = Omitido por el anfitrión
+req_addon_quoted = Presupuestado
+req_addon_included = Incluido
+req_addon_requested = Solicitado
+req_addon_pending = Pendiente de revisión del anfitrión
+req_addons_heading = Servicios adicionales solicitados
+req_expires = Caduca { $when }
+req_view = Ver solicitud
+req_question_card = Pregunta: { $listing }
+req_view_conversation = Ver conversación
+req_a_property = Un alojamiento
+req_none = Aún no has enviado solicitudes ni preguntas.
+req_heading = Mis solicitudes
+req_host_declined = El anfitrión rechazó la solicitud: { $reason }
+req_expiry_open = El anfitrión tiene hasta el { $at } ({ $left }).
+req_expiry_offer = Esta oferta está reservada para ti hasta el { $at } ({ $left }).
+req_quote_heading = El presupuesto del anfitrión
+req_promo_dropped = Tu código promocional no se aplica a un presupuesto personalizado. El precio presupuestado es definitivo.
+req_proceed = Continuar al pago
+req_accept_quote = Aceptar el presupuesto y pagar
+req_view_booking = Ver tu reserva
+req_withdraw_title = ¿Retirar esta solicitud?
+req_withdraw_body = Las fechas quedan libres de inmediato y se avisa al anfitrión.
+req_withdraw_keep = Mantener la solicitud
+req_withdraw_confirm = Sí, retirar

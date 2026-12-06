@@ -19,12 +19,15 @@ use topcoat::{
     view::{View, component, view},
 };
 use web_client::{client::UserCallError, get_api_client};
-use web_ui_common::components::domain::price_breakdown::money;
 
 use crate::addons::{
     addon_error_message, converted_addon_price, parse_selected_addons, pricing_unit_label,
 };
+use crate::l10n::{active, error_text, money, path, t};
+use crate::pages::bookings::{stay_line, utc_time};
 use crate::support::{guest, owned_booking, parse_booking_id, service_token};
+use common::locale::SupportedLocale;
+use web_ui_common::l10n::plain;
 
 path_param!(id);
 path_param!(request_id);
@@ -60,12 +63,54 @@ pub struct ChangeForm {
 
 impl ChangeForm {
     /// The dates, if check-out is after check-in.
-    fn dates(&self) -> std::result::Result<(NaiveDate, NaiveDate), &'static str> {
+    fn dates(&self, cx: &Cx) -> std::result::Result<(NaiveDate, NaiveDate), String> {
         match (self.check_in, self.check_out) {
             (Some(a), Some(b)) if b > a => Ok((a, b)),
-            (Some(_), Some(_)) => Err("Check-out date must be after check-in date."),
-            _ => Err("Please select both check-in and check-out dates."),
+            (Some(_), Some(_)) => Err(plain(cx, t!(change_error_order))),
+            _ => Err(plain(cx, t!(change_error_missing))),
         }
+    }
+}
+
+/// A change request's status as the guest reads it.
+fn change_status_label(cx: &Cx, status: ReservationChangeStatus) -> String {
+    let text = match status {
+        ReservationChangeStatus::Pending => t!(change_status_pending),
+        ReservationChangeStatus::PendingHostQuote => t!(change_status_pending_host_quote),
+        ReservationChangeStatus::QuotedPendingGuest => t!(change_status_quoted),
+        ReservationChangeStatus::Approved => t!(change_status_approved),
+        ReservationChangeStatus::Declined => t!(change_status_declined),
+        ReservationChangeStatus::Cancelled => t!(change_status_cancelled),
+        ReservationChangeStatus::Expired => t!(change_status_expired),
+    };
+    plain(cx, text)
+}
+
+/// "{name} (×{quantity} {unit})" for a priced add-on line.
+fn addon_line_name(
+    cx: &Cx,
+    name: &str,
+    quantity: i32,
+    unit: common::addon::AddonPricingUnit,
+) -> String {
+    plain(
+        cx,
+        t!(
+            change_addon_line,
+            name: name,
+            quantity: quantity.to_string(),
+            unit: pricing_unit_label(cx, unit)
+        ),
+    )
+}
+
+/// The promo-lost notice: the host's English reason is appended only in
+/// English.
+fn promo_lost_text(cx: &Cx, reason: &str) -> String {
+    let lead = plain(cx, t!(booking_change_promo_lost));
+    match active(cx) {
+        SupportedLocale::En => format!("{lead} {reason}"),
+        _ => lead,
     }
 }
 
@@ -138,7 +183,7 @@ struct NewAddonFormRow {
     id: String,
     name: String,
     description: String,
-    unit_label: &'static str,
+    unit_label: String,
     price_display: String,
     is_quote_on_request: bool,
     selected: bool,
@@ -160,6 +205,7 @@ struct QuotedLineDisplay {
 }
 
 fn quoted_lines_for_change(
+    cx: &Cx,
     change: &ReservationChangeRequestResponse,
     listing_addons: &[ListingAddonDto],
 ) -> Vec<QuotedLineDisplay> {
@@ -168,17 +214,15 @@ fn quoted_lines_for_change(
         .addons
         .iter()
         .map(|a| QuotedLineDisplay {
-            name: format!(
-                "{} (×{} {})",
-                a.name,
-                a.quantity,
-                pricing_unit_label(a.pricing_unit)
-            ),
-            detail: format!(
-                "{} unit · {} subtotal (+ {} GCT)",
-                money(&change.currency, a.unit_price_payment),
-                money(&change.currency, a.line_subtotal),
-                money(&change.currency, a.line_tax)
+            name: addon_line_name(cx, &a.name, a.quantity, a.pricing_unit),
+            detail: plain(
+                cx,
+                t!(
+                    change_quoted_line_detail,
+                    unit_price: money(cx, &change.currency, a.unit_price_payment),
+                    subtotal: money(cx, &change.currency, a.line_subtotal),
+                    tax: money(cx, &change.currency, a.line_tax)
+                ),
             ),
         })
         .collect();
@@ -192,10 +236,18 @@ fn quoted_lines_for_change(
             let name = listing_addons
                 .iter()
                 .find(|a| a.id == *listing_addon_id)
-                .map_or_else(|| format!("Add-on {listing_addon_id}"), |a| a.name.clone());
+                .map_or_else(
+                    || {
+                        plain(
+                            cx,
+                            t!(booking_addon_unnamed, id: listing_addon_id.to_string()),
+                        )
+                    },
+                    |a| a.name.clone(),
+                );
             rows.push(QuotedLineDisplay {
                 name,
-                detail: "Declined / omitted by host".to_string(),
+                detail: plain(cx, t!(change_addon_declined)),
             });
         }
     }
@@ -213,16 +265,33 @@ pub async fn active_change_banner(
     /// Listing add-ons for resolving names on declined lines.
     listing_addons: Vec<ListingAddonDto>,
 ) -> Result<impl View> {
-    let _ = cx;
     let booking_id = change.booking_id;
     let rid = change.id;
     let by_guest = change.initiated_by_role == ChangeInitiatorRole::Guest;
     let is_quoted_pending_guest = change.status == ReservationChangeStatus::QuotedPendingGuest;
     let is_pending_host_quote = change.status == ReservationChangeStatus::PendingHostQuote;
-    let quote_expires = change
-        .quote_expires_at
-        .map(|ts| ts.format("%a %-d %b %Y, %H:%M UTC").to_string());
-    let lines = quoted_lines_for_change(&change, &listing_addons);
+    let quote_expires = change.quote_expires_at.map(|ts| utc_time(cx, ts));
+    let status_text = change_status_label(cx, change.status);
+    let summary = plain(
+        cx,
+        t!(
+            change_summary,
+            stay: stay_line(
+                cx,
+                change.proposed_date_from,
+                change.proposed_date_to,
+                change.proposed_number_of_persons
+            ),
+            total: money(cx, &change.currency, change.proposed_total_price),
+            balance: money(cx, &change.currency, change.balance_due)
+        ),
+    );
+    let change_base = path(cx, &format!("/bookings/{booking_id}/change-requests/{rid}"));
+    let accept_url = format!("{change_base}/accept");
+    let decline_url = format!("{change_base}/decline");
+    let approve_url = format!("{change_base}/approve");
+    let withdraw_url = format!("{change_base}/cancel");
+    let lines = quoted_lines_for_change(cx, &change, &listing_addons);
     let response_note = change
         .response_note
         .as_deref()
@@ -238,41 +307,32 @@ pub async fn active_change_banner(
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="font-serif text-xl">
                     (if is_quoted_pending_guest {
-                        "Host Quote Ready for Confirmation"
+                        t!(change_banner_quoted)
                     } else if is_pending_host_quote {
-                        "Change Request Awaiting Host Quote"
+                        t!(change_banner_awaiting_quote)
                     } else if by_guest {
-                        "Change Request Pending Host Approval"
+                        t!(change_banner_pending_host)
                     } else {
-                        "Host Proposed a Reservation Change"
+                        t!(change_banner_host_proposed)
                     })
                 </h2>
                 <span
                     class="rounded-full border border-border px-3 py-0.5 text-xs font-medium"
                 >
-                    (change.status.to_string())
+                    (status_text)
                 </span>
             </div>
             <p>
-                (format!(
-                    "{} → {}, {} guest(s) · New total: {} · Balance due: {}",
-                    change.proposed_date_from.format("%a %-d %b %Y"),
-                    change.proposed_date_to.format("%a %-d %b %Y"),
-                    change.proposed_number_of_persons,
-                    money(&change.currency, change.proposed_total_price),
-                    money(&change.currency, change.balance_due),
-                ))
+                (summary)
             </p>
             if let Some(exp) = quote_expires {
                 <p id="change-quote-expires-at" class="text-xs text-muted-foreground">
-                    "Quote expires at: "
-                    (exp)
+                    (plain(cx, t!(change_quote_expires, time: exp)))
                 </p>
             }
             if let Some(note) = response_note {
                 <p class="rounded-lg bg-muted/40 p-3 text-xs">
-                    "Host note: "
-                    (note)
+                    (plain(cx, t!(change_host_note, note: note)))
                 </p>
             }
             if !lines.is_empty() {
@@ -280,7 +340,7 @@ pub async fn active_change_banner(
                     <p
                         class="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
                     >
-                        "Quoted Add-on Services"
+                        (t!(change_quoted_addons))
                     </p>
                     <ul id="quoted-change-addon-lines" class="space-y-1 text-xs">
                         for line in lines {
@@ -298,75 +358,65 @@ pub async fn active_change_banner(
                 if is_quoted_pending_guest {
                     <form
                         method="post"
-                        action=(format!(
-                            "/bookings/{booking_id}/change-requests/{rid}/accept",
-                        ))
+                        action=(accept_url)
                     >
                         <button
                             id=(format!("btn-accept-quoted-change-{rid}"))
                             type="submit"
                             class="h-10 rounded-full bg-primary px-5 text-sm font-medium text-primary-foreground"
                         >
-                            "Accept & Pay / Confirm Change"
+                            (t!(booking_change_accept_pay))
                         </button>
                     </form>
                     <form
                         method="post"
-                        action=(format!(
-                            "/bookings/{booking_id}/change-requests/{rid}/decline",
-                        ))
+                        action=(decline_url.clone())
                     >
                         <button
                             id=(format!("btn-decline-change-{rid}"))
                             type="submit"
                             class="h-10 rounded-full border border-border px-4 text-sm font-medium"
                         >
-                            "Decline"
+                            (t!(change_decline))
                         </button>
                     </form>
                 } else if !by_guest {
                     <form
                         method="post"
-                        action=(format!(
-                            "/bookings/{booking_id}/change-requests/{rid}/approve",
-                        ))
+                        action=(approve_url)
                     >
                         <button
                             id=(format!("btn-approve-change-{rid}"))
                             type="submit"
                             class="h-10 rounded-full bg-primary px-4 text-sm font-medium text-primary-foreground"
                         >
-                            "Accept change"
+                            (t!(booking_change_accept))
                         </button>
                     </form>
                     <form
                         method="post"
-                        action=(format!(
-                            "/bookings/{booking_id}/change-requests/{rid}/decline",
-                        ))
+                        action=(decline_url.clone())
                     >
                         <button
                             id=(format!("btn-decline-change-{rid}"))
                             type="submit"
                             class="h-10 rounded-full border border-border px-4 text-sm font-medium"
                         >
-                            "Decline"
+                            (t!(change_decline))
                         </button>
                     </form>
                 }
                 if by_guest {
                     <form
                         method="post"
-                        action=(format!(
-                            "/bookings/{booking_id}/change-requests/{rid}/cancel",
-                        ))
+                        action=(withdraw_url)
                     >
                         <button
                             id=(format!("btn-cancel-change-{rid}"))
                             type="submit"
                             class="h-10 rounded-full border border-border px-4 text-sm font-medium"
                         >
-                            "Withdraw request"
+                            (t!(booking_change_withdraw))
                         </button>
                     </form>
                 }
@@ -376,6 +426,7 @@ pub async fn active_change_banner(
 }
 
 fn build_existing_rows(
+    cx: &Cx,
     booking: &BookingResponse,
     listing_addons: &[ListingAddonDto],
     fields: &BTreeMap<String, String>,
@@ -398,15 +449,19 @@ fn build_existing_rows(
                 .get(&format!("existing_addon_date_{id_str}"))
                 .cloned()
                 .unwrap_or_else(|| a.service_date.map(|d| d.to_string()).unwrap_or_default());
+            let meta = plain(
+                cx,
+                t!(
+                    booking_addon_meta,
+                    quantity: a.quantity.to_string(),
+                    unit: pricing_unit_label(cx, a.pricing_unit)
+                ),
+            );
             ExistingAddonFormRow {
                 id: id_str,
                 name: a.name.clone(),
-                meta: format!(
-                    "Qty {} · {}",
-                    a.quantity,
-                    pricing_unit_label(a.pricing_unit)
-                ),
-                price_label: money(&booking.currency, a.line_subtotal),
+                meta,
+                price_label: money(cx, &booking.currency, a.line_subtotal),
                 removed,
                 show_date,
                 service_date,
@@ -416,6 +471,7 @@ fn build_existing_rows(
 }
 
 fn build_new_addon_rows(
+    cx: &Cx,
     booking: &BookingResponse,
     listing_addons: &[ListingAddonDto],
     fields: &BTreeMap<String, String>,
@@ -447,11 +503,11 @@ fn build_new_addon_rows(
                 .cloned()
                 .unwrap_or_default();
             let price_display = if is_quote {
-                "Quote on request".to_string()
+                plain(cx, t!(checkout_quote_on_request))
             } else {
                 a.unit_price.map_or_else(
-                    || "Quote on request".to_string(),
-                    |p| converted_addon_price(p, fx_rate, &booking.currency),
+                    || plain(cx, t!(checkout_quote_on_request)),
+                    |p| converted_addon_price(cx, p, fx_rate, &booking.currency),
                 )
             };
             let (expected_unit_price, expected_is_taxable) = if is_quote {
@@ -473,7 +529,7 @@ fn build_new_addon_rows(
                 id: id_str,
                 name: a.name.clone(),
                 description: a.description.clone(),
-                unit_label: pricing_unit_label(a.pricing_unit),
+                unit_label: pricing_unit_label(cx, a.pricing_unit),
                 price_display,
                 is_quote_on_request: is_quote,
                 selected,
@@ -487,8 +543,7 @@ fn build_new_addon_rows(
                     .as_deref()
                     .map(str::trim)
                     .filter(|p| !p.is_empty())
-                    .unwrap_or("Optional note for your host")
-                    .to_string(),
+                    .map_or_else(|| plain(cx, t!(checkout_addon_note_prompt)), str::to_string),
                 guest_note,
                 expected_unit_price,
                 expected_is_taxable,
@@ -526,26 +581,32 @@ async fn change_page(
         .unwrap_or(booking.metadata.num_infants)
         .to_string();
     let pets = form.pets.unwrap_or(booking.metadata.num_pets).to_string();
-    let existing_rows = build_existing_rows(&booking, &listing_addons, &form.fields);
-    let new_addon_rows = build_new_addon_rows(&booking, &listing_addons, &form.fields);
+    let existing_rows = build_existing_rows(cx, &booking, &listing_addons, &form.fields);
+    let new_addon_rows = build_new_addon_rows(cx, &booking, &listing_addons, &form.fields);
     let listing_addons_for_banner = listing_addons;
+    let current = plain(
+        cx,
+        t!(
+            change_current,
+            stay: stay_line(cx, booking.date_from, booking.date_to, booking.number_of_persons)
+        ),
+    );
+    let reservation = plain(
+        cx,
+        t!(change_reservation_number, code: booking.confirmation_code.as_str()),
+    );
     Ok(view! {
         <div class="mx-auto max-w-2xl space-y-6">
             <div class="space-y-1">
-                <a href="/bookings" class="text-sm">"← My bookings"</a>
+                <a href=(path(cx, "/bookings")) class="text-sm">(t!(change_back))</a>
                 <p class="text-sm text-muted-foreground">
-                    (format!("Reservation #{}", booking.confirmation_code))
+                    (reservation)
                 </p>
                 <h1 class="font-serif text-[clamp(28px,4vw,40px)]">
-                    "Modify Reservation (Dates, Guests & Add-ons)"
+                    (t!(change_heading))
                 </h1>
                 <p class="text-sm text-muted-foreground">
-                    (format!(
-                        "Currently {} → {}, {} guest(s). Your host approves changes.",
-                        booking.date_from.format("%a %-d %b %Y"),
-                        booking.date_to.format("%a %-d %b %Y"),
-                        booking.number_of_persons,
-                    ))
+                    (current)
                 </p>
             </div>
             if let Some(active) = active_change {
@@ -566,12 +627,12 @@ async fn change_page(
             <form
                 id="date-change-form"
                 method="post"
-                action=(format!("/bookings/{id}/change-requests"))
+                action=(path(cx, &format!("/bookings/{id}/change-requests")))
                 class="space-y-5 rounded-[var(--radius-surface,16px)] border border-border bg-card p-6"
             >
                 <div class="grid gap-4 sm:grid-cols-2">
                     <label class=(label) for="new-check-in">
-                        "New check-in"
+                        (t!(change_new_check_in))
                         <input
                             id="new-check-in"
                             type="text"
@@ -585,7 +646,7 @@ async fn change_page(
                         />
                     </label>
                     <label class=(label) for="new-check-out">
-                        "New check-out"
+                        (t!(change_new_check_out))
                         <input
                             id="new-check-out"
                             type="text"
@@ -601,7 +662,7 @@ async fn change_page(
                 </div>
                 <div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
                     <label class=(label) for="new-adults">
-                        "Adults"
+                        (t!(change_adults))
                         <input
                             id="new-adults"
                             type="number"
@@ -612,7 +673,7 @@ async fn change_page(
                         />
                     </label>
                     <label class=(label) for="new-children">
-                        "Children"
+                        (t!(change_children))
                         <input
                             id="new-children"
                             type="number"
@@ -623,7 +684,7 @@ async fn change_page(
                         />
                     </label>
                     <label class=(label) for="new-infants">
-                        "Infants"
+                        (t!(change_infants))
                         <input
                             id="new-infants"
                             type="number"
@@ -634,7 +695,7 @@ async fn change_page(
                         />
                     </label>
                     <label class=(label) for="new-pets">
-                        "Pets"
+                        (t!(change_pets))
                         <input
                             id="new-pets"
                             type="number"
@@ -653,10 +714,10 @@ async fn change_page(
                         <legend
                             class="px-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase"
                         >
-                            "Current Booking Add-on Services"
+                            (t!(change_current_addons))
                         </legend>
                         <p class="text-xs text-muted-foreground">
-                            "Add-ons priced per night, per guest, or per guest / night automatically recompute when dates or guest counts change."
+                            (t!(change_addons_recompute))
                         </p>
                         for row in existing_rows {
                             <div
@@ -688,7 +749,7 @@ async fn change_page(
                                                 checked=(row.removed)
                                                 class="size-4 rounded border-border"
                                             />
-                                            "Remove"
+                                            (t!(checkout_promo_remove))
                                         </label>
                                     </div>
                                 </div>
@@ -697,7 +758,7 @@ async fn change_page(
                                         class=(label)
                                         for=(format!("existing-addon-date-{}", row.id))
                                     >
-                                        "Service date"
+                                        (t!(change_service_date))
                                         <input
                                             id=(format!("existing-addon-date-{}", row.id))
                                             type="text"
@@ -722,7 +783,7 @@ async fn change_page(
                         <legend
                             class="px-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase"
                         >
-                            "Add More Add-on Services"
+                            (t!(change_more_addons))
                         </legend>
                         for addon in new_addon_rows {
                             <div
@@ -777,7 +838,7 @@ async fn change_page(
                                                 data-addon-quote-badge=""
                                                 class="inline-flex rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium"
                                             >
-                                                "Quote on request"
+                                                (t!(checkout_quote_on_request))
                                             </span>
                                         } else {
                                             <span class="font-medium tabular-nums">
@@ -794,10 +855,13 @@ async fn change_page(
                                         class=(label)
                                         for=(format!("change-addon-qty-{}", addon.id))
                                     >
-                                        (format!(
-                                            "Quantity ({}–{})",
-                                            addon.min_quantity,
-                                            addon.max_quantity,
+                                        (plain(
+                                            cx,
+                                            t!(
+                                                checkout_quantity,
+                                                min: addon.min_quantity.to_string(),
+                                                max: addon.max_quantity.to_string()
+                                            ),
                                         ))
                                         <input
                                             id=(format!("change-addon-qty-{}", addon.id))
@@ -815,9 +879,9 @@ async fn change_page(
                                             for=(format!("change-addon-date-{}", addon.id))
                                         >
                                             (if addon.date_mode == AddonDateMode::Required {
-                                                "Service date (required)"
+                                                t!(checkout_service_date_required)
                                             } else {
-                                                "Service date (optional)"
+                                                t!(checkout_service_date_optional)
                                             })
                                             <input
                                                 id=(format!("change-addon-date-{}", addon.id))
@@ -851,7 +915,7 @@ async fn change_page(
                     </fieldset>
                 }
                 <label class=(label) for="change-reason">
-                    "Note for your host (optional)"
+                    (t!(change_note))
                     <textarea
                         id="change-reason"
                         name="reason"
@@ -867,20 +931,20 @@ async fn change_page(
                     <button
                         id="btn-preview-change-quote"
                         type="button"
-                        hx-post=(format!("/bookings/{id}/change-quote"))
+                        hx-post=(path(cx, &format!("/bookings/{id}/change-quote")))
                         hx-include="#date-change-form"
                         hx-target="#change-quote-preview"
                         hx-swap="outerHTML"
                         class="h-11 rounded-full border border-border px-5 text-sm font-medium"
                     >
-                        "Preview new price"
+                        (t!(change_preview))
                     </button>
                     <button
                         id="btn-submit-date-change"
                         type="submit"
                         class="h-11 rounded-full bg-primary px-5 text-sm font-medium text-primary-foreground"
                     >
-                        "Request reservation change"
+                        (t!(change_submit))
                     </button>
                 </div>
             </form>
@@ -910,7 +974,7 @@ async fn load_change_context(
 }
 
 /// The change-dates and add-on modification page for one of the guest's bookings.
-#[page("/bookings/{id}/change-dates")]
+#[page("/{locale}/bookings/{id}/change-dates")]
 pub async fn change_dates_page(cx: &Cx) -> Result<impl View> {
     let id = parse_booking_id(id(cx))?;
     let guest = guest(cx).await?;
@@ -941,14 +1005,25 @@ async fn quote_preview(
     previous_addons_subtotal: Decimal,
     error: Option<String>,
 ) -> Result<impl View> {
-    let _ = cx;
     let addons_delta_text = quote.as_ref().map(|q| {
         let delta = q.pricing_snapshot.addons_subtotal - previous_addons_subtotal;
-        money(&q.currency, delta)
+        money(cx, &q.currency, delta)
     });
     let addons_subtotal_text = quote
         .as_ref()
-        .map(|q| money(&q.currency, q.pricing_snapshot.addons_subtotal));
+        .map(|q| money(cx, &q.currency, q.pricing_snapshot.addons_subtotal));
+    let headline = quote.as_ref().map(|q| {
+        stay_line(
+            cx,
+            q.proposed_date_from,
+            q.proposed_date_to,
+            q.proposed_number_of_persons,
+        )
+    });
+    let promo_lost = quote
+        .as_ref()
+        .and_then(|q| q.promo_outcome.lost_reason())
+        .map(|reason| promo_lost_text(cx, &reason));
     let addon_lines: Vec<PreviewAddonLine> = quote
         .as_ref()
         .map(|q| {
@@ -956,13 +1031,8 @@ async fn quote_preview(
                 .addons
                 .iter()
                 .map(|a| PreviewAddonLine {
-                    name: format!(
-                        "{} (×{} {})",
-                        a.name,
-                        a.quantity,
-                        pricing_unit_label(a.pricing_unit)
-                    ),
-                    amount: money(&q.currency, a.line_subtotal),
+                    name: addon_line_name(cx, &a.name, a.quantity, a.pricing_unit),
+                    amount: money(cx, &q.currency, a.line_subtotal),
                 })
                 .collect()
         })
@@ -975,25 +1045,17 @@ async fn quote_preview(
         >
             if let Some(q) = quote {
                 <p class="font-medium">
-                    (format!(
-                        "{} → {}, {} guest(s)",
-                        q.proposed_date_from.format("%a %-d %b %Y"),
-                        q.proposed_date_to.format("%a %-d %b %Y"),
-                        q.proposed_number_of_persons,
-                    ))
+                    (headline.clone().unwrap_or_default())
                 </p>
                 <p>
-                    "New total: "
-                    (money(&q.currency, q.proposed_total_price))
+                    (plain(cx, t!(change_new_total, amount: money(cx, &q.currency, q.proposed_total_price))))
                 </p>
                 if let Some(sub) = addons_subtotal_text {
                     <p class="text-muted-foreground">
-                        "Add-ons subtotal: "
-                        (sub)
+                        (plain(cx, t!(change_addons_subtotal, amount: sub)))
                         if let Some(delta) = addons_delta_text {
-                            " (addons delta: "
-                            (delta)
-                            ")"
+                            " "
+                            (plain(cx, t!(change_addons_delta, amount: delta)))
                         }
                     </p>
                 }
@@ -1008,8 +1070,7 @@ async fn quote_preview(
                     </ul>
                 }
                 <p class="font-medium">
-                    "Balance due: "
-                    (money(&q.currency, q.balance_due))
+                    (plain(cx, t!(change_balance_due, amount: money(cx, &q.currency, q.balance_due))))
                 </p>
                 if q.requires_host_quote {
                     <p
@@ -1017,13 +1078,11 @@ async fn quote_preview(
                         role="status"
                         class="rounded bg-muted/50 px-2.5 py-1.5 text-xs"
                     >
-                        "Includes Quote-on-Request add-on(s): your host will quote them before you confirm & pay."
+                        (t!(change_requires_host_quote))
                     </p>
                 }
-                if let Some(reason) = q.promo_outcome.lost_reason() {
-                    <p id="change-promo-lost" role="alert" class="text-destructive">
-                        (format!("This change removes your promo discount. {reason}"))
-                    </p>
+                if let Some(reason) = promo_lost.clone() {
+                    <p id="change-promo-lost" role="alert" class="text-destructive">(reason)</p>
                 }
             } else if let Some(error) = error {
                 <p role="alert" class="text-destructive">(error)</p>
@@ -1032,16 +1091,16 @@ async fn quote_preview(
     })
 }
 
-fn change_call_error(err: &UserCallError, fallback: &str) -> String {
+fn change_call_error(cx: &Cx, err: &UserCallError, fallback: &str) -> String {
     match err {
-        UserCallError::Api(rejection) => addon_error_message(&rejection.code)
-            .map_or_else(|| rejection.message.clone(), str::to_string),
+        UserCallError::Api(rejection) => addon_error_message(cx, &rejection.code)
+            .unwrap_or_else(|| error_text(cx, Some(&rejection.code), &rejection.message)),
         _ => fallback.to_string(),
     }
 }
 
 /// Price preview for a proposed reservation change (dates, guests, and `addons_delta`).
-#[page(POST "/bookings/{id}/change-quote")]
+#[page(POST "/{locale}/bookings/{id}/change-quote")]
 pub async fn change_quote(
     cx: &Cx,
     /// The current change form.
@@ -1056,8 +1115,8 @@ pub async fn change_quote(
         .await
         .unwrap_or_default();
     let addons_delta = build_addons_delta(&form.fields, &booking.addons, &listing_addons);
-    let (quote, error) = match form.dates() {
-        Err(message) => (None, Some(message.to_string())),
+    let (quote, error) = match form.dates(cx) {
+        Err(message) => (None, Some(message)),
         Ok((date_from, date_to)) => {
             let request = ReservationChangeQuoteRequest {
                 date_from: Some(date_from),
@@ -1078,8 +1137,9 @@ pub async fn change_quote(
                     (
                         None,
                         Some(change_call_error(
+                            cx,
                             &e,
-                            "Those terms can't be quoted. Check availability, add-on rules, and stay limits.",
+                            &plain(cx, t!(change_error_quote)),
                         )),
                     )
                 }
@@ -1096,7 +1156,7 @@ pub async fn change_quote(
 }
 
 /// Files the guest's change request; the host approves or quotes it.
-#[page(POST "/bookings/{id}/change-requests")]
+#[page(POST "/{locale}/bookings/{id}/change-requests")]
 pub async fn create_change_request(
     cx: &Cx,
     /// The change form.
@@ -1108,8 +1168,8 @@ pub async fn create_change_request(
     let token = service_token(cx, &guest)?;
     let (listing_addons, active_change) = load_change_context(cx, &booking, &token).await;
     let addons_delta = build_addons_delta(&form.fields, &booking.addons, &listing_addons);
-    let error = match form.dates() {
-        Err(message) => message.to_string(),
+    let error = match form.dates(cx) {
+        Err(message) => message,
         Ok((date_from, date_to)) => {
             let request = CreateReservationChangeRequest {
                 date_from: Some(date_from),
@@ -1125,13 +1185,10 @@ pub async fn create_change_request(
                 .create_reservation_change_request_as(&token, id, &request)
                 .await
             {
-                Ok(_) => return Err(see_other("/bookings").into()),
+                Ok(_) => return Err(see_other(path(cx, "/bookings")).into()),
                 Err(e) => {
                     tracing::info!("change request rejected: {e}");
-                    change_call_error(
-                        &e,
-                        "We couldn't submit that change. Check availability, add-on rules, and stay limits.",
-                    )
+                    change_call_error(cx, &e, &plain(cx, t!(change_error_submit)))
                 }
             }
         }
@@ -1178,29 +1235,29 @@ async fn respond(cx: &Cx, action: Response) -> Result<()> {
         }
     };
     result.map_err(web_client::app_error)?;
-    Err(see_other("/bookings").into())
+    Err(see_other(path(cx, "/bookings")).into())
 }
 
 /// Approves a change the host proposed.
-#[page(POST "/bookings/{id}/change-requests/{request_id}/approve")]
+#[page(POST "/{locale}/bookings/{id}/change-requests/{request_id}/approve")]
 pub async fn approve_change(cx: &Cx) -> Result<()> {
     respond(cx, Response::Approve).await
 }
 
 /// Declines a change the host proposed (or a host-quoted change).
-#[page(POST "/bookings/{id}/change-requests/{request_id}/decline")]
+#[page(POST "/{locale}/bookings/{id}/change-requests/{request_id}/decline")]
 pub async fn decline_change(cx: &Cx) -> Result<()> {
     respond(cx, Response::Decline).await
 }
 
 /// Withdraws the guest's own change request.
-#[page(POST "/bookings/{id}/change-requests/{request_id}/cancel")]
+#[page(POST "/{locale}/bookings/{id}/change-requests/{request_id}/cancel")]
 pub async fn withdraw_change(cx: &Cx) -> Result<()> {
     respond(cx, Response::Withdraw).await
 }
 
 /// Accepts and settles a host-quoted `quoted_pending_guest` reservation change request.
-#[page(POST "/bookings/{id}/change-requests/{request_id}/accept")]
+#[page(POST "/{locale}/bookings/{id}/change-requests/{request_id}/accept")]
 pub async fn accept_quoted_change(cx: &Cx) -> Result<()> {
     let id = parse_booking_id(id(cx))?;
     let request_id = parse_booking_id(request_id(cx))?;
@@ -1211,7 +1268,7 @@ pub async fn accept_quoted_change(cx: &Cx) -> Result<()> {
         .accept_quoted_change_request(&token, id, request_id)
         .await
         .map_err(web_client::app_error)?;
-    Err(see_other("/bookings").into())
+    Err(see_other(path(cx, "/bookings")).into())
 }
 
 #[cfg(test)]
@@ -1224,7 +1281,6 @@ mod booking_change_addons_tests {
     use common::promo::PromoOutcome;
     use rust_decimal_macros::dec;
     use std::sync::Arc;
-    use topcoat::context::Cx;
     use topcoat::view::ViewExt;
     use uuid::Uuid;
     use web_client::TopcoatApiClient;
@@ -1431,7 +1487,7 @@ mod booking_change_addons_tests {
             updated_at: now,
         };
 
-        let cx = &Cx::default();
+        let cx = &crate::l10n::test_cx("en");
         let html = view! {
             active_change_banner(change: change, listing_addons: Vec::new())
         }
@@ -1443,24 +1499,24 @@ mod booking_change_addons_tests {
         assert!(html.contains("Host Quote Ready for Confirmation"), "{html}");
         assert!(html.contains(r#"id="change-quote-expires-at""#), "{html}");
         assert!(html.contains("Private Chef"), "{html}");
-        assert!(html.contains("USD $250.00 subtotal"), "{html}");
-        assert!(html.contains("USD $37.50 GCT"), "{html}");
+        assert!(html.contains("US$250.00 subtotal"), "{html}");
+        assert!(html.contains("US$37.50 GCT"), "{html}");
         assert!(html.contains("Accept &amp; Pay / Confirm Change"), "{html}");
         assert!(
             html.contains(&format!(
-                r#"action="/bookings/{booking_id}/change-requests/{req_id}/accept""#
+                r#"action="/en/bookings/{booking_id}/change-requests/{req_id}/accept""#
             )),
             "{html}"
         );
         assert!(
             html.contains(&format!(
-                r#"action="/bookings/{booking_id}/change-requests/{req_id}/decline""#
+                r#"action="/en/bookings/{booking_id}/change-requests/{req_id}/decline""#
             )),
             "{html}"
         );
         assert!(
             html.contains(&format!(
-                r#"action="/bookings/{booking_id}/change-requests/{req_id}/cancel""#
+                r#"action="/en/bookings/{booking_id}/change-requests/{req_id}/cancel""#
             )),
             "{html}"
         );
@@ -1522,10 +1578,11 @@ mod booking_change_addons_tests {
             requires_host_quote: true,
             expires_at_date: day(2030, 7, 30),
         };
-        let cx = &Cx::default();
+        let cx = &crate::l10n::test_cx("en");
+        let first = q.clone();
         let html = view! {
             quote_preview(
-                quote: Some(q),
+                quote: Some(first),
                 previous_addons_subtotal: dec!(40.00),
                 error: None
             )
@@ -1535,8 +1592,26 @@ mod booking_change_addons_tests {
         .map_err(|e| format!("render failed: {e}"))?
         .render(cx);
 
-        assert!(html.contains("addons delta: USD $60.00"), "{html}");
-        assert!(html.contains("Balance due: USD $315.00"), "{html}");
+        assert!(html.contains("addons delta: US$60.00"), "{html}");
+        // A smaller add-on total is a negative delta, written the French way.
+        let fr = {
+            let cx = &crate::l10n::test_cx("fr");
+            view! {
+                quote_preview(
+                    quote: Some(q),
+                    previous_addons_subtotal: dec!(160.00),
+                    error: None
+                )
+            }
+            .first()
+            .await
+            .map_err(|e| format!("render failed: {e}"))?
+            .render(cx)
+        };
+        assert!(fr.contains("Solde dû"), "{fr}");
+        assert!(fr.contains("jeu. 1 août 2030"), "{fr}");
+        assert!(fr.contains("-60,00\u{a0}$US"), "{fr}");
+        assert!(html.contains("Balance due: US$315.00"), "{html}");
         assert!(
             html.contains(r#"id="change-requires-host-quote""#),
             "{html}"

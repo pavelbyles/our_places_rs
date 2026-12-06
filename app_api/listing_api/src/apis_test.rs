@@ -55,6 +55,7 @@ pub(super) async fn create_test_user(conn: &mut sqlx::PgConnection) -> Uuid {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Host]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     create_user(&mut *conn, &new_user)
         .await

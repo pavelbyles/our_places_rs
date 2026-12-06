@@ -214,7 +214,15 @@ impl TopcoatApiClient {
         req: &UpdatedBookingRequest,
         user_jwt: Option<&str>,
     ) -> anyhow::Result<BookingResponse> {
-        common::app_client::update_booking_with_auth(id, req, user_jwt).await
+        common::app_client::update_booking_with_auth_at(
+            &self.client,
+            &self.booking_api_url,
+            &booking_api_audience(),
+            id,
+            req,
+            user_jwt,
+        )
+        .await
     }
 
     /// Get cancellation quote
@@ -254,8 +262,15 @@ impl TopcoatApiClient {
         document_number: &str,
         user_jwt: Option<&str>,
     ) -> anyhow::Result<common::tax_document::TaxDocumentResponse> {
-        common::app_client::get_booking_document_by_number(booking_id, document_number, user_jwt)
-            .await
+        common::app_client::get_booking_document_by_number_at(
+            &self.client,
+            &self.booking_api_url,
+            &booking_api_audience(),
+            booking_id,
+            document_number,
+            user_jwt,
+        )
+        .await
     }
 
     /// List all statutory tax documents for a booking
@@ -386,7 +401,13 @@ impl TopcoatApiClient {
 
     /// Create user account for admin
     pub async fn create_user(&self, req: &NewUserRequest) -> anyhow::Result<UserResponse> {
-        common::app_client::create_user(req).await
+        common::app_client::create_user_at(
+            &self.client,
+            &self.user_api_url,
+            &user_api_audience(),
+            req,
+        )
+        .await
     }
 
     /// Update user credentials and profile for admin
@@ -395,7 +416,14 @@ impl TopcoatApiClient {
         id: Uuid,
         req: &UpdateUserRequest,
     ) -> anyhow::Result<UserResponse> {
-        common::app_client::update_user(id, req).await
+        common::app_client::update_user_at(
+            &self.client,
+            &self.user_api_url,
+            &user_api_audience(),
+            id,
+            req,
+        )
+        .await
     }
 
     /// Get seasonal price overrides for a listing

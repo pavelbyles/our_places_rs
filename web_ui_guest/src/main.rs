@@ -77,11 +77,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let router = builder
         .assets(assets)
+        // English for anything outside `/{locale}` (error pages, fragments),
+        // so text never renders as a bare Fluent key. Pathless, it wraps the
+        // `/{locale}` layer, whose locale shadows this one.
+        .layer(web_ui_common::l10n::PinLocale::new(
+            common::locale::SupportedLocale::En,
+        ))
+        // Unprefixed URLs go to their localized page (spec 108 FR-5). Inside
+        // `SecurityHeaders`, so the redirect carries them too.
+        .layer(web_ui_guest::entry::EntryRedirect)
         .layer(
             SecurityHeaders::new()
                 .with_hsts(hsts)
                 .indexable(site_indexable)
-                .noindex_prefixes(web_ui_guest::seo::PRIVATE_PREFIXES)
+                .noindex_prefixes(web_ui_guest::seo::private_rules())
                 .with_storage_origin(common::gcs::emulator_endpoint())
                 .with_map_origin(map_config.as_ref()),
         )

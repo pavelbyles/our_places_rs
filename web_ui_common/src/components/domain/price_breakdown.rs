@@ -1,11 +1,17 @@
-//! Itemised stay price. Line items show the amount with the currency's symbol
-//! and thousands separators (`$11,240.00`); only the total names the currency
-//! (`USD $14,133.00`). The `breakdown-*` element IDs the e2e suite relies on
-//! are kept.
+//! Itemised stay price, in the request's language (spec 108 FR-12): every
+//! amount goes through [`format_money`] (`US$11,240.00`, `11 240,00 $US`),
+//! never a float and never a fallback figure. The `breakdown-*` element IDs
+//! the e2e suite relies on are kept.
 
+use common::addon::AddonLineCalculation;
+use common::locale::SupportedLocale;
 use common::models::StayQuoteResponse;
 use rust_decimal::Decimal;
 use topcoat::context::Cx;
+
+use crate::components::domain::listing_detail::listing_addon_unit_label;
+use crate::l10n::money::{MoneyFormatError, MoneyStyle, format_money};
+use crate::l10n::{active_or_en, plain, t};
 use topcoat::{
     Result,
     view::{Attributes, View, class, component, view},
@@ -63,9 +69,9 @@ pub fn breakdown(quote: &StayQuoteResponse) -> PriceBreakdown {
 /// Why a stay has no price.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoQuote {
-    /// `booking_api` refused the stay as asked; the message tells the guest
-    /// why and what to change, e.g. "These dates need a stay of at least 5
-    /// nights."
+    /// `booking_api` refused the stay as asked; the text, already in the
+    /// request's language, tells the guest why and what to change, e.g.
+    /// "These dates need a stay of at least 5 nights."
     Refused(String),
     /// The quote failed for another reason, such as the API being down.
     Failed,
@@ -74,23 +80,25 @@ pub enum NoQuote {
 impl NoQuote {
     /// What the guest is told. Only a failure says to try again: retrying
     /// never fixes a refusal.
-    pub fn message(&self) -> String {
+    pub fn message(&self, cx: &Cx) -> String {
         match self {
             Self::Refused(message) => message.clone(),
-            Self::Failed => {
-                "We couldn't price this stay right now. Please try again shortly.".to_string()
-            }
+            Self::Failed => plain(cx, t!(bd_quote_failed)),
         }
     }
 
     /// Sorts a failed quote by its error text, logging it: a refusal is the
     /// guest's input, a failure is ours.
-    pub fn from_error(e: &dyn std::fmt::Display, listing_id: &dyn std::fmt::Display) -> Self {
+    pub fn from_error(
+        cx: &Cx,
+        e: &dyn std::fmt::Display,
+        listing_id: &dyn std::fmt::Display,
+    ) -> Self {
         let text = e.to_string();
-        match common::availability::stay_refusal_message_in_error(&text) {
-            Some(message) => {
+        match common::availability::stay_refusal_in_error(&text) {
+            Some((code, message)) => {
                 tracing::info!(%listing_id, "stay not quoted: {text}");
-                Self::Refused(message)
+                Self::Refused(stay_refusal_text(cx, &code, &message))
             }
             None => {
                 tracing::warn!(%listing_id, "no stay quote: {text}");
@@ -98,6 +106,26 @@ impl NoQuote {
             }
         }
     }
+}
+
+/// A stay refusal in the request's language (spec 108 FR-19). English shows
+/// the API's own message, which carries specifics such as the minimum number
+/// of nights; the other languages show the translated text for its code.
+pub fn stay_refusal_text(cx: &Cx, code: &str, english: &str) -> String {
+    if active_or_en(cx) == SupportedLocale::En {
+        return english.to_string();
+    }
+    let text = match code {
+        common::pricing::MINIMUM_STAY_NOT_MET => t!(bd_refused_minimum_stay),
+        "INVALID_STAY_DATES" => t!(bd_refused_dates),
+        "INVALID_GUESTS" => t!(bd_refused_guests),
+        "INVALID_SEARCH_TEXT" => t!(bd_refused_search),
+        _ => {
+            tracing::debug!(code, "untranslated stay refusal code; showing generic text");
+            t!(bd_refused_generic)
+        }
+    };
+    plain(cx, text)
 }
 
 impl From<&common::booking_request::PriceBreakdown> for PriceBreakdown {
@@ -133,36 +161,107 @@ fn positive(amount: Option<Decimal>) -> Option<Decimal> {
     amount.filter(|a| *a > Decimal::ZERO)
 }
 
-/// The price breakdown panel for checkout and the listing quote.
+/// One priced add-on row: `(addon id, label, line subtotal)`.
+type AddonRow = (String, String, String);
+
+/// Every figure of a breakdown, formatted, so the panel either shows them
+/// all or none.
+struct Rows {
+    nights_label: String,
+    subtotal: String,
+    discount: Option<String>,
+    promo: Option<(String, String)>,
+    cleaning: Option<String>,
+    addons: Vec<AddonRow>,
+    addons_subtotal: Option<String>,
+    tax: String,
+    platform_fee: Option<String>,
+    deposit: Option<String>,
+    total: String,
+}
+
+fn rows(
+    cx: &Cx,
+    quote: &PriceBreakdown,
+    addons: &[AddonLineCalculation],
+    addons_subtotal: Decimal,
+) -> std::result::Result<Rows, MoneyFormatError> {
+    let locale = active_or_en(cx);
+    let cur = quote.currency.as_str();
+    let item = |amount: Decimal| format_money(locale, cur, amount, MoneyStyle::Item);
+    let less = |amount: Decimal| item(amount).map(|text| format!("−{text}"));
+    let rate = item(quote.effective_nightly_rate)?;
+    let nights_label = plain(cx, t!(bd_nights, rate: rate, count: quote.nights));
+    let promo = positive(quote.promo_discount)
+        .map(|d| {
+            let code = quote.promo_code.clone().unwrap_or_default();
+            less(d).map(|amount| (plain(cx, t!(bd_promo, code: code)), amount))
+        })
+        .transpose()?;
+    let addons = addons
+        .iter()
+        .map(|line| {
+            let tax = if line.is_taxable {
+                t!(bd_addon_taxable)
+            } else {
+                t!(bd_addon_tax_exempt)
+            };
+            let label = plain(
+                cx,
+                t!(
+                    bd_addon_line,
+                    name: line.name.as_str(),
+                    quantity: line.quantity.to_string(),
+                    unit: listing_addon_unit_label(cx, line.pricing_unit),
+                    tax: plain(cx, tax)
+                ),
+            );
+            item(line.line_subtotal)
+                .map(|amount| (line.listing_addon_id.to_string(), label, amount))
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(Rows {
+        nights_label,
+        subtotal: item(quote.subtotal)?,
+        discount: positive(quote.discount_amount).map(less).transpose()?,
+        promo,
+        cleaning: positive(quote.cleaning_fee).map(item).transpose()?,
+        addons,
+        addons_subtotal: positive(Some(addons_subtotal)).map(item).transpose()?,
+        tax: item(quote.tax_amount)?,
+        platform_fee: positive(quote.platform_fee).map(item).transpose()?,
+        deposit: positive(quote.damage_deposit).map(item).transpose()?,
+        total: item(quote.total_amount)?,
+    })
+}
+
+/// The price breakdown panel for checkout, the listing quote and requests.
+/// Priced add-on lines, their subtotal and add-ons awaiting a host quote
+/// show when given.
 #[component]
 pub async fn price_breakdown(
     cx: &Cx,
     /// The figures to show.
     quote: PriceBreakdown,
+    /// Priced add-on lines included in the figures.
+    #[default]
+    addons: Vec<AddonLineCalculation>,
+    /// Pre-tax subtotal of `addons`; zero hides the row.
+    #[default]
+    addons_subtotal: Decimal,
+    /// Names of selected add-ons waiting for the host's price.
+    #[default]
+    pending_addons: Vec<String>,
     /// Extra HTML attributes for the root element; `class` is merged with the defaults.
     #[default]
     mut attrs: Attributes,
 ) -> Result<impl View> {
-    let cur = quote.currency.as_str();
-    let item = |amount: Decimal| item_amount(cur, amount);
-    let nights_label = format!(
-        "{} × {} {}",
-        item(quote.effective_nightly_rate),
-        quote.nights,
-        if quote.nights == 1 { "night" } else { "nights" }
-    );
-    let subtotal = item(quote.subtotal);
-    let discount = positive(quote.discount_amount).map(|d| format!("−{}", item(d)));
-    let promo = positive(quote.promo_discount).map(|d| {
-        let code = quote.promo_code.clone().unwrap_or_default();
-        (format!("Promo code {code}"), format!("−{}", item(d)))
+    let rows = rows(cx, &quote, &addons, addons_subtotal).map_err(|error| {
+        tracing::error!(currency = %quote.currency, %error, "price breakdown could not be formatted");
     });
-    let platform_fee = positive(quote.platform_fee).map(item);
-    let cleaning = positive(quote.cleaning_fee).map(item);
-    let tax = item(quote.tax_amount);
-    let deposit = positive(quote.damage_deposit).map(item);
-    let total = total_amount(cur, quote.total_amount);
+    let has_pending_quotes = !pending_addons.is_empty();
     let row = "flex items-baseline justify-between gap-4";
+    let amount = "shrink-0 text-right font-medium whitespace-nowrap tabular-nums";
     Ok(view! {
         <section
             aria-labelledby="price-breakdown-heading"
@@ -176,93 +275,90 @@ pub async fn price_breakdown(
                 id="price-breakdown-heading"
                 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
             >
-                "Price Breakdown"
+                (t!(bd_heading))
             </h3>
-            <dl class="space-y-1.5 text-sm">
-                <div class=(row)>
-                    <dt id="breakdown-nights-label">(nights_label)</dt>
-                    <dd
-                        id="breakdown-subtotal"
-                        class="shrink-0 text-right font-medium whitespace-nowrap tabular-nums"
-                    >
-                        (subtotal)
-                    </dd>
-                </div>
-                if let Some(discount) = discount {
+            if let Ok(rows) = rows {
+                <dl class="space-y-1.5 text-sm">
                     <div class=(row)>
-                        <dt>"Discount applied"</dt>
-                        <dd
-                            class="shrink-0 text-right font-medium whitespace-nowrap tabular-nums"
-                        >
-                            (discount)
-                        </dd>
+                        <dt id="breakdown-nights-label">(rows.nights_label)</dt>
+                        <dd id="breakdown-subtotal" class=(amount)>(rows.subtotal)</dd>
                     </div>
-                }
-                if let Some((label, amount)) = promo {
+                    if let Some(discount) = rows.discount {
+                        <div class=(row)>
+                            <dt>(t!(bd_discount))</dt>
+                            <dd class=(amount)>(discount)</dd>
+                        </div>
+                    }
+                    if let Some((label, promo)) = rows.promo {
+                        <div class=(row)>
+                            <dt>(label)</dt>
+                            <dd id="breakdown-promo" class=(amount)>(promo)</dd>
+                        </div>
+                    }
+                    if let Some(cleaning) = rows.cleaning {
+                        <div class=(row)>
+                            <dt>(t!(bd_cleaning))</dt>
+                            <dd id="breakdown-cleaning-fee" class=(amount)>(cleaning)</dd>
+                        </div>
+                    }
+                    for (addon_id, label, line_total) in rows.addons {
+                        <div class=(row) data-breakdown-addon=(addon_id)>
+                            <dt class="text-muted-foreground">(label)</dt>
+                            <dd class=(amount)>(line_total)</dd>
+                        </div>
+                    }
+                    for pending_name in pending_addons {
+                        <div class=(row) data-breakdown-pending-addon="">
+                            <dt class="text-muted-foreground">(pending_name)</dt>
+                            <dd class="shrink-0 text-xs font-medium whitespace-nowrap">
+                                (t!(detail_quote_on_request))
+                            </dd>
+                        </div>
+                    }
+                    if let Some(addons_sub) = rows.addons_subtotal {
+                        <div class=(row)>
+                            <dt>(t!(bd_addons_subtotal))</dt>
+                            <dd id="breakdown-addons-subtotal" class=(amount)>(addons_sub)</dd>
+                        </div>
+                    }
                     <div class=(row)>
-                        <dt>(label)</dt>
-                        <dd
-                            id="breakdown-promo"
-                            class="shrink-0 text-right font-medium whitespace-nowrap tabular-nums"
-                        >
-                            (amount)
-                        </dd>
+                        <dt>(t!(bd_tax))</dt>
+                        <dd id="breakdown-tax" class=(amount)>(rows.tax)</dd>
                     </div>
-                }
-                if let Some(cleaning) = cleaning {
-                    <div class=(row)>
-                        <dt>"Cleaning Fee"</dt>
-                        <dd
-                            id="breakdown-cleaning-fee"
-                            class="shrink-0 text-right font-medium whitespace-nowrap tabular-nums"
-                        >
-                            (cleaning)
-                        </dd>
-                    </div>
-                }
-                <div class=(row)>
-                    <dt>"Jamaican GCT (15%)"</dt>
-                    <dd
-                        id="breakdown-tax"
-                        class="shrink-0 text-right font-medium whitespace-nowrap tabular-nums"
-                    >
-                        (tax)
-                    </dd>
-                </div>
-                if let Some(platform_fee) = platform_fee {
-                    <div class=(row)>
-                        <dt>"Platform Fee"</dt>
-                        <dd
-                            id="breakdown-platform-fee"
-                            class="shrink-0 text-right font-medium whitespace-nowrap tabular-nums"
-                        >
-                            (platform_fee)
-                        </dd>
-                    </div>
-                }
-                if let Some(deposit) = deposit {
-                    <div class=(row)>
-                        <dt>"Refundable Damage Deposit"</dt>
-                        <dd
-                            id="breakdown-damage-deposit"
-                            class="shrink-0 text-right font-medium whitespace-nowrap tabular-nums"
-                        >
-                            (deposit)
-                        </dd>
-                    </div>
-                }
-            </dl>
-            <div
-                class="flex items-baseline justify-between gap-4 border-t border-border pt-3 font-semibold"
-            >
-                <span>"Total Due"</span>
-                <span
-                    id="breakdown-total"
-                    class="shrink-0 text-right text-lg whitespace-nowrap tabular-nums"
+                    if let Some(platform_fee) = rows.platform_fee {
+                        <div class=(row)>
+                            <dt>(t!(bd_platform_fee))</dt>
+                            <dd id="breakdown-platform-fee" class=(amount)>(platform_fee)</dd>
+                        </div>
+                    }
+                    if let Some(deposit) = rows.deposit {
+                        <div class=(row)>
+                            <dt>(t!(bd_deposit))</dt>
+                            <dd id="breakdown-damage-deposit" class=(amount)>(deposit)</dd>
+                        </div>
+                    }
+                </dl>
+                <div
+                    class="flex items-baseline justify-between gap-4 border-t border-border pt-3 font-semibold"
                 >
-                    (total)
-                </span>
-            </div>
+                    <span>(t!(bd_total))</span>
+                    <span
+                        id="breakdown-total"
+                        class="shrink-0 text-right text-lg whitespace-nowrap tabular-nums"
+                    >
+                        (rows.total)
+                    </span>
+                </div>
+                if has_pending_quotes {
+                    <p id="breakdown-pending-quote-note" class="text-xs text-muted-foreground">
+                        (t!(bd_pending_note))
+                    </p>
+                }
+            } else {
+                <p id="breakdown-unavailable" role="alert" class="text-sm text-destructive">
+                    (t!(bd_unavailable))
+                </p>
+            }
         </section>
     })
 }

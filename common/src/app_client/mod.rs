@@ -102,10 +102,10 @@ mod turnovers;
 mod users;
 pub use bookings::{
     cancel_booking, create_booking, delete_booking, get_all_bookings, get_booking_by_id,
-    get_booking_document_by_number, get_booking_messages, get_cancellation_quote,
-    get_cancellation_quote_for, get_listing_bookings, get_user_bookings, list_booking_documents,
-    mark_booking_messages_read, send_booking_message, transfer_booking, update_booking,
-    update_booking_with_auth,
+    get_booking_document_by_number, get_booking_document_by_number_at, get_booking_messages,
+    get_cancellation_quote, get_cancellation_quote_for, get_listing_bookings, get_user_bookings,
+    list_booking_documents, mark_booking_messages_read, send_booking_message, transfer_booking,
+    update_booking, update_booking_with_auth, update_booking_with_auth_at,
 };
 pub use listings::{
     ListingSearchParams, ListingSearchRefusal, create_listing, create_price_override,
@@ -134,10 +134,10 @@ pub use turnovers::{
     turnover_detail_url, turnover_status_url, turnovers_create_url, turnovers_list_url,
 };
 pub use users::{
-    confirm_password_reset, create_session, create_session_at, create_user, delete_session,
-    encode_query_component, fetch_user_profile, get_all_users, get_all_users_filtered, get_session,
-    get_session_at, hard_delete_user, invite_staff_user, list_staff_users, login_user,
-    login_user_at, remove_staff_user, request_password_reset, resend_staff_invite,
-    resend_verification, restore_user, soft_delete_user, staff_users_list_url,
-    update_staff_listings, update_user, verify_user, verify_user_at,
+    confirm_password_reset, create_session, create_session_at, create_user, create_user_at,
+    delete_session, encode_query_component, fetch_user_profile, get_all_users,
+    get_all_users_filtered, get_session, get_session_at, hard_delete_user, invite_staff_user,
+    list_staff_users, login_user, login_user_at, remove_staff_user, request_password_reset,
+    resend_staff_invite, resend_verification, restore_user, soft_delete_user, staff_users_list_url,
+    update_staff_listings, update_user, update_user_at, verify_user, verify_user_at,
 };

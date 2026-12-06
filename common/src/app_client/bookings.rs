@@ -74,16 +74,30 @@ pub async fn update_booking_with_auth(
     req: &UpdatedBookingRequest,
     user_jwt: Option<&str>,
 ) -> Result<BookingResponse> {
-    let api_url = booking_api_url();
-    let url = format!("{}/api/v1/bookings/{}", api_url, id);
+    update_booking_with_auth_at(
+        get_client(),
+        &booking_api_url(),
+        &booking_api_audience(),
+        id,
+        req,
+        user_jwt,
+    )
+    .await
+}
 
-    let request = get_client()
-        .user_request(
-            reqwest::Method::PATCH,
-            &url,
-            &booking_api_audience(),
-            user_jwt,
-        )
+/// Changes a booking against an explicit `booking_api` base URL.
+pub async fn update_booking_with_auth_at(
+    client: &crate::http_client::AuthenticatedClient,
+    api_url: &str,
+    audience: &str,
+    id: Uuid,
+    req: &UpdatedBookingRequest,
+    user_jwt: Option<&str>,
+) -> Result<BookingResponse> {
+    let url = format!("{}/api/v1/bookings/{}", api_url.trim_end_matches('/'), id);
+
+    let request = client
+        .user_request(reqwest::Method::PATCH, &url, audience, user_jwt)
         .await?
         .json(req);
 
@@ -405,18 +419,34 @@ pub async fn get_booking_document_by_number(
     document_number: &str,
     user_jwt: Option<&str>,
 ) -> Result<TaxDocumentResponse> {
-    let api_url = booking_api_url();
+    get_booking_document_by_number_at(
+        get_client(),
+        &booking_api_url(),
+        &booking_api_audience(),
+        booking_id,
+        document_number,
+        user_jwt,
+    )
+    .await
+}
+
+/// Fetches one tax document against an explicit `booking_api` base URL.
+pub async fn get_booking_document_by_number_at(
+    client: &crate::http_client::AuthenticatedClient,
+    api_url: &str,
+    audience: &str,
+    booking_id: Uuid,
+    document_number: &str,
+    user_jwt: Option<&str>,
+) -> Result<TaxDocumentResponse> {
     let url = format!(
         "{}/api/v1/bookings/{}/documents/{}",
-        api_url, booking_id, document_number
+        api_url.trim_end_matches('/'),
+        booking_id,
+        document_number
     );
-    let req = get_client()
-        .user_request(
-            reqwest::Method::GET,
-            &url,
-            &booking_api_audience(),
-            user_jwt,
-        )
+    let req = client
+        .user_request(reqwest::Method::GET, &url, audience, user_jwt)
         .await?;
     let res = req
         .send()

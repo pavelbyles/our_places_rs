@@ -109,17 +109,26 @@ impl StayInputError {
 /// The message of a stay refusal in an API error's text, if it is one. The text
 /// ends with the response body, such as `Failed (400): {"code":...,"message":...}`.
 pub fn stay_refusal_message_in_error(text: &str) -> Option<String> {
+    stay_refusal_in_error(text).map(|(_, message)| message)
+}
+
+/// The `(code, message)` of a stay refusal in an API error's text, if it is
+/// one, so a portal can show its own text for the code.
+pub fn stay_refusal_in_error(text: &str) -> Option<(String, String)> {
     let body: serde_json::Value = serde_json::from_str(&text[text.find('{')?..]).ok()?;
     let code = body["code"].as_str()?;
-    [
+    if ![
         "INVALID_STAY_DATES",
         "INVALID_GUESTS",
         "INVALID_SEARCH_TEXT",
         crate::pricing::MINIMUM_STAY_NOT_MET,
     ]
     .contains(&code)
-    .then(|| body["message"].as_str().map(str::to_string))
-    .flatten()
+    {
+        return None;
+    }
+    let message = body["message"].as_str()?;
+    Some((code.to_string(), message.to_string()))
 }
 
 /// Checks a stay's dates. Search and stay pricing share this, so they can't
