@@ -4,6 +4,7 @@
 # The language's own name, shown in the language switcher.
 language_name = English
 
-# Offer to switch to the guest's saved language (FR-9). Resolved in the
-# saved language, not the page's.
-locale_offer = View this page in { $language }
+# Offer to switch to the guest's saved language (FR-9). Resolved in, and
+# naming, the saved language, not the page's.
+locale_offer = View this page in English
+locale_offer_dismiss = Dismiss

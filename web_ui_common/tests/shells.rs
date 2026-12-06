@@ -24,6 +24,7 @@ fn guest(user: Option<NavUser>) -> GuestShell {
         return_to: "/en".into(),
         locale: SupportedLocale::En,
         current: "/en".into(),
+        offer: None,
     }
 }
 
@@ -348,4 +349,59 @@ fn the_document_declares_the_language_and_direction() {
     assert_eq!(html_lang_dir(SupportedLocale::En), ("en", "ltr"));
     assert_eq!(html_lang_dir(SupportedLocale::Es), ("es", "ltr"));
     assert_eq!(html_lang_dir(SupportedLocale::Fr), ("fr", "ltr"));
+}
+
+mod locale_offer {
+    use super::*;
+    use web_ui_common::shell_guest::locale_offer;
+
+    const PAGE: &str = "/en/listings?guests=2";
+
+    /// FR-9: shown to a signed-in guest whose saved language differs from
+    /// the page's, until dismissed for that language.
+    #[test]
+    fn locale_offer_follows_the_saved_language_and_its_dismissal() {
+        let offer = locale_offer(true, SupportedLocale::En, Some("es"), None, PAGE);
+        let offer = offer.expect("offered");
+        assert_eq!(offer.preferred, SupportedLocale::Es);
+        assert_eq!(
+            offer.switch_href,
+            "/language/es?next=%2Fes%2Flistings%3Fguests%3D2"
+        );
+        assert_eq!(
+            offer.dismiss_href,
+            "/language/offer/dismiss?next=%2Fen%2Flistings%3Fguests%3D2"
+        );
+        assert!(locale_offer(false, SupportedLocale::En, Some("es"), None, PAGE).is_none());
+        assert!(locale_offer(true, SupportedLocale::Es, Some("es"), None, PAGE).is_none());
+        assert!(locale_offer(true, SupportedLocale::En, Some("es"), Some("es"), PAGE).is_none());
+        assert!(
+            locale_offer(true, SupportedLocale::En, Some("fr"), Some("es"), PAGE).is_some(),
+            "a new preference brings the offer back"
+        );
+        assert!(locale_offer(true, SupportedLocale::En, None, None, PAGE).is_none());
+        assert!(locale_offer(true, SupportedLocale::En, Some("de"), None, PAGE).is_none());
+    }
+
+    /// The banner speaks the saved language, on any page language.
+    #[tokio::test]
+    async fn locale_offer_banner_is_in_the_saved_language() {
+        let cx = &in_locale(SupportedLocale::En);
+        let shell = GuestShell {
+            offer: locale_offer(true, SupportedLocale::En, Some("fr"), None, PAGE),
+            ..guest(Some(NavUser {
+                name: "Ada".into(),
+                email: "ada@example.com".into(),
+            }))
+        };
+        let out = html(view! { guest_chrome(shell: shell) }, cx).await;
+        assert!(
+            out.contains(r#"id="locale-offer" role="status" lang="fr""#),
+            "{out}"
+        );
+        assert!(out.contains("Voir cette page en français"), "{out}");
+        assert!(out.contains(">Ignorer</a>"), "{out}");
+        let plain = html(view! { guest_chrome(shell: guest(None)) }, cx).await;
+        assert!(!plain.contains("locale-offer"), "{plain}");
+    }
 }

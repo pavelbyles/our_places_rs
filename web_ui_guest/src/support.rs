@@ -110,6 +110,20 @@ pub fn remember_locale(cx: &Cx, locale: SupportedLocale) {
     cookies(cx).add(cookie);
 }
 
+/// Remembers, for this browser session only, that the guest dismissed the
+/// offer to switch to `preferred` (spec 108 FR-9).
+pub fn remember_offer_dismissed(cx: &Cx, preferred: SupportedLocale) {
+    let cookie = Cookie::build((
+        crate::pages::language::OFFER_DISMISSED_COOKIE,
+        preferred.code(),
+    ))
+    .path("/")
+    .same_site(SameSite::Lax)
+    .http_only(true)
+    .secure(is_https(cx));
+    cookies(cx).add(cookie);
+}
+
 /// The language a guest who has just signed in browses in: their saved
 /// preference, or for an account without one, the language they signed in
 /// under, which is saved to the profile (spec 108 FR-10 backfill). `user` is

@@ -11,7 +11,9 @@ use topcoat::{
     view::{Child, Unescaped, View, component, view},
 };
 
-use crate::l10n::{active_or_en, endonym, localized, plain, swap_locale_prefix, t, to_topcoat};
+use crate::l10n::{
+    active_or_en, endonym, localized, plain, strip_isolation, swap_locale_prefix, t, to_topcoat,
+};
 
 use crate::assets::{HTMX_CONFIG, HTMX_JS, UI_JS};
 use crate::components::domain::currency_selector::{currency_selector, return_to};
@@ -47,6 +49,70 @@ pub struct GuestShell {
     pub locale: SupportedLocale,
     /// The page's own path and query, for the language switcher's `next`.
     pub current: String,
+    /// The offer to switch to the guest's saved language, if any.
+    pub offer: Option<LocaleOffer>,
+}
+
+/// The offer to view the page in the guest's saved language (spec 108
+/// FR-9), shown in that language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocaleOffer {
+    /// The saved language `P`.
+    pub preferred: SupportedLocale,
+    /// `/language/{P}?next=` this page under `/{P}`.
+    pub switch_href: String,
+    /// `/language/offer/dismiss?next=` this page.
+    pub dismiss_href: String,
+}
+
+/// The offer for a page in `url_locale`, or `None`. Shown only to a
+/// signed-in guest whose remembered language (`cookie`, kept in step with
+/// the profile) differs from the page's and who has not dismissed the offer
+/// for that language (`dismissed`). A new preference brings it back, since
+/// the dismissal names the old one. `current` is the page's path and query.
+pub fn locale_offer(
+    signed_in: bool,
+    url_locale: SupportedLocale,
+    cookie: Option<&str>,
+    dismissed: Option<&str>,
+    current: &str,
+) -> Option<LocaleOffer> {
+    let preferred = cookie.and_then(|code| code.parse::<SupportedLocale>().ok())?;
+    let show = signed_in && preferred != url_locale && dismissed != Some(preferred.code());
+    show.then(|| {
+        let next: String = form_urlencoded::byte_serialize(current.as_bytes()).collect();
+        LocaleOffer {
+            preferred,
+            switch_href: language_href(current, preferred),
+            dismiss_href: format!("/language/offer/dismiss?next={next}"),
+        }
+    })
+}
+
+/// The offer banner, written in the saved language with `lang` to match.
+#[component]
+pub async fn locale_offer_banner(
+    cx: &Cx,
+    /// The offer.
+    offer: LocaleOffer,
+) -> Result<impl View> {
+    let _ = cx;
+    let in_preferred = to_topcoat(offer.preferred);
+    let text = strip_isolation(&t!(locale_offer).resolve_in(&in_preferred));
+    let dismiss = strip_isolation(&t!(locale_offer_dismiss).resolve_in(&in_preferred));
+    Ok(view! {
+        <div
+            id="locale-offer"
+            role="status"
+            lang=(offer.preferred.code())
+            class="flex items-center justify-center gap-4 border-b border-border bg-chip px-4 py-2 text-sm"
+        >
+            <a href=(offer.switch_href) hreflang=(offer.preferred.code()) class="font-medium">
+                (text)
+            </a>
+            <a href=(offer.dismiss_href) class="text-muted-foreground">(dismiss)</a>
+        </div>
+    })
 }
 
 impl GuestShell {
@@ -157,6 +223,7 @@ pub async fn guest_chrome(
         return_to,
         locale,
         current,
+        offer,
     } = shell;
     let contact = crate::concierge::concierge().links();
     let footer_currency = currency.clone();
@@ -168,6 +235,9 @@ pub async fn guest_chrome(
         >
             (t!(shell_skip))
         </a>
+        if let Some(offer) = offer {
+            locale_offer_banner(offer: offer)
+        }
         <header class="border-b border-border">
             <div
                 class="mx-auto flex max-w-[1540px] items-center justify-between gap-2 px-3 py-4 sm:gap-4 sm:px-6"
@@ -428,6 +498,7 @@ pub async fn guest_shell<'a>(
     stylesheet: Asset,
     user: Option<NavUser>,
     currency: Option<String>,
+    offer: Option<LocaleOffer>,
     slot: Child<'a>,
 ) -> Result<impl View + 'a> {
     let partial = topcoat::htmx::hx_request(cx) && !topcoat::htmx::hx_boosted(cx);
@@ -441,6 +512,7 @@ pub async fn guest_shell<'a>(
         return_to: return_to(uri(cx).path(), uri(cx).query().unwrap_or_default()),
         locale: active_or_en(cx),
         current,
+        offer,
     };
     Ok(view! {
         if partial {

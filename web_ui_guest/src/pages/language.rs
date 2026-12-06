@@ -13,8 +13,9 @@ use topcoat::{
 use web_client::session::require_guest;
 use web_ui_common::l10n::swap_locale_prefix;
 
+use crate::l10n::LOCALE_COOKIE;
 use crate::pages::currency::local_path;
-use crate::support::{remember_locale, save_profile_locale};
+use crate::support::{remember_locale, remember_offer_dismissed, save_profile_locale};
 
 path_param!(code);
 
@@ -51,6 +52,22 @@ pub async fn choose_language(cx: &Cx) -> Result<()> {
         save_profile_locale(cx, session.user_id, locale).await;
     }
     Err(see_other(switch_target(next.as_deref(), locale)).into())
+}
+
+/// Hides the offer to switch to the saved language for the rest of the
+/// browser session, then returns to `?next=` (spec 108 FR-9). The cookie
+/// names the language dismissed, so a later preference is offered again.
+#[page("/language/offer/dismiss")]
+pub async fn dismiss_offer(cx: &Cx) -> Result<()> {
+    let next = parse_query_params::<Next>(cx).unwrap_or_default().next;
+    let preferred = cookies(cx)
+        .get(LOCALE_COOKIE)
+        .and_then(|c| c.value().parse::<SupportedLocale>().ok());
+    match preferred {
+        Some(locale) => remember_offer_dismissed(cx, locale),
+        None => tracing::debug!("offer dismissed with no remembered language"),
+    }
+    Err(see_other(local_path(next.as_deref())).into())
 }
 
 #[cfg(test)]
@@ -199,6 +216,52 @@ mod language_tests {
             .send()
             .await?;
         assert_eq!(location(&res).as_deref(), Some("/fr"));
+        Ok(())
+    }
+
+    /// Dismissing names the remembered language in a session cookie and
+    /// returns to the page.
+    #[tokio::test]
+    async fn dismissing_the_offer_is_remembered_for_the_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (base, _api) = serve_with(|router| {
+            router
+                .page(super::dismiss_offer)
+                .page(super::choose_language)
+                .page(crate::pages::policies::terms_page)
+        })
+        .await?;
+        let res = no_redirects()?
+            .get(format!(
+                "{base}/language/offer/dismiss?next=%2Fen%2Flistings%3Fguests%3D2"
+            ))
+            .header("cookie", "op_locale=es")
+            .send()
+            .await?;
+        assert_eq!(res.status(), reqwest::StatusCode::SEE_OTHER);
+        assert_eq!(location(&res).as_deref(), Some("/en/listings?guests=2"));
+        let cookies = set_cookies(&res);
+        let dismissed = cookies
+            .iter()
+            .find(|c| c.starts_with("op_locale_offer_dismissed="))
+            .ok_or("no dismissal cookie")?;
+        assert!(
+            dismissed.starts_with("op_locale_offer_dismissed=es;"),
+            "{dismissed}"
+        );
+        assert!(
+            !dismissed.contains("Max-Age"),
+            "a session cookie: {dismissed}"
+        );
+        assert!(dismissed.contains("HttpOnly"), "{dismissed}");
+
+        let res = no_redirects()?
+            .get(format!(
+                "{base}/language/offer/dismiss?next=https%3A%2F%2Fevil.example"
+            ))
+            .send()
+            .await?;
+        assert_eq!(location(&res).as_deref(), Some("/"));
         Ok(())
     }
 }

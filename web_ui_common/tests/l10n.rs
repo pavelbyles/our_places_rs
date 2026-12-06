@@ -101,14 +101,14 @@ fn each_language_is_named_in_itself() {
 #[test]
 fn plain_text_has_no_isolation_marks() {
     let cx = Cx::new().with(locale!("es"));
-    let language = "español";
-    let raw = t!(locale_offer, language).resolve(&cx);
+    let rating = "4,8";
+    let raw = t!(rating_aria, rating).resolve(&cx);
     assert!(
         raw.contains('\u{2068}'),
         "Fluent isolates arguments: {raw:?}"
     );
-    let text = plain(&cx, t!(locale_offer, language));
-    assert_eq!(text, "Ver esta página en español");
+    let text = plain(&cx, t!(rating_aria, rating));
+    assert_eq!(text, "Valoración de 4,8 sobre 5");
     assert_eq!(strip_isolation("a\u{2068}b\u{2069}c"), "abc");
 }
 

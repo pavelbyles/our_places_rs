@@ -400,12 +400,22 @@ Every task in this phase also has to:
       - A full-document render needs the asset bundle, which unit tests don't have, so `<html lang>` is covered by `html_lang_dir` and the live smoke (Task 22).
       - The Playwright `ui-js` calendar check with fr month names moves to Task 22.
 
-- [ ] **Task 19: Profile/URL mismatch offer (FR-9)**
+- [x] **Task 19: Profile/URL mismatch offer (FR-9)**
   - **Scope:** S
   - **Files Touched:** `web_ui_common/src/shell_guest.rs` (`LocaleOffer`), `web_ui_guest/src/{layout.rs,pages/language.rs}` (`/language/offer/dismiss`), `.ftl` × 3
-  - **Acceptance Criteria:** [ ] The offer is shown when signed in, `P≠L` and not dismissed for `P`. [ ] It is hidden after dismissal. [ ] It comes back when `P` changes. [ ] It never appears for signed-out guests. [ ] The text is in `P` with `lang=P`.
+  - **Acceptance Criteria:** [x] The offer is shown when signed in, `P≠L` and not dismissed for `P`. [x] It is hidden after dismissal. [x] It comes back when `P` changes. [x] It never appears for signed-out guests. [x] The text is in `P` with `lang=P`.
   - **Verification Command:** `cargo test -p web_ui_common locale_offer && cargo test -p web_ui_guest language`
   - **Dependencies:** Task 18
+  - **As built:**
+    - `web_ui_common::shell_guest::locale_offer(signed_in, url_locale, cookie, dismissed, current) -> Option<LocaleOffer>` decides when the offer shows. `LocaleOffer` carries the switch link (`language_href`) and `/language/offer/dismiss?next=`.
+    - `GuestShell.offer` renders `locale_offer_banner` above the header: `role="status"`, `lang=P`, and text resolved with `resolve_in(P)`.
+    - The layout reads `op_locale` and `op_locale_offer_dismissed` from the jar, so there is no API call.
+    - `locale_offer` is now a fixed sentence per catalog ("Ver esta página en español"), because it always names `P` itself; `locale_offer_dismiss` was added.
+    - `GET /language/offer/dismiss` sets a session cookie (no Max-Age, HttpOnly, Lax) naming `P` and returns to the sanitized `next`. `/language/{code}` already clears it (Task 18), so a new preference is offered again.
+    - Tests:
+      - the pure decision: signed out, same language, dismissed for `P`, a new `P`, no or invalid cookie;
+      - the banner, in fr on an en page;
+      - the dismiss route, including its cookie attributes and a tampered `next`.
 
 - [ ] **Task 20: SEO for prefixed URLs (FR-16, FR-17)**
   - **Scope:** M
