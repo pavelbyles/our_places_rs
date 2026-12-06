@@ -77,6 +77,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let router = builder
         .assets(assets)
+        // Unprefixed URLs go to their localized page (spec 108 FR-5). Inside
+        // `SecurityHeaders`, so the redirect carries them too.
+        .layer(web_ui_guest::entry::EntryRedirect)
         .layer(
             SecurityHeaders::new()
                 .with_hsts(hsts)

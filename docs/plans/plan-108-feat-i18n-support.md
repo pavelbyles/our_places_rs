@@ -146,7 +146,7 @@ Tasks 9–17 depend only on T6, T7 and T8 (T11 also needs T4; T16b follows T16a)
   - **Verification Command:** `cargo test -p web_ui_common fmt`
   - **Dependencies:** Task 5
 
-- [ ] **Task 8: Guest locale layer, `/{locale}` home and `EntryRedirect`**
+- [x] **Task 8: Guest locale layer, `/{locale}` home and `EntryRedirect`**
   - **Scope:** M
   - **Description:**
     - Add `web_ui_guest/src/l10n.rs`, containing:
@@ -160,12 +160,18 @@ Tasks 9–17 depend only on T6, T7 and T8 (T11 also needs T4; T16b follows T16a)
     - Add the ratcheting `no_unprefixed_internal_urls` scan, with an allowlist of every unmigrated file, and the `unprefixed_routes_are_not_locale_shaped` scan.
   - **Files Touched:** `web_ui_guest/src/{l10n.rs,entry.rs,lib.rs,main.rs,support.rs}`, `web_ui_guest/src/pages/home.rs`, `web_ui_guest/src/l10n/{en,es,fr}/pages/home.ftl`, `web_ui_guest/src/l10n_tests.rs`
   - **Acceptance Criteria:**
-    - [ ] `/en`, `/es` and `/fr` return 200. `/de`, `/EN` and `/es-MX` return 404.
-    - [ ] The precedence table test passes. The query is preserved. `HEAD` redirects and `POST` returns 404. A failed profile lookup falls through. `//evil` stays local.
-    - [ ] `/robots.txt`, `/sitemap.xml`, `.ics` and `/currency/USD` are not redirected, even with a `fr` cookie and `Accept-Language`.
-    - [ ] Unmigrated pages such as `/listings` still work through the 302.
-    - [ ] `api_error_message`: a known code is translated. An unknown code shows the API message in `en` and the generic message in `es`.
+    - [x] `/en`, `/es` and `/fr` return 200. `/de`, `/EN` and `/es-MX` return 404.
+    - [x] The precedence table test passes. The query is preserved. `HEAD` redirects and `POST` returns 404. A failed profile lookup falls through. `//evil` stays local.
+    - [x] `/robots.txt`, `/sitemap.xml`, `.ics` and `/currency/USD` are not redirected, even with a `fr` cookie and `Accept-Language`.
+    - [x] Unmigrated pages such as `/listings` still work through the 302.
+    - [x] `api_error_message`: a known code is translated. An unknown code shows the API message in `en` and the generic message in `es`.
   - **Verification Command:** `cargo test -p web_ui_guest l10n && cargo test -p web_ui_guest entry`
+  - **As built:**
+    - `api_error_message` is `l10n::error_text(cx, code, english_detail)`. The localized sign-in target is `web_ui_common::guard::login_target`, which `guard_failure` uses (`/es/x` → `/es/login?redirect=…`, admin unchanged). Home strings move in Task 9, so no `home.ftl` yet.
+    - `CookieLayer` sits at `/`, and pathless layers always wrap path layers, so on a miss there is no cookie jar. `EntryRedirect` installs its own `CookieJarCell` for the session lookup and forwards any `Set-Cookie` on the 302. It reads `op_locale` from the `Cookie` header itself (`entry::cookie_value`). A mutation check without the jar fails 4 tests.
+    - "Not redirected" is proven with an unprefixed probe route: only a would-be 404 is redirected, so every matched route (`robots.txt`, `.ics`, `/currency/…`, unmigrated pages) is served as is.
+    - The session cookie is `__Host-op_guest_session` (Topcoat adds the prefix). Tests use a padded 32-byte base64url token.
+    - The live-binary smoke check is deferred to Task 22's Playwright run (the binary needs a built asset bundle).
   - **Dependencies:** Tasks 5 and 2 (`EntryRedirect`'s profile step uses `preferred_locale` from Task 4; until then, stub it as `None`)
 
 ### Phase 3: Page Groups (each one re-paths routes, converts links, moves strings to `t!`, switches formatting, and adds `.ftl` files for 3 locales)

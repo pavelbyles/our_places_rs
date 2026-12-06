@@ -99,7 +99,7 @@ async fn home_search_form(
 }
 
 /// Home: hero with search, this season's stays, and the trust strip.
-#[page("/")]
+#[page("/{locale}")]
 pub async fn home_page(cx: &Cx) -> Result<impl View> {
     let featured: Vec<ListingSummary> = get_api_client(cx)
         .search_listings(ListingSearchParams {

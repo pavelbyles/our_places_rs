@@ -1,0 +1,586 @@
+//! Spec 108 FR-3, FR-5, FR-6 and FR-19: the `/{locale}` layer, the entry
+//! redirect, translated API errors, and source scans that keep guest URLs
+//! localized.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use common::http_client::{AuthenticatedClient, TokenProvider};
+use common::locale::SupportedLocale::{self, En, Es, Fr};
+use reqwest::StatusCode;
+use tokio::net::TcpListener;
+use topcoat::context::Cx;
+use topcoat::cookie::CookieLayer;
+use topcoat::l10n::locale;
+use topcoat::router::{Method, Router, page};
+use topcoat::session::{SessionTokenStore, cookie::CookieTokenStore};
+use topcoat::view::{View, view};
+use web_client::{TopcoatApiClient, jwt::ServiceJwt};
+use wiremock::MockServer;
+
+use crate::entry::{EntryRedirect, cookie_value, is_redirectable, resolve_entry_locale};
+use crate::l10n::{active, error_text, locale_layer};
+
+// ---- Locale precedence -------------------------------------------------
+
+#[test]
+fn the_profile_wins_then_the_cookie_then_the_browser_then_english() {
+    let browser_fr = [locale!("fr-CA")];
+    assert_eq!(resolve_entry_locale(Some(Es), Some("fr"), &browser_fr), Es);
+    assert_eq!(resolve_entry_locale(None, Some("es"), &browser_fr), Es);
+    assert_eq!(resolve_entry_locale(None, None, &browser_fr), Fr);
+    assert_eq!(resolve_entry_locale(None, None, &[locale!("es-MX")]), Es);
+    assert_eq!(resolve_entry_locale(None, None, &[locale!("de")]), En);
+    assert_eq!(resolve_entry_locale(None, None, &[]), En);
+}
+
+#[test]
+fn an_invalid_cookie_is_ignored() {
+    for cookie in ["xx", "EN", "es-MX", "<script>", ""] {
+        assert_eq!(
+            resolve_entry_locale(None, Some(cookie), &[locale!("fr")]),
+            Fr,
+            "{cookie:?}"
+        );
+    }
+}
+
+#[test]
+fn the_locale_cookie_is_found_among_others() {
+    let one = ["a=1; op_locale=es; b=2"];
+    assert_eq!(cookie_value(one.into_iter(), "op_locale"), Some("es"));
+    let split = ["a=1", "op_locale=\"fr\""];
+    assert_eq!(cookie_value(split.into_iter(), "op_locale"), Some("fr"));
+    let lookalike = ["xop_locale=es; op_localex=fr"];
+    assert_eq!(cookie_value(lookalike.into_iter(), "op_locale"), None);
+}
+
+#[test]
+fn only_unmatched_gets_with_no_language_tag_are_redirected() {
+    assert!(is_redirectable(&Method::GET, "/"));
+    assert!(is_redirectable(&Method::GET, "/listings/villa"));
+    assert!(is_redirectable(&Method::HEAD, "/bookings"));
+    assert!(!is_redirectable(&Method::POST, "/listings"));
+    assert!(!is_redirectable(&Method::GET, "/de/listings"));
+    assert!(!is_redirectable(&Method::GET, "/en/nothing-here"));
+    assert!(!is_redirectable(&Method::GET, "/es-MX"));
+}
+
+// ---- Translated API errors ---------------------------------------------
+
+#[test]
+fn shared_error_codes_are_translated_and_others_fall_back_by_language() {
+    let en = Cx::new().with(locale!("en"));
+    let es = Cx::new().with(locale!("es"));
+    let fr = Cx::new().with(locale!("fr"));
+    assert!(error_text(&fr, Some("HTTP_503"), "busy").starts_with("Ce service"));
+    assert!(error_text(&es, Some("HTTP_429"), "slow down").starts_with("Demasiados"));
+    assert_eq!(
+        error_text(&en, Some("ODD_CODE"), "The API's own words."),
+        "The API's own words.",
+        "English keeps the backend's detail"
+    );
+    let generic = error_text(&es, Some("ODD_CODE"), "The API's own words.");
+    assert!(generic.starts_with("Algo salió mal"), "{generic}");
+    assert!(!generic.contains("API"), "no English leaks into es");
+}
+
+// ---- Router: the layer and the redirect --------------------------------
+
+struct FixedIdToken;
+
+#[async_trait::async_trait]
+impl TokenProvider for FixedIdToken {
+    async fn get_token(&self, _audience: &str) -> anyhow::Result<String> {
+        Ok("service-id-token".to_string())
+    }
+}
+
+#[page("/{locale}/probe")]
+async fn localized_probe(cx: &Cx) -> topcoat::Result<impl View> {
+    Ok(view! { "locale=" (active(cx).code()) })
+}
+
+#[page("/agnostic")]
+async fn unprefixed_probe(cx: &Cx) -> topcoat::Result<impl View> {
+    let _ = cx;
+    Ok(view! { "served as is" })
+}
+
+async fn serve() -> Result<(String, MockServer), Box<dyn std::error::Error>> {
+    let api = MockServer::start().await;
+    let client = TopcoatApiClient::new(
+        AuthenticatedClient::with_token_provider(Arc::new(FixedIdToken)),
+        api.uri(),
+        api.uri(),
+        api.uri(),
+    );
+    let router = Router::builder()
+        .page(localized_probe)
+        .page(unprefixed_probe)
+        .layer(locale_layer)
+        .layer(EntryRedirect)
+        .layer(CookieLayer::new())
+        .with(SessionTokenStore::new(
+            CookieTokenStore::new().name("op_guest_session"),
+        ))
+        .with(client)
+        .with(ServiceJwt::from_secret("test-jwt-secret-for-guest-tests")?)
+        .build();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+    Ok((format!("http://{addr}"), api))
+}
+
+fn no_redirects() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
+fn location(res: &reqwest::Response) -> Option<String> {
+    res.headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
+#[tokio::test]
+async fn each_supported_prefix_renders_in_its_language() -> Result<(), Box<dyn std::error::Error>> {
+    let (base, _api) = serve().await?;
+    for locale in SupportedLocale::ALL {
+        let res = no_redirects()?
+            .get(format!("{base}/{}/probe", locale.code()))
+            // A preference never moves a prefixed URL.
+            .header("cookie", "op_locale=fr")
+            .header("accept-language", "es")
+            .send()
+            .await?;
+        assert_eq!(res.status(), StatusCode::OK, "{locale}");
+        assert_eq!(res.text().await?, format!("locale={}", locale.code()));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsupported_prefixes_are_not_found() -> Result<(), Box<dyn std::error::Error>> {
+    let (base, _api) = serve().await?;
+    for path in ["/de/probe", "/EN/probe", "/es-MX/probe", "/xx/probe"] {
+        let res = no_redirects()?.get(format!("{base}{path}")).send().await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unprefixed_gets_redirect_by_cookie_then_browser() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (base, _api) = serve().await?;
+    let client = no_redirects()?;
+
+    let by_cookie = client
+        .get(format!("{base}/probe?x=1&y=2"))
+        .header("cookie", "op_locale=fr")
+        .header("accept-language", "es")
+        .send()
+        .await?;
+    assert_eq!(by_cookie.status(), StatusCode::FOUND);
+    assert_eq!(location(&by_cookie).as_deref(), Some("/fr/probe?x=1&y=2"));
+    let vary = by_cookie
+        .headers()
+        .get(reqwest::header::VARY)
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(vary, Some("Cookie, Accept-Language"));
+    let cache = by_cookie
+        .headers()
+        .get(reqwest::header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(cache, Some("private, no-store"));
+
+    let by_browser = client
+        .get(format!("{base}/probe"))
+        .header("accept-language", "es-MX,es;q=0.9,en;q=0.5")
+        .send()
+        .await?;
+    assert_eq!(location(&by_browser).as_deref(), Some("/es/probe"));
+
+    let root = client.get(format!("{base}/")).send().await?;
+    assert_eq!(root.status(), StatusCode::FOUND);
+    assert_eq!(
+        location(&root).as_deref(),
+        Some("/en"),
+        "English by default"
+    );
+
+    let head = client.head(format!("{base}/probe")).send().await?;
+    assert_eq!(head.status(), StatusCode::FOUND);
+    Ok(())
+}
+
+/// A well-formed session token: 32 bytes, padded base64url.
+const SESSION_TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+/// Mocks a signed-in guest whose saved language is `saved`.
+async fn sign_in(api: &MockServer, saved: Option<&str>) -> uuid::Uuid {
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, ResponseTemplate};
+    let user_id = uuid::Uuid::new_v4();
+    let now = chrono::Utc::now();
+    let session = common::models::SessionResponse {
+        token_hash: "tok".to_string(),
+        user_id,
+        email: "guest@example.com".to_string(),
+        name: "Guest".to_string(),
+        role: "guest".to_string(),
+        namespace: "guest".to_string(),
+        created_at: now,
+        last_accessed_at: now,
+        expires_at: now.timestamp() + 3600,
+    };
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/v1/sessions/[0-9a-f]+$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session))
+        .mount(api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/users/user/{user_id}")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(common::models::UserResponse {
+                id: user_id,
+                email: "guest@example.com".to_string(),
+                first_name: "Guest".to_string(),
+                last_name: "User".to_string(),
+                phone_number: None,
+                is_active: true,
+                is_verified: true,
+                verification_code: None,
+                created_at: now,
+                updated_at: now,
+                attributes: serde_json::json!({}),
+                roles: vec!["guest".to_string()],
+                slug: "guest-user".to_string(),
+                default_currency: "USD".to_string(),
+                preferred_locale: saved.map(str::to_string),
+                deleted_at: None,
+            }),
+        )
+        .mount(api)
+        .await;
+    user_id
+}
+
+#[tokio::test]
+async fn a_signed_in_guests_saved_language_beats_cookie_and_browser()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (base, api) = serve().await?;
+    sign_in(&api, Some("es")).await;
+    let res = no_redirects()?
+        .get(format!("{base}/probe"))
+        .header(
+            "cookie",
+            format!("__Host-op_guest_session={SESSION_TOKEN}; op_locale=fr"),
+        )
+        .header("accept-language", "fr")
+        .send()
+        .await?;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(location(&res).as_deref(), Some("/es/probe"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_guest_with_no_saved_language_falls_through_to_the_cookie()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (base, api) = serve().await?;
+    sign_in(&api, None).await;
+    let res = no_redirects()?
+        .get(format!("{base}/probe"))
+        .header(
+            "cookie",
+            format!("__Host-op_guest_session={SESSION_TOKEN}; op_locale=fr"),
+        )
+        .send()
+        .await?;
+    assert_eq!(location(&res).as_deref(), Some("/fr/probe"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn following_the_redirect_lands_on_the_localized_page()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (base, _api) = serve().await?;
+    let res = reqwest::Client::new()
+        .get(format!("{base}/probe"))
+        .header("accept-language", "fr")
+        .send()
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.text().await?, "locale=fr");
+    Ok(())
+}
+
+#[tokio::test]
+async fn routes_that_stay_unprefixed_are_never_redirected() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (base, _api) = serve().await?;
+    let res = no_redirects()?
+        .get(format!("{base}/agnostic"))
+        .header("cookie", "op_locale=fr")
+        .header("accept-language", "fr")
+        .send()
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+async fn posts_language_tags_and_hostile_paths_are_not_redirected_off_site()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (base, _api) = serve().await?;
+    let client = no_redirects()?;
+    let post = client.post(format!("{base}/probe")).send().await?;
+    assert_eq!(
+        post.status(),
+        StatusCode::NOT_FOUND,
+        "a POST is never redirected"
+    );
+
+    let tagged = client.get(format!("{base}/de/whatever")).send().await?;
+    assert_eq!(
+        tagged.status(),
+        StatusCode::NOT_FOUND,
+        "/de/x is not /en/de/x"
+    );
+
+    let hostile = client.get(format!("{base}//evil.example/x")).send().await?;
+    if hostile.status() == StatusCode::FOUND {
+        let to = location(&hostile).unwrap_or_default();
+        assert!(to.starts_with("/en/"), "stays on this site: {to:?}");
+    }
+    Ok(())
+}
+
+// ---- Source scans ------------------------------------------------------
+
+/// Top-level guest pages: a string literal starting with one of these is a
+/// guest URL and must be localized.
+const GUEST_SEGMENTS: [&str; 15] = [
+    "listings",
+    "bookings",
+    "requests",
+    "checkout",
+    "login",
+    "register",
+    "verify",
+    "profile",
+    "reviews",
+    "about",
+    "terms",
+    "cancellation-policy",
+    "privacy-policy",
+    "house-rules",
+    "b",
+];
+
+/// Files not yet localized. Each page-group task removes its files; Task 21
+/// empties the list (spec 108 plan, "the scan test ratchets").
+const NOT_YET_LOCALIZED: &[&str] = &[
+    "src/pages/auth.rs",
+    "src/pages/booking_change.rs",
+    "src/pages/bookings.rs",
+    "src/pages/checkout.rs",
+    "src/pages/documents.rs",
+    "src/pages/enquiries.rs",
+    "src/pages/home.rs",
+    "src/pages/listings.rs",
+    "src/pages/messages.rs",
+    "src/pages/profile.rs",
+    "src/pages/register.rs",
+    "src/pages/requests.rs",
+    "src/pages/reviews.rs",
+    "src/pages/verify.rs",
+    "src/seo/mod.rs",
+    "web_ui_common/src/components/domain/listing_card.rs",
+    "web_ui_common/src/shell_guest.rs",
+];
+
+/// Guest-facing `web_ui_common` files the scan also covers.
+const COMMON_GUEST_FILES: [&str; 10] = [
+    "shell_guest.rs",
+    "components/domain/listing_card.rs",
+    "components/domain/villa_card.rs",
+    "components/domain/listing_detail.rs",
+    "components/domain/currency_selector.rs",
+    "components/domain/price_breakdown.rs",
+    "components/date_range_calendar.rs",
+    "components/steps.rs",
+    "components/toast.rs",
+    "components/chat.rs",
+];
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The production part of a source file: everything before its first
+/// `#[cfg(test)]`, and nothing from `*_tests.rs` files.
+fn production_source(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if name.ends_with("_tests.rs") || name == "tests.rs" {
+        return String::new();
+    }
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    match text.find("#[cfg(test)]") {
+        Some(at) => text[..at].to_string(),
+        None => text,
+    }
+}
+
+/// `(line number, line)` for each line with an unprefixed guest URL literal.
+fn unprefixed_urls(source: &str) -> Vec<(usize, String)> {
+    source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| {
+            let trimmed = line.trim_start();
+            !trimmed.starts_with("#[page(")
+                && !trimmed.starts_with("#[route(")
+                && !trimmed.starts_with("//")
+                && !line.contains("calendar.ics")
+        })
+        .filter(|(_, line)| {
+            line.match_indices("\"/").any(|(at, _)| {
+                let rest = &line[at + 2..];
+                let segment: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                    .collect();
+                let after = rest[segment.len()..].chars().next();
+                GUEST_SEGMENTS.contains(&segment.as_str())
+                    && after.is_none_or(|c| matches!(c, '/' | '?' | '"' | '{' | '#'))
+            })
+        })
+        .map(|(n, line)| (n + 1, line.trim().to_string()))
+        .collect()
+}
+
+fn scanned_files() -> Vec<(String, PathBuf)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
+    let mut named: Vec<(String, PathBuf)> = files
+        .into_iter()
+        .filter_map(|p| {
+            let rel = p.strip_prefix(root).ok()?.to_string_lossy().into_owned();
+            Some((rel, p))
+        })
+        .collect();
+    let common = root.join("../web_ui_common/src");
+    named.extend(
+        COMMON_GUEST_FILES
+            .iter()
+            .map(|f| (format!("web_ui_common/src/{f}"), common.join(f))),
+    );
+    named
+}
+
+#[test]
+fn no_unprefixed_internal_urls() {
+    let mut offenders = Vec::new();
+    let mut cleared = Vec::new();
+    for (name, path) in scanned_files() {
+        let found = unprefixed_urls(&production_source(&path));
+        match (NOT_YET_LOCALIZED.contains(&name.as_str()), found.is_empty()) {
+            (false, false) => offenders.extend(
+                found
+                    .into_iter()
+                    .map(|(n, line)| format!("{name}:{n}: {line}")),
+            ),
+            (true, true) => cleared.push(name),
+            _ => {}
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "guest URLs must carry the locale prefix (use href!(…, locale: …) or l10n::path):\n{}",
+        offenders.join("\n")
+    );
+    assert!(
+        cleared.is_empty(),
+        "localized now; remove from NOT_YET_LOCALIZED: {cleared:?}"
+    );
+}
+
+#[test]
+fn the_scan_catches_unprefixed_urls_and_ignores_others() {
+    let flagged = unprefixed_urls(
+        r#"<a href="/listings">
+let u = format!("/bookings/{id}");
+see_other("/login?redirect=x")
+"#,
+    );
+    assert_eq!(flagged.len(), 3, "{flagged:?}");
+    let ignored = unprefixed_urls(
+        r#"#[page("/{locale}/listings")]
+<a href="/currency/USD">
+<a href="/logout">
+let feed = "/listings/{slug}/calendar.ics";
+<a href="/listingsx">
+// see "/bookings"
+"#,
+    );
+    assert!(ignored.is_empty(), "{ignored:?}");
+}
+
+/// Every route path in production guest source, from `#[page(…)]` and
+/// `#[route(…)]` attributes.
+fn route_paths() -> Vec<String> {
+    scanned_files()
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("src/"))
+        .flat_map(|(_, path)| {
+            production_source(&path)
+                .lines()
+                .filter_map(|line| {
+                    let t = line.trim_start();
+                    let rest = t
+                        .strip_prefix("#[page(")
+                        .or_else(|| t.strip_prefix("#[route("))?;
+                    let start = rest.find('"')? + 1;
+                    let end = rest[start..].find('"')? + start;
+                    Some(rest[start..end].to_string())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// An unprefixed route whose first segment looked like a language would be
+/// a 404 instead of being redirected (spec 108 FR-5).
+#[test]
+fn unprefixed_routes_are_not_locale_shaped() {
+    let paths = route_paths();
+    assert!(paths.len() > 20, "the routes were found: {paths:?}");
+    let shaped: Vec<&String> = paths
+        .iter()
+        .filter(|p| !p.starts_with("/{locale}"))
+        .filter(|p| {
+            let first = p.trim_start_matches('/').split('/').next().unwrap_or("");
+            common::locale::is_locale_shaped(first)
+        })
+        .collect();
+    assert!(shaped.is_empty(), "{shaped:?}");
+}

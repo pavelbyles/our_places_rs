@@ -135,3 +135,23 @@ async fn the_pin_layer_sets_the_locale_for_every_page() -> Result<(), Box<dyn st
     assert_eq!(body, "fr|Français");
     Ok(())
 }
+
+#[test]
+fn guest_pages_sign_in_under_their_own_locale() {
+    use web_ui_common::guard::login_target;
+    assert_eq!(
+        login_target("/es/bookings?x=1"),
+        "/es/login?redirect=%2Fes%2Fbookings%3Fx%3D1"
+    );
+    assert_eq!(login_target("/fr"), "/fr/login?redirect=%2Ffr");
+    assert_eq!(
+        login_target("/admin/listings"),
+        "/login?redirect=%2Fadmin%2Flistings",
+        "admin keeps its unprefixed sign-in"
+    );
+    assert_eq!(
+        login_target("/english/x"),
+        "/login?redirect=%2Fenglish%2Fx",
+        "a whole segment, not a prefix"
+    );
+}

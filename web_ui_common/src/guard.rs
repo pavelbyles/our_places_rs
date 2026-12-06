@@ -1,5 +1,6 @@
 //! Turns a failed route guard into the right HTTP response.
 
+use common::locale::SupportedLocale;
 use topcoat::context::Cx;
 use topcoat::router::error::{forbidden, see_other, service_unavailable, unauthorized};
 use topcoat::router::header::{HeaderName, HeaderValue};
@@ -15,8 +16,24 @@ pub fn current_path(cx: &Cx) -> String {
         .unwrap_or_else(|| "/".to_string())
 }
 
+/// The sign-in URL that returns to `current` afterwards. A guest page
+/// under a locale prefix signs in under the same prefix
+/// (`/es/bookings` → `/es/login?redirect=%2Fes%2Fbookings`, spec 108 FR-6);
+/// any other path (the admin portal) keeps `/login?redirect=…`.
+pub fn login_target(current: &str) -> String {
+    let first = current
+        .trim_start_matches('/')
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    match first.parse::<SupportedLocale>() {
+        Ok(locale) => format!("/{}{}", locale.code(), login_redirect(current)),
+        Err(_) => login_redirect(current),
+    }
+}
+
 /// Maps a guard failure to a response error:
-/// - not signed in: 303 to `/login?redirect=<this page>`, or for an HTMX
+/// - not signed in: 303 to [`login_target`] for this page, or for an HTMX
 ///   request a 401 carrying `HX-Redirect` (so a login page is never swapped
 ///   into a fragment target);
 /// - wrong role: 403;
@@ -24,7 +41,7 @@ pub fn current_path(cx: &Cx) -> String {
 pub fn guard_failure(cx: &Cx, error: GuardError) -> topcoat::Error {
     match error {
         GuardError::Unauthenticated => {
-            let target = login_redirect(&current_path(cx));
+            let target = login_target(&current_path(cx));
             if topcoat::htmx::hx_request(cx) {
                 if let Ok(value) = HeaderValue::from_str(&target) {
                     response_headers(cx).append(HeaderName::from_static("hx-redirect"), value);
