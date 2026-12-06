@@ -84,6 +84,16 @@ pub fn swap_locale_prefix(path_and_query: &str, to: SupportedLocale) -> String {
     format!("{new_path}{rest}")
 }
 
+/// The language's own name, as a language picker lists it: "English",
+/// "Español", "Français" (never translated, so a reader finds their own).
+pub fn endonym(locale: SupportedLocale) -> &'static str {
+    match locale {
+        SupportedLocale::En => "English",
+        SupportedLocale::Es => "Español",
+        SupportedLocale::Fr => "Français",
+    }
+}
+
 /// `text` without the bidi isolation marks (U+2068, U+2069) Fluent puts
 /// around every argument (spec 108, edge case 10).
 pub fn strip_isolation(text: &str) -> String {

@@ -8,8 +8,10 @@ use topcoat::{
     view::{View, component, view},
 };
 
+use crate::l10n::{active, path, t};
 use crate::seo::titles;
 use web_client::get_api_client;
+use web_ui_common::l10n::plain;
 
 /// Registration form fields.
 #[derive(Deserialize, Default, Clone)]
@@ -36,10 +38,10 @@ async fn register_form(cx: &Cx, form: RegisterForm, error: Option<String>) -> Re
             class="mx-auto w-full max-w-md space-y-6 rounded-[var(--radius-surface,16px)] border border-border bg-card p-8 text-card-foreground"
         >
             <div class="space-y-1 text-center">
-                <h1 class="sr-only">"Register"</h1>
-                <h2 class="font-serif text-3xl">"Create Account"</h2>
+                <h1 class="sr-only">(t!(register_heading))</h1>
+                <h2 class="font-serif text-3xl">(t!(register_title))</h2>
                 <p class="text-sm text-muted-foreground">
-                    "Book villas and keep every stay in one place."
+                    (t!(register_lede))
                 </p>
             </div>
             if let Some(error) = error {
@@ -51,10 +53,10 @@ async fn register_form(cx: &Cx, form: RegisterForm, error: Option<String>) -> Re
                     (error)
                 </div>
             }
-            <form method="post" action="/register" class="space-y-4">
+            <form method="post" action=(path(cx, "/register")) class="space-y-4">
                 <div class="grid grid-cols-2 gap-3">
                     <div>
-                        <label class=(label) for="reg-first-name">"First name"</label>
+                        <label class=(label) for="reg-first-name">(t!(account_first_name))</label>
                         <input
                             id="reg-first-name"
                             name="first_name"
@@ -65,7 +67,7 @@ async fn register_form(cx: &Cx, form: RegisterForm, error: Option<String>) -> Re
                         />
                     </div>
                     <div>
-                        <label class=(label) for="reg-last-name">"Last name"</label>
+                        <label class=(label) for="reg-last-name">(t!(account_last_name))</label>
                         <input
                             id="reg-last-name"
                             name="last_name"
@@ -76,7 +78,7 @@ async fn register_form(cx: &Cx, form: RegisterForm, error: Option<String>) -> Re
                         />
                     </div>
                 </div>
-                <label class=(label) for="reg-email">"Email address"</label>
+                <label class=(label) for="reg-email">(t!(account_email))</label>
                 <input
                     id="reg-email"
                     name="email"
@@ -86,7 +88,7 @@ async fn register_form(cx: &Cx, form: RegisterForm, error: Option<String>) -> Re
                     value=(form.email)
                     class=(input)
                 />
-                <label class=(label) for="reg-password">"Password"</label>
+                <label class=(label) for="reg-password">(t!(account_password))</label>
                 <input
                     id="reg-password"
                     name="password"
@@ -98,41 +100,40 @@ async fn register_form(cx: &Cx, form: RegisterForm, error: Option<String>) -> Re
                     class=(input)
                 />
                 <p id="reg-password-hint" class="text-xs text-muted-foreground">
-                    "At least 8 characters."
+                    (t!(register_password_hint))
                 </p>
                 <button
                     id="btn-guest-reg"
                     type="submit"
                     class="h-11 w-full rounded-[var(--radius-control,10px)] bg-primary text-[15px] font-medium text-primary-foreground"
                 >
-                    "Create account"
+                    (t!(register_submit))
                 </button>
             </form>
             <p class="text-center text-sm text-muted-foreground">
-                "Already have an account? "
-                <a href="/login">"Sign in"</a>
+                (t!(register_have_account)) " "
+                <a href=(path(cx, "/login"))>(t!(login_submit))</a>
             </p>
         </div>
     })
 }
 
 /// The guest registration page.
-#[page("/register", with(titles::metadata(titles::REGISTER)))]
+#[page("/{locale}/register", with(titles::metadata(titles::REGISTER)))]
 pub async fn register_page(cx: &Cx) -> Result<impl View> {
-    let _ = cx;
     Ok(view! { register_form(form: RegisterForm::default(), error: None) })
 }
 
 /// Creates a booker account through `user_api` (server-side; the legacy page
 /// called `localhost:8083` from the browser) and goes to verification.
-#[page(POST "/register")]
+#[page(POST "/{locale}/register")]
 pub async fn register_submit(
     cx: &Cx,
     /// The submitted registration form.
     Form(form): Form<RegisterForm>,
 ) -> Result<impl View> {
     let error = if form.password.chars().count() < MIN_PASSWORD_LEN {
-        Some("Password must be at least 8 characters.".to_string())
+        Some(plain(cx, t!(register_error_password)))
     } else {
         let request = NewUserRequest {
             email: form.email.trim().to_string(),
@@ -151,27 +152,27 @@ pub async fn register_submit(
             }),
             host_profile: None,
             default_currency: None,
-            preferred_locale: None,
+            // The language they registered in (spec 108 FR-10).
+            preferred_locale: Some(active(cx).code().to_string()),
         };
         match get_api_client(cx).create_user(&request).await {
             Ok(user) => {
-                let target = format!("/verify?email={}", urlencode(&user.email));
+                let target = path(cx, &format!("/verify?email={}", urlencode(&user.email)));
                 return Err(see_other(target).into());
             }
             Err(e) => {
                 tracing::info!("guest registration rejected: {e}");
                 let text = e.to_string().to_lowercase();
-                Some(
+                let message =
                     if text.contains("exist") || text.contains("duplicate") || text.contains("409")
                     {
-                        "An account with this email already exists. Sign in instead.".to_string()
+                        t!(register_error_exists)
                     } else if text.contains("valid") || text.contains("400") {
-                        "Please check your details and try again.".to_string()
+                        t!(register_error_invalid)
                     } else {
-                        "Registration is unavailable right now. Please try again shortly."
-                            .to_string()
-                    },
-                )
+                        t!(register_error_unavailable)
+                    };
+                Some(plain(cx, message))
             }
         }
     };

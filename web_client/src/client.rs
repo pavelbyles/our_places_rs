@@ -386,7 +386,13 @@ impl TopcoatApiClient {
 
     /// Create user account for admin
     pub async fn create_user(&self, req: &NewUserRequest) -> anyhow::Result<UserResponse> {
-        common::app_client::create_user(req).await
+        common::app_client::create_user_at(
+            &self.client,
+            &self.user_api_url,
+            &user_api_audience(),
+            req,
+        )
+        .await
     }
 
     /// Update user credentials and profile for admin
@@ -395,7 +401,14 @@ impl TopcoatApiClient {
         id: Uuid,
         req: &UpdateUserRequest,
     ) -> anyhow::Result<UserResponse> {
-        common::app_client::update_user(id, req).await
+        common::app_client::update_user_at(
+            &self.client,
+            &self.user_api_url,
+            &user_api_audience(),
+            id,
+            req,
+        )
+        .await
     }
 
     /// Get seasonal price overrides for a listing

@@ -23,7 +23,7 @@ fn robots_disallows_everything_when_not_indexable() {
 fn robots_disallows_every_private_prefix_when_indexable() {
     let body = robots_txt(&base(), true);
     assert!(body.starts_with("User-agent: *\n"), "{body}");
-    for prefix in PRIVATE_PREFIXES {
+    for prefix in private_rules() {
         assert!(
             body.lines().any(|l| l == format!("Disallow: {prefix}")),
             "{prefix} missing:\n{body}"
@@ -50,13 +50,16 @@ fn robots_never_blocks_public_pages_or_assets() {
         "/",
         "/listings",
         "/listings/villa-x",
+        "/es",
+        "/fr/listings",
+        "/es/listings/villa-x",
         "/about",
         "/terms",
         "/sitemap.xml",
         "/assets/app-1a2b.css",
     ] {
         assert!(
-            !PRIVATE_PREFIXES
+            !private_rules()
                 .iter()
                 .any(|rule| robots_rule_matches(rule, path)),
             "{path} is blocked"
@@ -91,7 +94,11 @@ fn routes(src: &str) -> Vec<(String, String)> {
 /// `/bookings/{id}/cancel` → `/bookings/x/cancel`.
 fn concrete(path: &str) -> String {
     path.split('/')
-        .map(|seg| if seg.starts_with('{') { "x" } else { seg })
+        .map(|seg| match seg {
+            "{locale}" => "es",
+            s if s.starts_with('{') => "x",
+            s => s,
+        })
         .collect::<Vec<_>>()
         .join("/")
 }
@@ -121,16 +128,20 @@ fn every_guarded_guest_page_is_disallowed() {
     // The scan must actually find the account pages, or it proves nothing.
     assert!(guarded.iter().any(|p| p == "/bookings"), "{guarded:?}");
     assert!(
+        guarded.iter().any(|p| p == "/{locale}/profile"),
+        "{guarded:?}"
+    );
+    assert!(
         guarded.iter().any(|p| p.starts_with("/checkout/")),
         "{guarded:?}"
     );
     for path in &guarded {
         let path = concrete(path);
         assert!(
-            PRIVATE_PREFIXES
+            private_rules()
                 .iter()
                 .any(|rule| robots_rule_matches(rule, &path)),
-            "guarded page {path} is not in PRIVATE_PREFIXES"
+            "guarded page {path} is not in private_rules()"
         );
     }
 }
@@ -150,4 +161,24 @@ async fn b(cx: &Cx) {}
     assert_eq!(found[1].0, "/b/{id}");
     assert!(!is_guarded(&found[1].1));
     assert_eq!(concrete("/b/{id}/c"), "/b/x/c");
+}
+
+#[test]
+fn private_pages_are_disallowed_under_every_locale_and_bare() {
+    let body = robots_txt(&base(), true);
+    for rule in [
+        "/es/bookings",
+        "/fr/profile",
+        "/en/listings/*/quote",
+        "/bookings",
+        "/language/",
+        "/logout",
+    ] {
+        assert!(
+            body.lines().any(|l| l == format!("Disallow: {rule}")),
+            "{rule} missing:\n{body}"
+        );
+    }
+    assert!(!body.contains("/es/logout"), "{body}");
+    assert!(!body.contains("/es/currency/"), "{body}");
 }

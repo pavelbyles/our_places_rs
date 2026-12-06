@@ -217,13 +217,27 @@ Every task in this phase also has to:
       Task 18 only renders the block in the shell.
     - Convention: a message with arguments is rendered through `plain()` even in body text, so isolation marks never break text matching (tests, Playwright).
 
-- [ ] **Task 11: Sign-in, registration, verification and profile, plus preference capture (FR-10)**
+- [x] **Task 11: Sign-in, registration, verification and profile, plus preference capture (FR-10)**
   - **Scope:** M
   - **Description:** Re-path `login`, `register`, `verify` and `profile`. Registration sends `preferred_locale = active`. Sign-in backfills a `NULL` preference and sets the `op_locale` cookie from the profile. The profile page gets a Language `<select>`; a change saves it, sets the cookie, and redirects to `/{new}/profile`. `/logout` stays unprefixed.
   - **Files Touched:** `pages/{auth,register,verify,profile}.rs`, `support.rs`, `.ftl` × 3
-  - **Acceptance Criteria:** [ ] Registering under `/es` saves `es`. [ ] The backfill calls the profile update only when the preference is `None`. [ ] The cookie is set on sign-in. [ ] Changing the language on the profile page redirects to the new prefix. [ ] Guard redirects go to `/{locale}/login?redirect=/{locale}/…`. [ ] `save_profile_locale` is only ever called with the session's own `user_id` (test asserts the PATCH path uses the signed-in guest's ID).
+  - **Acceptance Criteria:** [x] Registering under `/es` saves `es`. [x] The backfill calls the profile update only when the preference is `None`. [x] The cookie is set on sign-in. [x] Changing the language on the profile page redirects to the new prefix. [x] Guard redirects go to `/{locale}/login?redirect=/{locale}/…`. [x] `save_profile_locale` is only ever called with the session's own `user_id` (test asserts the PATCH path uses the signed-in guest's ID).
   - **Verification Command:** `cargo test -p web_ui_guest auth && cargo test -p web_ui_guest register && cargo test -p web_ui_guest profile`
   - **Dependencies:** Tasks 4 and 8
+  - **As built:**
+    - Routes moved: `/{locale}/login`, `/register`, `/verify`, `/verify/resend` and `/profile`. `/logout` stays unprefixed and redirects to bare `/login`; the entry redirect then uses the remembered cookie. A `// l10n-allow` line marker exempts a deliberate unprefixed URL from the scan.
+    - `support::start_guest_session` now covers both sign-in and verification:
+      - it calls `sign_in_locale`, which keeps a saved preference or backfills the active locale with `save_profile_locale(user.id)`, where `user` is the account that just authenticated;
+      - it then calls `remember_locale` to set `op_locale`, max-age 365 days, Lax, HttpOnly.
+    - The profile Language `<select>` lists endonyms (`web_ui_common::l10n::endonym`) and goes in the same session-scoped PATCH as the other fields. After saving, the page redirects to `/{new}/profile?saved=1`. A blank or unsupported value leaves the saved language unchanged.
+    - `common::app_client::{create_user_at, update_user_at}` added. `TopcoatApiClient::{create_user, update_user}` now use the injected `user_api` URL, like `login_user`, so the router tests can mock them.
+    - Pulled forward from Task 20 (needed as soon as a guarded page moved):
+      - `seo::{LOCALIZED_PRIVATE, UNPREFIXED_PRIVATE, private_rules()}`;
+      - robots disallows each localized rule bare and under every locale;
+      - `SecurityHeaders::noindex_prefixes` takes any `IntoIterator<Item: AsRef<str>>` and stores `Vec<String>`.
+
+      Task 20 keeps the sitemap, canonical and titles.
+    - The page titles (`titles::SIGN_IN`, `REGISTER`) are still English; they are translated in Task 20.
 
 - [ ] **Task 12: Checkout, quote and add-ons**
   - **Scope:** M

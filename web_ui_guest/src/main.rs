@@ -90,7 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             SecurityHeaders::new()
                 .with_hsts(hsts)
                 .indexable(site_indexable)
-                .noindex_prefixes(web_ui_guest::seo::PRIVATE_PREFIXES)
+                .noindex_prefixes(web_ui_guest::seo::private_rules())
                 .with_storage_origin(common::gcs::emulator_endpoint())
                 .with_map_origin(map_config.as_ref()),
         )

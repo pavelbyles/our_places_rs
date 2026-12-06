@@ -9,7 +9,10 @@ use topcoat::{
 use web_client::get_api_client;
 use web_ui_common::components::domain::currency_selector::currency_option_list;
 
-use crate::support::{guest, remember_currency};
+use crate::l10n::{active, path, t};
+use crate::support::{guest, remember_currency, remember_locale};
+use common::locale::SupportedLocale;
+use web_ui_common::l10n::{endonym, plain};
 
 /// Editable profile fields.
 #[derive(Deserialize)]
@@ -27,6 +30,25 @@ pub struct ProfileForm {
     /// Public handle used in `/listings?host={slug}`.
     #[serde(default)]
     pub slug: String,
+    /// Preferred portal language (spec 108 FR-10); blank keeps the current one.
+    #[serde(default)]
+    pub preferred_locale: String,
+}
+
+/// The language `<option>`s, each in its own language, `current` selected.
+fn language_options(current: SupportedLocale) -> Vec<(&'static str, &'static str, bool)> {
+    SupportedLocale::ALL
+        .iter()
+        .map(|&locale| (locale.code(), endonym(locale), locale == current))
+        .collect()
+}
+
+/// The guest's saved language, else the one they are browsing in.
+fn profile_locale(cx: &Cx, user: &UserResponse) -> SupportedLocale {
+    user.preferred_locale
+        .as_deref()
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| active(cx))
 }
 
 #[derive(Deserialize, Default)]
@@ -44,15 +66,16 @@ async fn profile_view(
     let label = "block text-xs font-semibold tracking-wide text-muted-foreground uppercase";
     let input = "mt-1 block h-11 w-full rounded-lg border border-border bg-card px-3 text-sm text-foreground normal-case tracking-normal font-normal";
     let currency = user.default_currency.clone();
+    let languages = language_options(profile_locale(cx, &user));
     Ok(view! {
         <div class="mx-auto max-w-2xl space-y-6">
             <div class="space-y-1">
-                <h1 class="font-serif text-[clamp(28px,4vw,40px)]">"Your profile"</h1>
+                <h1 class="font-serif text-[clamp(28px,4vw,40px)]">(t!(profile_heading))</h1>
                 <p class="text-sm text-muted-foreground">(user.email.clone())</p>
             </div>
             if saved {
                 <p role="status" class="rounded-lg border border-border p-3 text-sm">
-                    "Profile saved."
+                    (t!(profile_saved))
                 </p>
             }
             if let Some(error) = error {
@@ -65,13 +88,13 @@ async fn profile_view(
             }
             <form
                 method="post"
-                action="/profile"
+                action=(path(cx, "/profile"))
                 class="space-y-4 rounded-[var(--radius-surface,16px)] border border-border bg-card p-6"
             >
                 <div class="grid gap-4 sm:grid-cols-2">
                     <div>
                         <label class=(label) for="profile-first-name">
-                            "First name"
+                            (t!(account_first_name))
                         </label>
                         <input
                             id="profile-first-name"
@@ -83,7 +106,7 @@ async fn profile_view(
                         />
                     </div>
                     <div>
-                        <label class=(label) for="profile-last-name">"Last name"</label>
+                        <label class=(label) for="profile-last-name">(t!(account_last_name))</label>
                         <input
                             id="profile-last-name"
                             name="last_name"
@@ -95,7 +118,7 @@ async fn profile_view(
                     </div>
                 </div>
                 <div>
-                    <label class=(label) for="profile-phone">"Phone"</label>
+                    <label class=(label) for="profile-phone">(t!(profile_phone))</label>
                     <input
                         id="profile-phone"
                         name="phone_number"
@@ -106,12 +129,12 @@ async fn profile_view(
                     />
                 </div>
                 <div>
-                    <label class=(label) for="profile-slug">"Profile URL"</label>
+                    <label class=(label) for="profile-slug">(t!(profile_slug))</label>
                     <div
                         class="mt-1 flex items-center overflow-hidden rounded-lg border border-border bg-card text-sm focus-within:ring-2 focus-within:ring-primary"
                     >
                         <span class="shrink-0 pl-3 text-muted-foreground">
-                            "/listings?host="
+                            (path(cx, "/listings?host="))
                         </span>
                         <input
                             id="profile-slug"
@@ -129,22 +152,30 @@ async fn profile_view(
                         id="profile-slug-hint"
                         class="mt-1 text-xs text-muted-foreground"
                     >
-                        "Letters, numbers and hyphens. Links to your listings use it."
+                        (t!(profile_slug_hint))
                     </p>
                 </div>
                 <div>
                     <label class=(label) for="profile-currency">
-                        "Preferred currency"
+                        (t!(profile_currency))
                     </label>
                     <select id="profile-currency" name="default_currency" class=(input)>
                         currency_option_list(current: currency.clone())
+                    </select>
+                </div>
+                <div>
+                    <label class=(label) for="profile-language">(t!(profile_language))</label>
+                    <select id="profile-language" name="preferred_locale" class=(input)>
+                        for (code, name, selected) in languages {
+                            <option value=(code) lang=(code) selected=(selected)>(name)</option>
+                        }
                     </select>
                 </div>
                 <button
                     type="submit"
                     class="h-11 rounded-full bg-primary px-6 text-sm font-medium text-primary-foreground"
                 >
-                    "Save changes"
+                    (t!(profile_submit))
                 </button>
             </form>
         </div>
@@ -152,7 +183,7 @@ async fn profile_view(
 }
 
 /// The signed-in guest's profile.
-#[page("/profile")]
+#[page("/{locale}/profile")]
 pub async fn profile_page(cx: &Cx) -> Result<impl View> {
     let guest = guest(cx).await?;
     let user = get_api_client(cx)
@@ -167,7 +198,7 @@ pub async fn profile_page(cx: &Cx) -> Result<impl View> {
 }
 
 /// Saves the guest's own profile. The user ID always comes from the session.
-#[page(POST "/profile")]
+#[page(POST "/{locale}/profile")]
 pub async fn profile_submit(
     cx: &Cx,
     /// The profile form.
@@ -178,8 +209,17 @@ pub async fn profile_submit(
     let first = form.first_name.trim().to_string();
     let last = form.last_name.trim().to_string();
     let slug = common::slug::user_slug(&form.slug);
+    let locale = form
+        .preferred_locale
+        .parse::<SupportedLocale>()
+        .inspect_err(|_| {
+            if !form.preferred_locale.is_empty() {
+                tracing::warn!(code = %form.preferred_locale, "ignored unsupported profile language");
+            }
+        })
+        .ok();
     let error = if first.is_empty() || last.is_empty() {
-        Some("First and last name are required.".to_string())
+        Some(plain(cx, t!(profile_error_names)))
     } else if let Err(message) = &slug {
         Some(message.clone())
     } else {
@@ -195,8 +235,8 @@ pub async fn profile_submit(
             .map(String::from)
             .map_err(|e| tracing::warn!(error = %e, "ignored malformed profile currency"))
             .ok(),
-            // The Language select arrives with Task 11 (spec 108 FR-10).
-            preferred_locale: None,
+            // Blank or unsupported leaves the saved language as it is.
+            preferred_locale: locale.map(|l| l.code().to_string()),
             email: None,
             password: None,
             is_active: None,
@@ -214,15 +254,23 @@ pub async fn profile_submit(
                 if let Some(code) = currency {
                     remember_currency(cx, &code);
                 }
-                return Err(see_other("/profile?saved=1").into());
+                // So does the saved language, and the page reloads in it.
+                let target = match locale {
+                    Some(locale) => {
+                        remember_locale(cx, locale);
+                        format!("/{locale}/profile?saved=1")
+                    }
+                    None => path(cx, "/profile?saved=1"),
+                };
+                return Err(see_other(target).into());
             }
-            Err(e) if e.to_string().contains("already taken") => Some(format!(
-                "“{}” is already taken. Try another profile URL.",
-                slug.unwrap_or_default()
+            Err(e) if e.to_string().contains("already taken") => Some(plain(
+                cx,
+                t!(profile_error_slug_taken, slug: slug.unwrap_or_default()),
             )),
             Err(e) => {
                 tracing::info!("profile update rejected: {e}");
-                Some("Your profile could not be saved. Please try again.".to_string())
+                Some(plain(cx, t!(profile_error_save)))
             }
         }
     };

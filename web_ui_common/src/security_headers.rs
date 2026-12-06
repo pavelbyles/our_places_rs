@@ -74,7 +74,7 @@ pub struct SecurityHeaders {
     storage_origin: Option<String>,
     map: Option<MapConfig>,
     indexable: bool,
-    noindex_prefixes: &'static [&'static str],
+    noindex_prefixes: Vec<String>,
 }
 
 /// `csp` with `origin` allowed wherever Cloud Storage is (`img-src`, and
@@ -150,9 +150,16 @@ impl SecurityHeaders {
     /// robots.txt-style rules ([`robots_rule_matches`]) whose paths stay
     /// `noindex` even on an indexable site: `Disallow` alone does not stop
     /// an externally linked private URL from being indexed.
-    pub fn noindex_prefixes(self, prefixes: &'static [&'static str]) -> Self {
+    pub fn noindex_prefixes<I>(self, prefixes: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
         Self {
-            noindex_prefixes: prefixes,
+            noindex_prefixes: prefixes
+                .into_iter()
+                .map(|rule| rule.as_ref().to_string())
+                .collect(),
             ..self
         }
     }

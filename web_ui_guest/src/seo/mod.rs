@@ -19,37 +19,70 @@ pub mod titles;
 /// robots.txt for an environment search engines must stay out of.
 pub const DISALLOW_ALL: &str = "User-agent: *\nDisallow: /\n";
 
-/// robots.txt `Disallow` rules for the guest portal (spec 102 §1.3): sign-in
-/// and account pages, checkout and booking flows, and listing sub-routes
-/// that are not content. `*` matches any run of characters, and each rule is
-/// a prefix (`/listings/*/calendar` also covers `calendar.ics`). These paths
-/// also stay `X-Robots-Tag: noindex` on an indexable site (§1.6).
-pub const PRIVATE_PREFIXES: &[&str] = &[
+/// robots.txt `Disallow` rules for pages that live under every `/{locale}`
+/// prefix (spec 102 §1.3, spec 108 §SEO): sign-in and account pages,
+/// checkout and booking flows, and listing sub-routes that are not content.
+/// `*` matches any run of characters, and each rule is a prefix. Emitted
+/// once per locale (`/es/bookings`) by [`private_rules`].
+pub const LOCALIZED_PRIVATE: &[&str] = &[
     "/checkout/",
     "/bookings",
     "/profile",
     "/requests",
     "/reviews/",
     "/login",
-    "/logout",
     "/register",
     "/verify",
-    "/currency/",
     "/listings/*/quote",
     "/listings/*/enquire",
     "/listings/*/calendar",
 ];
 
+/// Private rules for routes that stay unprefixed: the currency and language
+/// switches, sign-out, and the `.ics` feeds (`/listings/*/calendar` covers
+/// `calendar.ics`).
+pub const UNPREFIXED_PRIVATE: &[&str] = &[
+    "/currency/",
+    "/language/",
+    "/logout",
+    "/listings/*/calendar",
+];
+
+/// Every private robots rule: the unprefixed ones, then each localized rule
+/// bare and under every locale. The bare form covers pages not yet moved
+/// under `/{locale}` and, after that, the entry redirects to them. These
+/// paths also stay `X-Robots-Tag: noindex` on an indexable site (§1.6).
+pub fn private_rules() -> Vec<String> {
+    let bare = UNPREFIXED_PRIVATE
+        .iter()
+        .chain(LOCALIZED_PRIVATE)
+        .map(|rule| (*rule).to_string());
+    let prefixed = common::locale::SupportedLocale::ALL
+        .into_iter()
+        .flat_map(|locale| {
+            LOCALIZED_PRIVATE
+                .iter()
+                .map(move |rule| format!("/{locale}{rule}"))
+        });
+    let mut rules: Vec<String> = Vec::new();
+    for rule in bare.chain(prefixed) {
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
+    }
+    rules
+}
+
 /// The guest robots.txt (spec 102 §1.3). Not indexable: everything is
 /// disallowed and no sitemap is named. Indexable: every
-/// [`PRIVATE_PREFIXES`] rule is disallowed, everything else (including
+/// [`private_rules`] rule is disallowed, everything else (including
 /// assets, which pages need to render) is allowed, and the sitemap is named
 /// by its absolute URL.
 pub fn robots_txt(base: &BaseUrl, indexable: bool) -> String {
     if !indexable {
         return DISALLOW_ALL.to_string();
     }
-    let disallows: String = PRIVATE_PREFIXES
+    let disallows: String = private_rules()
         .iter()
         .map(|rule| format!("Disallow: {rule}\n"))
         .collect();

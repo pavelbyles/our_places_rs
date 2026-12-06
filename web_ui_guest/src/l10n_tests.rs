@@ -223,6 +223,29 @@ async fn unprefixed_gets_redirect_by_cookie_then_browser() -> Result<(), Box<dyn
 /// A well-formed session token: 32 bytes, padded base64url.
 const SESSION_TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
+/// A verified guest account whose saved language is `saved`.
+fn user(id: uuid::Uuid, saved: Option<&str>) -> common::models::UserResponse {
+    let now = chrono::Utc::now();
+    common::models::UserResponse {
+        id,
+        email: "guest@example.com".to_string(),
+        first_name: "Guest".to_string(),
+        last_name: "User".to_string(),
+        phone_number: None,
+        is_active: true,
+        is_verified: true,
+        verification_code: None,
+        created_at: now,
+        updated_at: now,
+        attributes: serde_json::json!({}),
+        roles: vec!["guest".to_string()],
+        slug: "guest-user".to_string(),
+        default_currency: "USD".to_string(),
+        preferred_locale: saved.map(str::to_string),
+        deleted_at: None,
+    }
+}
+
 /// Mocks a signed-in guest whose saved language is `saved`.
 async fn sign_in(api: &MockServer, saved: Option<&str>) -> uuid::Uuid {
     use wiremock::matchers::{method, path, path_regex};
@@ -247,26 +270,7 @@ async fn sign_in(api: &MockServer, saved: Option<&str>) -> uuid::Uuid {
         .await;
     Mock::given(method("GET"))
         .and(path(format!("/api/v1/users/user/{user_id}")))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(common::models::UserResponse {
-                id: user_id,
-                email: "guest@example.com".to_string(),
-                first_name: "Guest".to_string(),
-                last_name: "User".to_string(),
-                phone_number: None,
-                is_active: true,
-                is_verified: true,
-                verification_code: None,
-                created_at: now,
-                updated_at: now,
-                attributes: serde_json::json!({}),
-                roles: vec!["guest".to_string()],
-                slug: "guest-user".to_string(),
-                default_currency: "USD".to_string(),
-                preferred_locale: saved.map(str::to_string),
-                deleted_at: None,
-            }),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(user(user_id, saved)))
         .mount(api)
         .await;
     user_id
@@ -393,18 +397,14 @@ const GUEST_SEGMENTS: [&str; 15] = [
 /// Files not yet localized. Each page-group task removes its files; Task 21
 /// empties the list (spec 108 plan, "the scan test ratchets").
 const NOT_YET_LOCALIZED: &[&str] = &[
-    "src/pages/auth.rs",
     "src/pages/booking_change.rs",
     "src/pages/bookings.rs",
     "src/pages/checkout.rs",
     "src/pages/documents.rs",
     "src/pages/enquiries.rs",
     "src/pages/messages.rs",
-    "src/pages/profile.rs",
-    "src/pages/register.rs",
     "src/pages/requests.rs",
     "src/pages/reviews.rs",
-    "src/pages/verify.rs",
     "src/seo/mod.rs",
     "web_ui_common/src/shell_guest.rs",
 ];
@@ -462,6 +462,8 @@ fn unprefixed_urls(source: &str) -> Vec<(usize, String)> {
                 && !trimmed.starts_with("#[route(")
                 && !trimmed.starts_with("//")
                 && !line.contains("calendar.ics")
+                // A deliberate unprefixed URL, left for the entry redirect.
+                && !line.contains("// l10n-allow")
         })
         .filter(|(_, line)| {
             line.match_indices("\"/").any(|(at, _)| {
@@ -549,6 +551,7 @@ let feed = "/listings/{slug}/calendar.ics";
 <a href=(path(cx, "/listings"))>
 let u = crate::l10n::path(cx, &format!("/listings/{slug}/quote"));
 // see "/bookings"
+Err(see_other("/login").into()) // l10n-allow
 "#,
     );
     assert!(ignored.is_empty(), "{ignored:?}");
@@ -592,4 +595,317 @@ fn unprefixed_routes_are_not_locale_shaped() {
         })
         .collect();
     assert!(shaped.is_empty(), "{shaped:?}");
+}
+
+// ---- Spec 108 FR-10: the stored language preference (Task 11) ----
+
+/// The account pages behind the same layers as production.
+async fn serve_account() -> Result<(String, MockServer), Box<dyn std::error::Error>> {
+    use crate::pages::{auth, profile, register};
+    let api = MockServer::start().await;
+    let client = TopcoatApiClient::new(
+        AuthenticatedClient::with_token_provider(Arc::new(FixedIdToken)),
+        api.uri(),
+        api.uri(),
+        api.uri(),
+    );
+    let router = Router::builder()
+        .page(auth::login_page)
+        .page(auth::login_submit)
+        .page(register::register_page)
+        .page(register::register_submit)
+        .page(profile::profile_page)
+        .page(profile::profile_submit)
+        .layer(locale_layer)
+        .layer(web_ui_common::l10n::PinLocale::new(En))
+        .layer(EntryRedirect)
+        .layer(CookieLayer::new())
+        .with(SessionTokenStore::new(
+            CookieTokenStore::new().name("op_guest_session"),
+        ))
+        .with(client)
+        .with(ServiceJwt::from_secret("test-jwt-secret-for-guest-tests")?)
+        .build();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+    Ok((format!("http://{addr}"), api))
+}
+
+/// A same-origin form post.
+fn post_form(
+    client: &reqwest::Client,
+    url: String,
+    form: &[(&str, &str)],
+) -> reqwest::RequestBuilder {
+    client
+        .post(url)
+        .header("sec-fetch-site", "same-origin")
+        .form(form)
+}
+
+/// The `op_locale` value the response sets, if any.
+fn locale_set_cookie(res: &reqwest::Response) -> Option<String> {
+    res.headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|v| v.strip_prefix("op_locale="))
+        .and_then(|v| v.split(';').next())
+        .map(str::to_string)
+}
+
+/// Mocks a successful sign-in as `account` and the session it stores.
+async fn accept_login(api: &MockServer, account: &common::models::UserResponse) {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+    let now = chrono::Utc::now();
+    Mock::given(method("POST"))
+        .and(path("/api/v1/users/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(account))
+        .mount(api)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/sessions"))
+        .respond_with(
+            ResponseTemplate::new(201).set_body_json(common::models::SessionResponse {
+                token_hash: "tok".to_string(),
+                user_id: account.id,
+                email: account.email.clone(),
+                name: "Guest User".to_string(),
+                role: "guest".to_string(),
+                namespace: "guest".to_string(),
+                created_at: now,
+                last_accessed_at: now,
+                expires_at: now.timestamp() + 3600,
+            }),
+        )
+        .mount(api)
+        .await;
+}
+
+#[tokio::test]
+async fn registering_under_es_saves_spanish() -> Result<(), Box<dyn std::error::Error>> {
+    use wiremock::matchers::{body_partial_json, method, path};
+    use wiremock::{Mock, ResponseTemplate};
+    let (base, api) = serve_account().await?;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/users"))
+        .and(body_partial_json(
+            serde_json::json!({ "preferred_locale": "es" }),
+        ))
+        .respond_with(
+            ResponseTemplate::new(201).set_body_json(user(uuid::Uuid::new_v4(), Some("es"))),
+        )
+        .expect(1)
+        .mount(&api)
+        .await;
+    let res = post_form(
+        &no_redirects()?,
+        format!("{base}/es/register"),
+        &[
+            ("first_name", "Ana"),
+            ("last_name", "López"),
+            ("email", "guest@example.com"),
+            ("password", "long-enough"),
+        ],
+    )
+    .send()
+    .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&res).as_deref(),
+        Some("/es/verify?email=guest%40example.com")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_register_page_speaks_french_and_posts_to_its_prefix()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (base, _api) = serve_account().await?;
+    let body = no_redirects()?
+        .get(format!("{base}/fr/register"))
+        .send()
+        .await?
+        .text()
+        .await?;
+    for expected in [
+        r#"action="/fr/register""#,
+        "Créer un compte",
+        r#"href="/fr/login""#,
+    ] {
+        assert!(body.contains(expected), "{expected}: {body}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn signing_in_without_a_saved_language_saves_the_one_in_use()
+-> Result<(), Box<dyn std::error::Error>> {
+    use wiremock::matchers::{body_partial_json, method, path};
+    use wiremock::{Mock, ResponseTemplate};
+    let (base, api) = serve_account().await?;
+    let account = user(uuid::Uuid::new_v4(), None);
+    accept_login(&api, &account).await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/v1/users/user/{}", account.id)))
+        .and(body_partial_json(
+            serde_json::json!({ "preferred_locale": "fr" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(user(account.id, Some("fr"))))
+        .expect(1)
+        .mount(&api)
+        .await;
+    let res = post_form(
+        &no_redirects()?,
+        format!("{base}/fr/login"),
+        &[
+            ("email", "guest@example.com"),
+            ("password", "pw"),
+            ("redirect", "/fr/bookings"),
+        ],
+    )
+    .send()
+    .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&res).as_deref(), Some("/fr/bookings"));
+    assert_eq!(locale_set_cookie(&res).as_deref(), Some("fr"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn signing_in_keeps_a_saved_language_and_remembers_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, ResponseTemplate};
+    let (base, api) = serve_account().await?;
+    let account = user(uuid::Uuid::new_v4(), Some("es"));
+    accept_login(&api, &account).await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&api)
+        .await;
+    let res = post_form(
+        &no_redirects()?,
+        format!("{base}/fr/login"),
+        &[("email", "guest@example.com"), ("password", "pw")],
+    )
+    .send()
+    .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(locale_set_cookie(&res).as_deref(), Some("es"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_backfill_does_not_block_sign_in() -> Result<(), Box<dyn std::error::Error>> {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, ResponseTemplate};
+    let (base, api) = serve_account().await?;
+    let account = user(uuid::Uuid::new_v4(), None);
+    accept_login(&api, &account).await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&api)
+        .await;
+    let res = post_form(
+        &no_redirects()?,
+        format!("{base}/es/login"),
+        &[("email", "guest@example.com"), ("password", "pw")],
+    )
+    .send()
+    .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(locale_set_cookie(&res).as_deref(), Some("es"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn changing_the_language_saves_it_for_the_session_guest_and_moves_the_page()
+-> Result<(), Box<dyn std::error::Error>> {
+    use wiremock::matchers::{body_partial_json, method, path, path_regex};
+    use wiremock::{Mock, ResponseTemplate};
+    let (base, api) = serve_account().await?;
+    let user_id = sign_in(&api, Some("en")).await;
+    // Only the signed-in guest's own record may be written.
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/v1/users/user/{user_id}")))
+        .and(body_partial_json(
+            serde_json::json!({ "preferred_locale": "fr" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(user(user_id, Some("fr"))))
+        .expect(1)
+        .mount(&api)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path_regex(r"^/api/v1/users/user/"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .with_priority(10)
+        .mount(&api)
+        .await;
+    let res = post_form(
+        &no_redirects()?,
+        format!("{base}/en/profile"),
+        &[
+            ("first_name", "Guest"),
+            ("last_name", "User"),
+            ("slug", "guest-user"),
+            ("default_currency", "USD"),
+            ("preferred_locale", "fr"),
+            // A smuggled ID is not a profile field and must be ignored.
+            ("user_id", "00000000-0000-0000-0000-000000000001"),
+        ],
+    )
+    .header("cookie", format!("__Host-op_guest_session={SESSION_TOKEN}"))
+    .send()
+    .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&res).as_deref(), Some("/fr/profile?saved=1"));
+    assert_eq!(locale_set_cookie(&res).as_deref(), Some("fr"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_profile_page_offers_each_language_with_the_saved_one_selected()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (base, api) = serve_account().await?;
+    sign_in(&api, Some("es")).await;
+    let body = no_redirects()?
+        .get(format!("{base}/en/profile"))
+        .header("cookie", format!("__Host-op_guest_session={SESSION_TOKEN}"))
+        .send()
+        .await?
+        .text()
+        .await?;
+    for expected in [
+        r#"<option value="en" lang="en">English</option>"#,
+        r#"<option value="es" lang="es" selected="">Español</option>"#,
+        r#"<option value="fr" lang="fr">Français</option>"#,
+        r#"action="/en/profile""#,
+    ] {
+        assert!(body.contains(expected), "{expected}: {body}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn signed_out_guests_are_sent_to_sign_in_in_their_language()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (base, _api) = serve_account().await?;
+    let res = no_redirects()?
+        .get(format!("{base}/es/profile"))
+        .send()
+        .await?;
+    let target = location(&res).unwrap_or_default();
+    assert!(
+        target.starts_with("/es/login?redirect=%2Fes%2Fprofile"),
+        "{}: {target}",
+        res.status()
+    );
+    Ok(())
 }

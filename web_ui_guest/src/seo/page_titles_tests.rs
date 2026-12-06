@@ -11,8 +11,8 @@ const PAGES: [(&str, &str, &str); 8] = [
     ("policies.rs", "/cancellation-policy", "CANCELLATION"),
     ("policies.rs", "/privacy-policy", "PRIVACY"),
     ("policies.rs", "/house-rules", "HOUSE_RULES"),
-    ("auth.rs", "/login", "SIGN_IN"),
-    ("register.rs", "/register", "REGISTER"),
+    ("auth.rs", "/{locale}/login", "SIGN_IN"),
+    ("register.rs", "/{locale}/register", "REGISTER"),
 ];
 
 #[test]
