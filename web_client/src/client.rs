@@ -214,7 +214,15 @@ impl TopcoatApiClient {
         req: &UpdatedBookingRequest,
         user_jwt: Option<&str>,
     ) -> anyhow::Result<BookingResponse> {
-        common::app_client::update_booking_with_auth(id, req, user_jwt).await
+        common::app_client::update_booking_with_auth_at(
+            &self.client,
+            &self.booking_api_url,
+            &booking_api_audience(),
+            id,
+            req,
+            user_jwt,
+        )
+        .await
     }
 
     /// Get cancellation quote

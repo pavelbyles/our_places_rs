@@ -274,12 +274,27 @@ Every task in this phase also has to:
       - French breakdown labels; an unknown currency shows no figures;
       - money fixtures updated to FR-12 `en`.
 
-- [ ] **Task 13: Bookings (list, cancel, cancellation quote)**
+- [x] **Task 13: Bookings (list, cancel, cancellation quote)**
   - **Scope:** M
   - **Files Touched:** `pages/bookings.rs`, `.ftl` × 3
-  - **Acceptance Criteria:** [ ] Stay dates use `fmt`. [ ] Refund amounts use `format_money`. [ ] Cancel POSTs and redirects are prefixed.
+  - **Acceptance Criteria:** [x] Stay dates use `fmt`. [x] Refund amounts use `format_money`. [x] Cancel POSTs and redirects are prefixed.
   - **Verification Command:** `cargo test -p web_ui_guest bookings`
   - **Dependencies:** Tasks 6, 7 and 8
+  - **As built:**
+    - Routes moved: `/{locale}/bookings`, `/bookings/{id}/cancellation-quote` and `/bookings/{id}/cancel` (GET and POST). The cancel form, its HTMX trigger and the redirect after cancelling are prefixed, and so are the checkout success redirect, the "View listing" and "Book again" links and the empty-state links.
+    - Formatting:
+      - stay lines use `fmt::stay_date` with a plural for guests;
+      - hold and quote-expiry times use `fmt::date_time` followed by " UTC";
+      - add-on service dates use `fmt::date`;
+      - status badges are translated, and an unknown status is shown as stored;
+      - every amount goes through the new `l10n::money(cx, currency, amount)`, which uses FR-12 and shows a translated "Amount unavailable" rather than a figure.
+    - The host's `promo_lost_reason` (English, from the API) is only appended in `en`; `es` and `fr` show the translated lead sentence on its own.
+    - Links still marked `// l10n-later`:
+      - change-request forms and "Modify stay" (Task 14);
+      - "Tax receipt" (Task 15);
+      - "Message host" and "Write a review" (Task 16a).
+    - `common::app_client::update_booking_with_auth_at` added; `TopcoatApiClient::update_booking_with_auth` now uses the injected URL.
+    - `l10n_tests::serve_with(pages)` is the shared router harness, used by `bookings::cancelling_stays_in_the_guests_language`.
 
 - [ ] **Task 14: Booking changes**
   - **Scope:** M

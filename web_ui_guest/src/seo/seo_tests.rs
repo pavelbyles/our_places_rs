@@ -126,7 +126,10 @@ fn every_guarded_guest_page_is_disallowed() {
         );
     }
     // The scan must actually find the account pages, or it proves nothing.
-    assert!(guarded.iter().any(|p| p == "/bookings"), "{guarded:?}");
+    assert!(
+        guarded.iter().any(|p| p == "/{locale}/bookings"),
+        "{guarded:?}"
+    );
     assert!(
         guarded.iter().any(|p| p == "/{locale}/profile"),
         "{guarded:?}"

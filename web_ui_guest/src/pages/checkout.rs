@@ -1222,7 +1222,7 @@ pub async fn checkout_submit(
         }
     } else if !repricing && form.intent.is_empty() {
         match place_booking(cx, &ctx, &form, view_data.max_guests).await {
-            Ok(()) => return Err(see_other("/bookings?new_booking=true").into()), // l10n-later
+            Ok(()) => return Err(see_other(path(cx, "/bookings?new_booking=true")).into()),
             Err(message) => view_data.error = Some(message),
         }
     }

@@ -135,13 +135,13 @@ async fn serve() -> Result<(String, MockServer), Box<dyn std::error::Error>> {
     Ok((format!("http://{addr}"), api))
 }
 
-fn no_redirects() -> Result<reqwest::Client, reqwest::Error> {
+pub(crate) fn no_redirects() -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
 }
 
-fn location(res: &reqwest::Response) -> Option<String> {
+pub(crate) fn location(res: &reqwest::Response) -> Option<String> {
     res.headers()
         .get(reqwest::header::LOCATION)
         .and_then(|v| v.to_str().ok())
@@ -221,7 +221,7 @@ async fn unprefixed_gets_redirect_by_cookie_then_browser() -> Result<(), Box<dyn
 }
 
 /// A well-formed session token: 32 bytes, padded base64url.
-const SESSION_TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+pub(crate) const SESSION_TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
 /// A verified guest account whose saved language is `saved`.
 fn user(id: uuid::Uuid, saved: Option<&str>) -> common::models::UserResponse {
@@ -247,7 +247,7 @@ fn user(id: uuid::Uuid, saved: Option<&str>) -> common::models::UserResponse {
 }
 
 /// Mocks a signed-in guest whose saved language is `saved`.
-async fn sign_in(api: &MockServer, saved: Option<&str>) -> uuid::Uuid {
+pub(crate) async fn sign_in(api: &MockServer, saved: Option<&str>) -> uuid::Uuid {
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, ResponseTemplate};
     let user_id = uuid::Uuid::new_v4();
@@ -398,7 +398,6 @@ const GUEST_SEGMENTS: [&str; 15] = [
 /// empties the list (spec 108 plan, "the scan test ratchets").
 const NOT_YET_LOCALIZED: &[&str] = &[
     "src/pages/booking_change.rs",
-    "src/pages/bookings.rs",
     "src/pages/documents.rs",
     "src/pages/enquiries.rs",
     "src/pages/messages.rs",
@@ -633,6 +632,23 @@ fn unprefixed_routes_are_not_locale_shaped() {
 /// The account pages behind the same layers as production.
 async fn serve_account() -> Result<(String, MockServer), Box<dyn std::error::Error>> {
     use crate::pages::{auth, profile, register};
+    serve_with(|router| {
+        router
+            .page(auth::login_page)
+            .page(auth::login_submit)
+            .page(register::register_page)
+            .page(register::register_submit)
+            .page(profile::profile_page)
+            .page(profile::profile_submit)
+    })
+    .await
+}
+
+/// `pages` behind the production guest layers (locale, entry redirect,
+/// cookies, sessions), with every backend pointed at one mock server.
+pub(crate) async fn serve_with(
+    pages: impl FnOnce(topcoat::router::RouterBuilder) -> topcoat::router::RouterBuilder,
+) -> Result<(String, MockServer), Box<dyn std::error::Error>> {
     let api = MockServer::start().await;
     let client = TopcoatApiClient::new(
         AuthenticatedClient::with_token_provider(Arc::new(FixedIdToken)),
@@ -640,13 +656,7 @@ async fn serve_account() -> Result<(String, MockServer), Box<dyn std::error::Err
         api.uri(),
         api.uri(),
     );
-    let router = Router::builder()
-        .page(auth::login_page)
-        .page(auth::login_submit)
-        .page(register::register_page)
-        .page(register::register_submit)
-        .page(profile::profile_page)
-        .page(profile::profile_submit)
+    let router = pages(Router::builder())
         .layer(locale_layer)
         .layer(web_ui_common::l10n::PinLocale::new(En))
         .layer(EntryRedirect)
@@ -666,7 +676,7 @@ async fn serve_account() -> Result<(String, MockServer), Box<dyn std::error::Err
 }
 
 /// A same-origin form post.
-fn post_form(
+pub(crate) fn post_form(
     client: &reqwest::Client,
     url: String,
     form: &[(&str, &str)],

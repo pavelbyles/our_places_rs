@@ -28,3 +28,4 @@ promo_dates_not_eligible = Ce code promo ne peut pas être utilisé pour ces dat
 promo_min_value = Cette réservation n'atteint pas le montant minimum de ce code promo.
 promo_usage_limit = Ce code promo a atteint sa limite d'utilisation.
 promo_guest_limit = Vous avez déjà utilisé ce code promo le nombre maximal de fois.
+money_unavailable = Montant indisponible

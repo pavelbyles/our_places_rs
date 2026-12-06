@@ -105,7 +105,7 @@ pub use bookings::{
     get_booking_document_by_number, get_booking_messages, get_cancellation_quote,
     get_cancellation_quote_for, get_listing_bookings, get_user_bookings, list_booking_documents,
     mark_booking_messages_read, send_booking_message, transfer_booking, update_booking,
-    update_booking_with_auth,
+    update_booking_with_auth, update_booking_with_auth_at,
 };
 pub use listings::{
     ListingSearchParams, ListingSearchRefusal, create_listing, create_price_override,

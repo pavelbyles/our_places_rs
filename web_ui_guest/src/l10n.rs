@@ -124,6 +124,18 @@ pub fn promo_refusal_text(cx: &Cx, refusal: PromoRefusal) -> String {
     strip_isolation(&text.resolve(cx))
 }
 
+/// `amount` in `currency` as the request's language writes money (spec 108
+/// FR-12): "US$1,234.50", "1234,50 US$". A currency that cannot be
+/// formatted shows a translated "amount unavailable" and is logged; a
+/// figure is never guessed.
+pub fn money(cx: &Cx, currency: &str, amount: rust_decimal::Decimal) -> String {
+    use web_ui_common::l10n::money::{MoneyStyle, format_money};
+    format_money(active(cx), currency, amount, MoneyStyle::Item).unwrap_or_else(|error| {
+        tracing::error!(currency, %error, "amount could not be formatted");
+        strip_isolation(&t!(money_unavailable).resolve(cx))
+    })
+}
+
 /// A context in `code` (`"en"`, `"es"`, `"fr"`; anything else is English),
 /// for rendering in unit tests.
 #[cfg(test)]

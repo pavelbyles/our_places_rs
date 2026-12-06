@@ -74,16 +74,30 @@ pub async fn update_booking_with_auth(
     req: &UpdatedBookingRequest,
     user_jwt: Option<&str>,
 ) -> Result<BookingResponse> {
-    let api_url = booking_api_url();
-    let url = format!("{}/api/v1/bookings/{}", api_url, id);
+    update_booking_with_auth_at(
+        get_client(),
+        &booking_api_url(),
+        &booking_api_audience(),
+        id,
+        req,
+        user_jwt,
+    )
+    .await
+}
 
-    let request = get_client()
-        .user_request(
-            reqwest::Method::PATCH,
-            &url,
-            &booking_api_audience(),
-            user_jwt,
-        )
+/// Changes a booking against an explicit `booking_api` base URL.
+pub async fn update_booking_with_auth_at(
+    client: &crate::http_client::AuthenticatedClient,
+    api_url: &str,
+    audience: &str,
+    id: Uuid,
+    req: &UpdatedBookingRequest,
+    user_jwt: Option<&str>,
+) -> Result<BookingResponse> {
+    let url = format!("{}/api/v1/bookings/{}", api_url.trim_end_matches('/'), id);
+
+    let request = client
+        .user_request(reqwest::Method::PATCH, &url, audience, user_jwt)
         .await?
         .json(req);
 

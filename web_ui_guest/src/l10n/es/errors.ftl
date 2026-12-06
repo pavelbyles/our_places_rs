@@ -28,3 +28,4 @@ promo_dates_not_eligible = Ese código promocional no se puede usar en estas fec
 promo_min_value = Esta reserva no alcanza el importe mínimo de ese código promocional.
 promo_usage_limit = Ese código promocional ha alcanzado su límite de usos.
 promo_guest_limit = Ya has usado ese código promocional el número máximo de veces.
+money_unavailable = Importe no disponible
