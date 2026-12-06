@@ -359,12 +359,18 @@ Every task in this phase also has to:
     - The enquiry topic prefill ("I'd like to arrange: …") is in the guest's language.
     - The request pages call `booking_requests` through the global client, so they are covered by component tests (fr list, es enquiry form) rather than router tests.
 
-- [ ] **Task 17: Policy pages and the official-English notice (FR-15)**
+- [x] **Task 17: Policy pages and the official-English notice (FR-15)**
   - **Scope:** S
   - **Files Touched:** `pages/policies.rs`, `.ftl` × 3
-  - **Acceptance Criteria:** [ ] `es` and `fr` show the notice linking to `/en/<same page>`; `en` does not. [ ] The policy text is translated.
+  - **Acceptance Criteria:** [x] `es` and `fr` show the notice linking to `/en/<same page>`; `en` does not. [x] The policy text is translated.
   - **Verification Command:** `cargo test -p web_ui_guest policies`
   - **Dependencies:** Task 8
+  - **As built:**
+    - Routes moved to `/{locale}/terms`, `/cancellation-policy`, `/privacy-policy` and `/house-rules`. Titles still come from `titles::metadata` until Task 20.
+    - A `Policy` enum holds each page's path and Fluent texts (`pages/policies.ftl`). The placeholder text and the draft notice are translated as well.
+    - es and fr show `data-testid="policy-official-english"`, linking with `hreflang="en"` to `localized("/en", path)`. The path table is marked `// l10n-allow`.
+    - `page_titles_tests` now compares without whitespace, because rustfmt wraps the long `#[page(…)]` attribute.
+    - The sitemap still lists the unprefixed URLs (they redirect); Task 20 fixes this.
 
 ### Phase 4: Shell, Switcher, SEO
 

@@ -7,10 +7,14 @@ use super::titles;
 const PAGES: [(&str, &str, &str); 8] = [
     ("listings.rs", "/{locale}/listings", "LISTINGS"),
     ("about.rs", "/{locale}/about", "ABOUT"),
-    ("policies.rs", "/terms", "TERMS"),
-    ("policies.rs", "/cancellation-policy", "CANCELLATION"),
-    ("policies.rs", "/privacy-policy", "PRIVACY"),
-    ("policies.rs", "/house-rules", "HOUSE_RULES"),
+    ("policies.rs", "/{locale}/terms", "TERMS"),
+    (
+        "policies.rs",
+        "/{locale}/cancellation-policy",
+        "CANCELLATION",
+    ),
+    ("policies.rs", "/{locale}/privacy-policy", "PRIVACY"),
+    ("policies.rs", "/{locale}/house-rules", "HOUSE_RULES"),
     ("auth.rs", "/{locale}/login", "SIGN_IN"),
     ("register.rs", "/{locale}/register", "REGISTER"),
 ];
@@ -37,6 +41,11 @@ fn page_titles_attach_each_title_to_its_page() {
     for (file, path, constant) in PAGES {
         let src = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
         let expected = format!(r#"#[page("{path}", with(titles::metadata(titles::{constant})))]"#);
-        assert!(src.contains(&expected), "{file} lacks {expected}");
+        // rustfmt may wrap a long attribute; compare without whitespace.
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let found = squash(&src)
+            .replace(",)]", ")]")
+            .contains(&squash(&expected));
+        assert!(found, "{file} lacks {expected}");
     }
 }
