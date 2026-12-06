@@ -43,6 +43,7 @@ High-performance, full-stack short-term property rental platform for luxury vill
 - **Two-Way Direct Messaging**: Built-in messaging thread between guest and host linked directly to specific reservation codes.
 - **Verified Stay Reviews**: Submit post-stay reviews, ratings, and feedback via secure, single-use, 15-day invitation tokens issued upon stay completion.
 - **Self-Service Account & Security**: Guest registration, login, profile management, email verification, password reset flows, and account deactivation.
+- **English, Spanish & French**: Every guest page is available under `/en`, `/es` and `/fr`, with dates, money (`US$`, `J$`), ratings and calendars formatted for the reader's language. Pick a language from the header switcher; signed-in guests have it saved to their profile and are offered it on any other-language page. Unprefixed links (emails, bookmarks) redirect to the guest's language. The admin portal stays English.
 
 #### 💼 Host & Administrator Experience ([`web_ui_admin`](web_ui_admin))
 - **Executive Operations Dashboard**: High-level KPI monitoring, real-time booking statistics, and operational health summaries.
@@ -287,7 +288,7 @@ Identity management, JWT authentication, user lifecycle, and session tracking:
 | `GET` | `/api/v1/users` | List all registered users with pagination and filtering |
 | `POST` | `/api/v1/users` | Register a new user account |
 | `GET` | `/api/v1/users/user/{email}` | Retrieve user profile by email address |
-| `PATCH` | `/api/v1/users/user/{id}` | Update user profile information |
+| `PATCH` | `/api/v1/users/user/{id}` | Update user profile information, including `preferred_locale` (`en`, `es` or `fr`) |
 | `DELETE` | `/api/v1/users/user/{id}` | Soft-delete a user account |
 | `POST` | `/api/v1/users/user/{id}/restore` | Restore a soft-deleted user account |
 | `DELETE` | `/api/v1/users/user/{id}/hard` | Permanently purge a user record from the database |

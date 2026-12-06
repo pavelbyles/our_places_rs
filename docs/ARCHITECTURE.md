@@ -90,8 +90,8 @@ Dependency rules:
 | **`app_api/image_worker/`** | bin | Pub/Sub push handler: resizes uploads into 640/1024/1920 px WebP and records them in `listing_image`. | `db_core`, `common` |
 | **`app_api/email_worker/`** | bin | Pub/Sub push handler: loads an `email_outbox` row, renders its template, sends over SMTP (logs instead when no SMTP is configured). | `db_core`, `common` |
 | **`web_client/`** | lib | UI-free API client, typed sessions, route guards, short-lived HS256 user JWTs. Adds the service account's Google ID token to every API call. | `common` |
-| **`web_ui_common/`** | lib | Shared Topcoat components (DaisyUI v5 / Tailwind v4), theme tokens, guest and admin shells, security headers (CSP), asset bundler used by the Docker builds. | `web_client`, `common` |
-| **`web_ui_guest/`** | bin | Guest portal: home, search, listing detail, checkout, bookings, change requests, messages, documents, reviews, profile, policy pages. | `web_ui_common`, `web_client`, `common` |
+| **`web_ui_common/`** | lib | Shared Topcoat components (DaisyUI v5 / Tailwind v4), theme tokens, guest and admin shells, security headers (CSP), asset bundler used by the Docker builds. `l10n`: locale-aware money, dates and API error text, plus the shared Fluent catalogs. | `web_client`, `common` |
+| **`web_ui_guest/`** | bin | Guest portal in English, Spanish and French (every page under `/{locale}`): home, search, listing detail, checkout, bookings, change requests, messages, documents, reviews, profile, policy pages. | `web_ui_common`, `web_client`, `common` |
 | **`web_ui_admin/`** | bin | Admin and host portal: dashboard, listings and photos, add-on catalogue and listing add-ons, pricing, bookings, inbox and message threads, message templates, users, payouts, promo codes, exchange rates. | `web_ui_common`, `web_client`, `common` |
 
 ### 3.1. Module layout of the largest modules
@@ -362,6 +362,17 @@ One trace follows a request from the browser through the portal, the APIs and th
 - **Async hops:** email events carry the trace context as Pub/Sub attributes. Image uploads carry it as `x-goog-meta-traceparent` object metadata, required by the signed URL and delivered in the GCS notification.
 - **Logs:** each Cloud Logging entry gets `logging.googleapis.com/trace` and `spanId`, so one filter shows every service's logs for a request.
 - **Export:** with `TRACE_EXPORTER=gcp`, spans go to Cloud Trace over OTLP (`telemetry.googleapis.com`), sampled by `TRACE_SAMPLE_RATIO`. Configuration and IAM are in [ENVIRONMENT.md §4](ENVIRONMENT.md).
+
+### 4.7. Languages (#108)
+
+The guest portal speaks English, Spanish and French; the admin portal, emails and tax documents stay English. Full design: [spec 108](specs/spec-108-feat-i18n-support.md).
+
+- **Routing.** Every guest page sits under the `/{locale}` layout and layer (`web_ui_guest::l10n`); an unsupported prefix is a 404. Only action endpoints (`/currency/*`, `/language/*`, `/logout`), `robots.txt`, `sitemap.xml` and the `.ics` feeds stay unprefixed. A unit test scans the sources and fails on any unprefixed internal URL (`// l10n-allow` marks the exceptions).
+- **Entry redirect.** `web_ui_guest::entry::EntryRedirect` turns a 404 on an unprefixed `GET`/`HEAD` into a `302` to `/{locale}{path}`. The locale is the signed-in guest's `users.preferred_locale`, else the `op_locale` cookie, else `Accept-Language`, else `en`. The profile is fetched only when there is no valid cookie, since the cookie mirrors the profile.
+- **Choosing a language.** The header switcher posts to `POST /language/{code}` (a POST, so Topcoat's origin policy refuses cross-site switches). It sets `op_locale` (1 year), saves `preferred_locale` for a signed-in guest, and returns to the same page under the new prefix. A signed-in guest on a page in another language than their saved one sees a dismissible offer.
+- **Formatting.** `web_ui_common::l10n` formats `Decimal` money with locale symbols (`US$1,234.50`, `1 234,50 $US`, `J$` for JMD), dates via ICU, and API error codes as translated text.
+- **Catalogs.** Fluent `.ftl` files in `web_ui_common/src/l10n/{en,es,fr}` (shared) and `web_ui_guest/src/l10n/{en,es,fr}` (pages). CI runs `topcoat l10n check` on both portals, so a key missing from any language fails the build.
+- **SEO.** The sitemap lists each page once per language; canonicals are the prefixed URL; private pages are disallowed and `noindex` in every language.
 
 ## 5. Security
 
