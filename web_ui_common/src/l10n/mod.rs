@@ -13,6 +13,8 @@ use topcoat::{
     router::{Body, LayerFuture, Next, Path},
 };
 
+/// Dates and calendar labels in the locale's format (spec 108 FR-11).
+pub mod fmt;
 /// Money in the locale's format, from `Decimal` (spec 108 FR-12).
 pub mod money;
 

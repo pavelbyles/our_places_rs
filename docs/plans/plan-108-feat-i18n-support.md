@@ -135,13 +135,14 @@ Tasks 9–17 depend only on T6, T7 and T8 (T11 also needs T4; T16b follows T16a)
   - **Verification Command:** `cargo test -p web_ui_common money`
   - **Dependencies:** Task 5
 
-- [ ] **Task 7: Locale date formatting and calendar tables**
+- [x] **Task 7: Locale date formatting and calendar tables**
   - **Scope:** S
   - **Description:** Write `web_ui_common/src/l10n/fmt.rs`, which converts `chrono` values to `topcoat::l10n::DateTime` with a date or date-time style, and falls back to ISO with a `warn!` on rejection. Add the Fluent keys `cal_month-1…12`, `cal_weekday_short-0…6` and `cal_caption` to the `common.ftl` files; `$year` is passed as a string.
   - **Files Touched:** `web_ui_common/src/l10n/fmt.rs`, `web_ui_common/src/l10n/{en,es,fr}/calendar.ftl`
+  - **As built:** `date`, `date_time`, `stay_date` (Fluent weekday abbreviation + CLDR medium date, which replaces `%a %-d %b %Y`), `month_caption` and `weekday_short` all take a `SupportedLocale`; callers pass `active_or_en(cx)`.
   - **Acceptance Criteria:**
-    - [ ] A pinned date renders correctly in all 3 locales (long, medium and full styles).
-    - [ ] `cal_caption` renders `December 2026`, `diciembre de 2026` and `décembre 2026`, with the year never grouped.
+    - [x] A pinned date renders correctly in all 3 locales (long, medium and full styles).
+    - [x] `cal_caption` renders `December 2026`, `diciembre de 2026` and `décembre 2026`, with the year never grouped.
   - **Verification Command:** `cargo test -p web_ui_common fmt`
   - **Dependencies:** Task 5
 
