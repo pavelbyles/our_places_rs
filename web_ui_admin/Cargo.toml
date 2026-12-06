@@ -12,7 +12,7 @@ name = "web_ui_admin"
 path = "src/main.rs"
 
 [dependencies]
-topcoat = { workspace = true, features = ["htmx", "tailwind", "session"] }
+topcoat = { workspace = true, features = ["htmx", "tailwind", "session", "l10n"] }
 web_client = { workspace = true }
 web_ui_common = { workspace = true }
 common = { workspace = true }

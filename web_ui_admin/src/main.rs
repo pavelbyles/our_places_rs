@@ -2,12 +2,14 @@
 
 use std::env;
 
+use common::locale::SupportedLocale;
 use tokio::net::TcpListener;
 use topcoat::asset::{AssetBundle, RouterBuilderAssetExt};
 use topcoat::cookie::CookieLayer;
 use topcoat::router::{Router, RouterBuilderDiscoverExt};
 use topcoat::session::{SessionTokenStore, cookie::CookieTokenStore};
 use web_client::{TopcoatApiClient, jwt::ServiceJwt};
+use web_ui_common::l10n::PinLocale;
 use web_ui_common::map_config::MapConfig;
 use web_ui_common::security_headers::SecurityHeaders;
 
@@ -48,6 +50,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let builder = Router::builder()
         .discover()
         .layer(CookieLayer::new())
+        // The admin portal is not translated (spec 108 FR-18): shared
+        // components that call `t!` always render English here.
+        .layer(PinLocale::new(SupportedLocale::En))
         .with(sessions)
         .with(TopcoatApiClient::from_env())
         .with(service_jwt);

@@ -12,7 +12,7 @@ name = "topcoat_bundler"
 path = "src/bin/topcoat_bundler.rs"
 
 [dependencies]
-topcoat = { workspace = true, features = ["htmx", "tailwind", "session", "ui", "icon-iconify", "font-fontsource", "asset"] }
+topcoat = { workspace = true, features = ["htmx", "tailwind", "session", "ui", "icon-iconify", "font-fontsource", "asset", "l10n-fluent", "l10n-datetime"] }
 web_client = { workspace = true }
 common = { workspace = true }
 tracing = { workspace = true }

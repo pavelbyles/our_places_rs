@@ -36,6 +36,9 @@ pub mod guard;
 /// and API calls into one trace.
 pub mod request_tracing;
 
+/// Localization: the shared Fluent catalog, the active locale and
+/// locale-prefixed paths (spec 108).
+pub mod l10n;
 /// The guest portal's public origin and SEO switches (`GUEST_PORTAL_URL`,
 /// `SEO_INDEXABLE`, `SEO_TWITTER_SITE`), read once at startup.
 pub mod site_config;

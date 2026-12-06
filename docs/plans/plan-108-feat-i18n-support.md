@@ -103,7 +103,7 @@ Tasks 9–17 depend only on T6, T7 and T8 (T11 also needs T4; T16b follows T16a)
 
 ### Phase 2: UI Localization Infrastructure
 
-- [ ] **Task 5: `web_ui_common::l10n` core and admin locale pin**
+- [x] **Task 5: `web_ui_common::l10n` core and admin locale pin**
   - **Scope:** M
   - **Description:** Enable the `l10n-fluent` and `l10n-datetime` features, following the Task 1 findings. Create `web_ui_common/src/l10n/mod.rs` with:
     - the `messages!(pub "./l10n/{locale}/**/*.ftl")` call, with seed `common.ftl` files for `en`, `es` and `fr`;
@@ -117,9 +117,9 @@ Tasks 9–17 depend only on T6, T7 and T8 (T11 also needs T4; T16b follows T16a)
     Add a root layer in `web_ui_admin` that pins `locale!("en")`.
   - **Files Touched:** `web_ui_common/Cargo.toml`, `web_ui_common/src/{lib.rs,l10n/mod.rs}`, `web_ui_common/src/l10n/{en,es,fr}/common.ftl`, `web_ui_admin/Cargo.toml`, `web_ui_admin/src/<root layer>.rs`
   - **Acceptance Criteria:**
-    - [ ] `swap_locale_prefix` preserves the query string, replaces another locale's prefix, prefixes an unprefixed path, and handles `/`.
-    - [ ] `to_topcoat` succeeds for every `SupportedLocale`.
-    - [ ] The admin smoke test renders `lang="en"`.
+    - [x] `swap_locale_prefix` preserves the query string, replaces another locale's prefix, prefixes an unprefixed path, and handles `/`.
+    - [x] `to_topcoat` succeeds for every `SupportedLocale`.
+    - [x] ~~The admin smoke test renders `lang="en"`.~~ The admin shell already hard-codes `lang="en"`. Instead, `PinLocale` is registered in admin `main.rs`, and a router-level test proves the layer sets the locale every page sees (`web_ui_common/tests/l10n.rs`). The full admin rendering check stays in Task 21.
   - **Verification Command:** `cargo test -p web_ui_common l10n && cargo test -p web_ui_admin`
   - **Dependencies:** Tasks 1 and 2
 

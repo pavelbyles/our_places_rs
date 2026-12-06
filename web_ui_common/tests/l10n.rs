@@ -1,0 +1,137 @@
+//! Spec 108: the shared localization helpers in `web_ui_common::l10n`.
+
+use common::locale::SupportedLocale::{self, En, Es, Fr};
+use tokio::net::TcpListener;
+use topcoat::context::Cx;
+use topcoat::l10n::locale;
+use topcoat::router::{Router, page};
+use topcoat::view::{View, view};
+use web_ui_common::l10n::{
+    PinLocale, active_or_en, localized, plain, strip_isolation, swap_locale_prefix, t, to_topcoat,
+};
+
+#[test]
+fn every_supported_locale_converts_to_its_topcoat_locale() {
+    for supported in SupportedLocale::ALL {
+        assert_eq!(to_topcoat(supported).to_string(), supported.code());
+    }
+}
+
+#[test]
+fn the_active_locale_falls_back_to_english() {
+    assert_eq!(active_or_en(&Cx::new()), En, "no locale in the context");
+    assert_eq!(active_or_en(&Cx::new().with(locale!("fr"))), Fr);
+    assert_eq!(active_or_en(&Cx::new().with(locale!("es"))), Es);
+    assert_eq!(
+        active_or_en(&Cx::new().with(locale!("de"))),
+        En,
+        "an unsupported locale"
+    );
+}
+
+#[test]
+fn paths_are_joined_under_a_locale_prefix() {
+    assert_eq!(localized("/es", "/"), "/es");
+    assert_eq!(localized("/es", ""), "/es");
+    assert_eq!(localized("/es", "/listings"), "/es/listings");
+    assert_eq!(
+        localized("/fr", "/listings/villa?check_in=2030-01-01"),
+        "/fr/listings/villa?check_in=2030-01-01"
+    );
+    assert_eq!(localized("/fr", "?page=2"), "/fr?page=2");
+}
+
+#[test]
+fn the_locale_prefix_is_swapped_and_the_query_kept() {
+    assert_eq!(
+        swap_locale_prefix("/es/listings/villa?a=1&b=2", Fr),
+        "/fr/listings/villa?a=1&b=2"
+    );
+    assert_eq!(swap_locale_prefix("/en", Es), "/es");
+    assert_eq!(swap_locale_prefix("/en/", Es), "/es/");
+    assert_eq!(swap_locale_prefix("/en?x=1", Es), "/es?x=1");
+    assert_eq!(swap_locale_prefix("/", Fr), "/fr");
+    assert_eq!(
+        swap_locale_prefix("/listings", Fr),
+        "/fr/listings",
+        "unprefixed"
+    );
+    assert_eq!(
+        swap_locale_prefix("/fr/about", Fr),
+        "/fr/about",
+        "same locale"
+    );
+    assert_eq!(
+        swap_locale_prefix("/de/x", Es),
+        "/es/de/x",
+        "only supported prefixes are swapped"
+    );
+    assert_eq!(
+        swap_locale_prefix("/english", Es),
+        "/es/english",
+        "a whole segment, not a prefix"
+    );
+    assert_eq!(swap_locale_prefix("/fr#top", En), "/en#top");
+}
+
+#[test]
+fn a_swapped_path_always_stays_on_this_site() {
+    for hostile in [
+        "//evil.example",
+        "/\\evil.example",
+        "https://evil.example",
+        "evil",
+    ] {
+        let swapped = swap_locale_prefix(hostile, Es);
+        assert!(
+            swapped.starts_with("/es/") || swapped == "/es",
+            "{hostile:?} became {swapped:?}"
+        );
+        assert!(!swapped.starts_with("//"), "{swapped:?}");
+    }
+}
+
+#[test]
+fn each_language_is_named_in_itself() {
+    assert_eq!(t!(language_name).resolve_in(&locale!("en")), "English");
+    assert_eq!(t!(language_name).resolve_in(&locale!("es")), "Español");
+    assert_eq!(t!(language_name).resolve_in(&locale!("fr")), "Français");
+}
+
+#[test]
+fn plain_text_has_no_isolation_marks() {
+    let cx = Cx::new().with(locale!("es"));
+    let language = "español";
+    let raw = t!(locale_offer, language).resolve(&cx);
+    assert!(
+        raw.contains('\u{2068}'),
+        "Fluent isolates arguments: {raw:?}"
+    );
+    let text = plain(&cx, t!(locale_offer, language));
+    assert_eq!(text, "Ver esta página en español");
+    assert_eq!(strip_isolation("a\u{2068}b\u{2069}c"), "abc");
+}
+
+#[page("/probe")]
+async fn probe(cx: &Cx) -> topcoat::Result<impl View> {
+    Ok(view! { (active_or_en(cx).code()) "|" (t!(language_name)) })
+}
+
+#[tokio::test]
+async fn the_pin_layer_sets_the_locale_for_every_page() -> Result<(), Box<dyn std::error::Error>> {
+    let router = Router::builder()
+        .page(probe)
+        .layer(PinLocale::new(Fr))
+        .build();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = topcoat::serve(listener, router).await;
+    });
+    let body = reqwest::get(format!("http://{addr}/probe"))
+        .await?
+        .text()
+        .await?;
+    assert_eq!(body, "fr|Français");
+    Ok(())
+}

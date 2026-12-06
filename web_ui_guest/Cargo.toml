@@ -12,7 +12,7 @@ name = "web_ui_guest"
 path = "src/main.rs"
 
 [dependencies]
-topcoat = { workspace = true, features = ["htmx", "tailwind", "session", "sitemap"] }
+topcoat = { workspace = true, features = ["htmx", "tailwind", "session", "sitemap", "l10n-fluent", "l10n-datetime"] }
 web_client = { workspace = true }
 web_ui_common = { workspace = true }
 common = { workspace = true }
