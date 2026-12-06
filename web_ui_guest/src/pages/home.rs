@@ -29,7 +29,7 @@ async fn home_search_form(
             action=(path(cx, "/listings"))
             role="search"
             aria-label=(plain(cx, t!(home_search_label)))
-            class="absolute inset-x-4 bottom-4 grid items-center divide-divider rounded-[var(--radius-surface,16px)] bg-card shadow-xs md:inset-x-8 md:bottom-8 md:grid-cols-[2fr_1fr_1fr_1fr_auto] md:divide-x"
+            class="absolute inset-x-4 bottom-4 grid items-center divide-divider rounded-[var(--radius-surface,16px)] bg-card shadow-xs md:inset-x-8 md:bottom-8 md:grid-cols-[minmax(0,2fr)_minmax(9.5rem,1fr)_minmax(9.5rem,1fr)_minmax(7.5rem,0.7fr)] lg:grid-cols-[minmax(0,2fr)_minmax(9.5rem,1fr)_minmax(9.5rem,1fr)_minmax(7.5rem,0.7fr)_auto] md:divide-x"
         >
             if let Some(currency) = currency {
                 <input type="hidden" name="currency" value=(currency) />
@@ -76,10 +76,12 @@ async fn home_search_form(
                     class=(input)
                 />
             </label>
-            <div class="p-2">
+            // Its own row on tablets, so the fields keep their width in
+            // every language; beside them from `lg`.
+            <div class="p-2 md:col-span-4 lg:col-span-1">
                 <button
                     type="submit"
-                    class="h-11 w-full rounded-[var(--radius-control,10px)] bg-primary px-6 text-[15px] font-medium text-primary-foreground"
+                    class="h-11 w-full rounded-[var(--radius-control,10px)] bg-primary px-6 text-[15px] font-medium whitespace-nowrap text-primary-foreground"
                 >
                     (t!(home_search_submit))
                 </button>
