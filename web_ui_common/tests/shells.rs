@@ -405,3 +405,21 @@ mod locale_offer {
         assert!(!plain.contains("locale-offer"), "{plain}");
     }
 }
+
+/// Spec 108 FR-18: the admin portal stays English. Its chrome uses shared
+/// translated components; with the admin's pinned `en` or no locale at all,
+/// they show English text, never a bare Fluent key or isolation marks.
+#[tokio::test]
+async fn admin_chrome_is_english_with_no_message_keys() {
+    for cx in [&in_locale(SupportedLocale::En), &Cx::new()] {
+        let out = html(
+            view! { admin_chrome(shell: admin(Some(AdminRole::Admin))) },
+            cx,
+        )
+        .await;
+        assert!(out.contains("Switch to"), "{out}");
+        for leak in ["client_theme_", "shell_", "{ $", "\u{2068}", "\u{2069}"] {
+            assert!(!out.contains(leak), "{leak:?} leaked: {out}");
+        }
+    }
+}

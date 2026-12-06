@@ -14,7 +14,7 @@ use crate::support::{display_currency, nav_user};
 
 /// Wraps every page in the guest shell (full document, or just the page
 /// for HTMX partial requests).
-#[layout("/")]
+#[layout("/{locale}")]
 pub async fn guest_layout(
     cx: &Cx,
     /// The page being wrapped.

@@ -106,8 +106,9 @@ pub fn strip_isolation(text: &str) -> String {
 /// places the isolation marks do not belong: `<title>`, `<meta>` content
 /// and attribute values such as `aria-label`, `title` or `placeholder`.
 /// Text nodes in a view keep the marks and render the translation directly.
+/// Outside any locale (spec 108 FR-18) it is English, never the bare key.
 pub fn plain(cx: &Cx, translation: Translation) -> String {
-    strip_isolation(&translation.resolve(cx))
+    strip_isolation(&translation.resolve_in(&to_topcoat(active_or_en(cx))))
 }
 
 /// A layer that sets one locale for every request, for a portal that is not

@@ -394,10 +394,6 @@ const GUEST_SEGMENTS: [&str; 15] = [
     "b",
 ];
 
-/// Files not yet localized. Each page-group task removes its files; Task 21
-/// empties the list (spec 108 plan, "the scan test ratchets").
-const NOT_YET_LOCALIZED: &[&str] = &[];
-
 /// Guest-facing `web_ui_common` files the scan also covers.
 const COMMON_GUEST_FILES: [&str; 10] = [
     "shell_guest.rs",
@@ -533,28 +529,18 @@ fn scanned_files() -> Vec<(String, PathBuf)> {
 
 #[test]
 fn no_unprefixed_internal_urls() {
-    let mut offenders = Vec::new();
-    let mut cleared = Vec::new();
-    for (name, path) in scanned_files() {
-        let found = unprefixed_urls(&production_source(&path));
-        match (NOT_YET_LOCALIZED.contains(&name.as_str()), found.is_empty()) {
-            (false, false) => offenders.extend(
-                found
-                    .into_iter()
-                    .map(|(n, line)| format!("{name}:{n}: {line}")),
-            ),
-            (true, true) => cleared.push(name),
-            _ => {}
-        }
-    }
+    let offenders: Vec<String> = scanned_files()
+        .into_iter()
+        .flat_map(|(name, path)| {
+            unprefixed_urls(&production_source(&path))
+                .into_iter()
+                .map(move |(n, line)| format!("{name}:{n}: {line}"))
+        })
+        .collect();
     assert!(
         offenders.is_empty(),
         "guest URLs must carry the locale prefix (use href!(…, locale: …) or l10n::path):\n{}",
         offenders.join("\n")
-    );
-    assert!(
-        cleared.is_empty(),
-        "localized now; remove from NOT_YET_LOCALIZED: {cleared:?}"
     );
 }
 
@@ -620,6 +606,33 @@ fn unprefixed_routes_are_not_locale_shaped() {
         })
         .collect();
     assert!(shaped.is_empty(), "{shaped:?}");
+}
+
+/// Every guest page is served only under `/{locale}`, except the FR-4
+/// endpoints that act and redirect, and the machine-read files.
+#[test]
+fn every_page_is_under_the_locale_prefix() {
+    const UNPREFIXED: [&str; 7] = [
+        "/logout",
+        "/currency/{code}",
+        "/language/{code}",
+        "/language/offer/dismiss",
+        "/robots.txt",
+        "/sitemap.xml",
+        "/listings/{slug}/calendar.ics",
+    ];
+    let stray: Vec<String> = route_paths()
+        .into_iter()
+        .filter(|p| !p.starts_with("/{locale}") && !UNPREFIXED.contains(&p.as_str()))
+        .collect();
+    assert!(stray.is_empty(), "pages outside /{{locale}}: {stray:?}");
+}
+
+/// The guest shell wraps only localized pages.
+#[test]
+fn the_layout_is_under_the_locale_prefix() {
+    let source = production_source(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/layout.rs"));
+    assert!(source.contains(r#"#[layout("/{locale}")]"#), "{source}");
 }
 
 // ---- Spec 108 FR-10: the stored language preference (Task 11) ----

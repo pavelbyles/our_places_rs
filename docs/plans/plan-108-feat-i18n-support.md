@@ -444,13 +444,21 @@ Every task in this phase also has to:
 
 ### Phase 5: Close-out
 
-- [ ] **Task 21: Move the layout to `/{locale}`, remove the scan allowlist, run admin regression**
+- [x] **Task 21: Move the layout to `/{locale}`, remove the scan allowlist, run admin regression**
   - **Scope:** S
   - **Description:** Change the layout to `#[layout("/{locale}")]`. Delete the `no_unprefixed_internal_urls` allowlist, keeping only the FR-4 endpoints and `#main`. Check that no admin page shows a `key(args)` placeholder.
   - **Files Touched:** `web_ui_guest/src/layout.rs`, `web_ui_guest/src/l10n_tests.rs`, `web_ui_admin` smoke test
-  - **Acceptance Criteria:** [ ] The scan has no allowlisted files. [ ] Every guest page is served only under `/{en,es,fr}`. [ ] The admin portal renders English with no placeholders.
+  - **Acceptance Criteria:** [x] The scan has no allowlisted files. [x] Every guest page is served only under `/{en,es,fr}`. [x] The admin portal renders English with no placeholders.
   - **Verification Command:** `cargo test -p web_client -p web_ui_common -p web_ui_guest -p web_ui_admin`
   - **Dependencies:** Tasks 18, 19 and 20
+  - **As built:**
+    - `#[layout("/{locale}")]`. Topcoat applies layouts only to pages under their path, and never to 404s, so only the unprefixed redirect endpoints lose a shell they never rendered.
+    - The `NOT_YET_LOCALIZED` ratchet is deleted. The scan has no file allowlist; per-line `// l10n-allow` marks the deliberate exceptions.
+    - New tests:
+      - `every_page_is_under_the_locale_prefix`: every route is `/{locale}…` except the FR-4 endpoints, robots, sitemap and `.ics`;
+      - `the_layout_is_under_the_locale_prefix`;
+      - `admin_chrome_is_english_with_no_message_keys`: pinned `en`, and a context with no locale.
+    - Fix: `l10n::plain` resolved through the context and showed the bare key with no locale. It now resolves in `active_or_en` (FR-18).
 
 - [ ] **Task 22: CI check, Playwright per-locale coverage, perf audit and release gate**
   - **Scope:** M
