@@ -6608,7 +6608,10 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "common",
+ "fixed_decimal",
  "form_urlencoded",
+ "icu_decimal",
+ "icu_locale_core",
  "reqwest",
  "rust_decimal",
  "rust_decimal_macros",

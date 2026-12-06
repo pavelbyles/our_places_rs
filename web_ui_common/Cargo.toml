@@ -23,6 +23,11 @@ topcoat-asset = { workspace = true }
 form_urlencoded = "1"
 thiserror = { workspace = true }
 serde_json = { workspace = true }
+# Locale money formatting (spec 108 FR-12). Pinned to the versions
+# topcoat-l10n uses, so the CLDR data is linked once.
+icu_decimal = "2.4"
+fixed_decimal = "0.7"
+icu_locale_core = "2"
 
 [build-dependencies]
 topcoat = { version = "0.12.1", default-features = false, features = [

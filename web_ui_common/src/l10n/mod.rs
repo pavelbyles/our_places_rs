@@ -13,6 +13,9 @@ use topcoat::{
     router::{Body, LayerFuture, Next, Path},
 };
 
+/// Money in the locale's format, from `Decimal` (spec 108 FR-12).
+pub mod money;
+
 topcoat::l10n::fluent::messages!(pub "./{locale}/**/*.ftl");
 
 /// The Topcoat locale for `supported`. Built from literals, so it cannot

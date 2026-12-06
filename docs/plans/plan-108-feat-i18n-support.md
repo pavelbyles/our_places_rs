@@ -123,15 +123,15 @@ Tasks 9–17 depend only on T6, T7 and T8 (T11 also needs T4; T16b follows T16a)
   - **Verification Command:** `cargo test -p web_ui_common l10n && cargo test -p web_ui_admin`
   - **Dependencies:** Tasks 1 and 2
 
-- [ ] **Task 6: `Decimal`-exact locale money formatter**
+- [x] **Task 6: `Decimal`-exact locale money formatter**
   - **Scope:** S
   - **Description:** Write `web_ui_common/src/l10n/money.rs`: `format_money(locale, currency, Decimal, MoneyStyle::{Item, Headline})`. It rounds with `round_dp`, converts to `fixed_decimal::Decimal` through the string, formats with a cached `icu_decimal::DecimalFormatter` per locale, and places the symbol from the per-locale table. **Before pinning the table**, verify every symbol against the CLDR data shipped with the pinned `icu_*` version, and amend the spec's FR-12 table if any cell differs. Add a lint test that no `.ftl` file wraps a money variable in `NUMBER()`.
   - **Files Touched:** `web_ui_common/src/l10n/money.rs`, `web_ui_common/src/l10n/mod.rs`
   - **Acceptance Criteria:**
-    - [ ] Every FR-12 cell is pinned, plus negative, zero, `0.005` rounding, `Headline`, `es` 4- vs 5-digit grouping, and the U+202F/U+00A0 code points.
-    - [ ] No locale or currency produces a bare `$`.
-    - [ ] Value invariance: stripping symbols and separators gives back the `Decimal`'s digits.
-    - [ ] No `f32`/`f64` in the file (`! rg "f(32|64)" web_ui_common/src/l10n/money.rs`).
+    - [x] Every FR-12 cell is pinned, plus negative, zero, `0.005` rounding, `Headline`, `es` 4- vs 5-digit grouping, and the U+202F/U+00A0 code points.
+    - [x] No locale or currency produces a bare `$`.
+    - [x] Value invariance: stripping symbols and separators gives back the `Decimal`'s digits.
+    - [x] No `f32`/`f64` in the file (`! rg "f(32|64)" web_ui_common/src/l10n/money.rs`).
   - **Verification Command:** `cargo test -p web_ui_common money`
   - **Dependencies:** Task 5
 
