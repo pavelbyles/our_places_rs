@@ -20,6 +20,8 @@ pub mod documents;
 pub mod enquiries;
 /// Landing page.
 pub mod home;
+/// Choosing the language.
+pub mod language;
 /// Listing detail, quote and calendar fragments.
 pub mod listing_detail;
 /// Listing search.

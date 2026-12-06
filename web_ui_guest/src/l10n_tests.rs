@@ -224,7 +224,7 @@ async fn unprefixed_gets_redirect_by_cookie_then_browser() -> Result<(), Box<dyn
 pub(crate) const SESSION_TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
 /// A verified guest account whose saved language is `saved`.
-fn user(id: uuid::Uuid, saved: Option<&str>) -> common::models::UserResponse {
+pub(crate) fn user(id: uuid::Uuid, saved: Option<&str>) -> common::models::UserResponse {
     let now = chrono::Utc::now();
     common::models::UserResponse {
         id,
@@ -396,7 +396,7 @@ const GUEST_SEGMENTS: [&str; 15] = [
 
 /// Files not yet localized. Each page-group task removes its files; Task 21
 /// empties the list (spec 108 plan, "the scan test ratchets").
-const NOT_YET_LOCALIZED: &[&str] = &["src/seo/mod.rs", "web_ui_common/src/shell_guest.rs"];
+const NOT_YET_LOCALIZED: &[&str] = &["src/seo/mod.rs"];
 
 /// Guest-facing `web_ui_common` files the scan also covers.
 const COMMON_GUEST_FILES: [&str; 10] = [
@@ -488,9 +488,13 @@ fn unprefixed_urls(source: &str) -> Vec<(usize, String)> {
         })
         .filter(|(_, line)| {
             line.match_indices("\"/").any(|(at, _)| {
-                // `path(cx, "/listings")` is how a guest URL gets its prefix.
+                // `path(cx, "/listings")` is how a guest URL gets its prefix;
+                // the shell's `shell.href("/listings")` does the same.
                 let before = &line[..at];
-                if before.ends_with("path(cx, ") || before.ends_with("path(cx, &format!(") {
+                if before.ends_with("path(cx, ")
+                    || before.ends_with("path(cx, &format!(")
+                    || before.ends_with("shell.href(")
+                {
                     return false;
                 }
                 let rest = &line[at + 2..];

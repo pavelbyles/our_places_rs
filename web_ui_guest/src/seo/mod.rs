@@ -9,7 +9,7 @@ use common::models::ListingResponse;
 use topcoat::context::BaseUrl;
 use topcoat::router::content::sitemap::{Sitemap, SitemapUrl};
 use web_client::TopcoatApiClient;
-use web_ui_common::shell_guest::POLICY_LINKS;
+use web_ui_common::shell_guest::POLICY_PATHS;
 
 /// The listing's `VacationRental` structured data.
 pub mod json_ld;
@@ -222,7 +222,7 @@ pub fn sitemap_for(mut listings: Vec<ListingResponse>) -> Sitemap {
     listings.dedup_by(|a, b| a.slug == b.slug);
     let pages = STATIC_PATHS
         .into_iter()
-        .chain(POLICY_LINKS.iter().map(|(path, _)| *path))
+        .chain(POLICY_PATHS)
         .map(SitemapUrl::new);
     let listings = listings.into_iter().map(|listing| {
         let url = SitemapUrl::new(format!("/listings/{}", listing.slug));

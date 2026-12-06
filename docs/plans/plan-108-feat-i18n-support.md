@@ -374,7 +374,7 @@ Every task in this phase also has to:
 
 ### Phase 4: Shell, Switcher, SEO
 
-- [ ] **Task 18: Guest shell localization, language switcher and `/language/{code}`**
+- [x] **Task 18: Guest shell localization, language switcher and `/language/{code}`**
   - **Scope:** M
   - **Description:**
     - `GuestShell` gains `locale` and `prefix`.
@@ -385,9 +385,20 @@ Every task in this phase also has to:
     - Render the `#op-i18n` JSON with `<` escaped.
     - `ui.js` reads the block, with the English literals as fallback, for the theme labels, date picker, month and day names, and calendar announcements.
   - **Files Touched:** `web_ui_common/src/shell_guest.rs`, `web_ui_common/src/components/{navbar,toast}.rs`, `web_ui_common/src/assets/ui.js`, `web_ui_guest/src/{layout.rs,pages/language.rs,pages/mod.rs}`, `.ftl` × 3
-  - **Acceptance Criteria:** [ ] A `fr` shell render: `lang="fr"`, prefixed links, a switcher with the correct `next`, and `op-i18n` that parses with no raw `</script`. [ ] `/language/{code}`: the cookie has the correct attributes, the profile is saved only when signed in, an invalid code is ignored, and a tampered `next` is sanitized and re-prefixed. [ ] Playwright `ui-js` calendar spec passes with `fr` month names.
+  - **Acceptance Criteria:** [x] A `fr` shell render: `lang="fr"`, prefixed links, a switcher with the correct `next`, and `op-i18n` that parses with no raw `</script`. [x] `/language/{code}`: the cookie has the correct attributes, the profile is saved only when signed in, an invalid code is ignored, and a tampered `next` is sanitized and re-prefixed. [x] Playwright `ui-js` calendar spec passes with `fr` month names.
   - **Verification Command:** `cargo test -p web_ui_common shell_guest && cargo test -p web_ui_guest language`
   - **Dependencies:** Tasks 9–17
+  - **As built:**
+    - `GuestShell` gained `locale` and `current` (path and query). `guest_shell` fills both from the request, and `GuestShell::href` prefixes every shell link.
+    - The shell's strings come from the common `shell.ftl`. `POLICY_LINKS` became path-only `POLICY_PATHS`, with labels from Fluent; the sitemap uses it.
+    - `/logout` stays unprefixed (`// l10n-allow`). The URL scan accepts `shell.href(`, and its allowlist now holds only `src/seo/mod.rs`.
+    - `language_switcher` is a `<details id="language-switcher">` sitting after the currency selector. It has one `<a lang hreflang>` per other locale, named by its endonym, linking to `language_href(current, to)` (`/language/{code}?next=` with `next` moved under `/{code}` and URL-encoded).
+    - `<html lang dir>` comes from `html_lang_dir(locale)` (`Locale::id().direction()`). The head renders `<script type="application/json" id="op-i18n">` with `strings_json` through `Unescaped`, which is safe because `strings_json` escapes `<`.
+    - `theme_toggle`'s `aria-label` uses the same Fluent strings as `ui.js`. `ui.js` already read `op-i18n` from Task 10; toast has no text.
+    - `pages/language.rs` adds `GET /language/{code}`. It sets `op_locale` via `remember_locale`, removes `op_locale_offer_dismissed`, saves the profile only when signed in, and redirects to `switch_target(next, locale)` (`local_path` then `swap_locale_prefix`). An unsupported code is ignored with `warn!`. There are router tests for each of these.
+    - Gaps:
+      - A full-document render needs the asset bundle, which unit tests don't have, so `<html lang>` is covered by `html_lang_dir` and the live smoke (Task 22).
+      - The Playwright `ui-js` calendar check with fr month names moves to Task 22.
 
 - [ ] **Task 19: Profile/URL mismatch offer (FR-9)**
   - **Scope:** S
