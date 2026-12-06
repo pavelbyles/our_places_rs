@@ -100,7 +100,9 @@ pub async fn tax_document_view(
         .collect();
     let row = "flex justify-between gap-4";
     Ok(view! {
+        // Statutory documents stay English in every language (spec 108 FR-14).
         <article
+            lang="en"
             class="tax-document-container space-y-8 rounded-[var(--radius-surface,16px)] border border-border bg-card p-6 text-card-foreground sm:p-10"
         >
             if superseded {

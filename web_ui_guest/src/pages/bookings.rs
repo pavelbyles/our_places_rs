@@ -252,16 +252,14 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
         )
     });
     let status_text = status_label(cx, &status);
-    let receipt_href = format!(
-        "/bookings/{}/documents/{}", // l10n-later
-        b.id,
-        common::tax_document::document_number(
-            common::tax_document::TaxDocumentType::PaymentReceipt,
-            chrono::Datelike::year(&b.date_from),
-            &b.confirmation_code,
-            1,
-        )
+    let receipt = common::tax_document::document_number(
+        common::tax_document::TaxDocumentType::PaymentReceipt,
+        chrono::Datelike::year(&b.date_from),
+        &b.confirmation_code,
+        1,
     );
+    let booking_id = b.id;
+    let receipt_href = path(cx, &format!("/bookings/{booking_id}/documents/{receipt}"));
     let review_href = b
         .review_eligibility
         .as_ref()
@@ -861,6 +859,12 @@ pub async fn cancel_booking(cx: &Cx) -> Result<()> {
     Err(see_other(path(cx, "/bookings")).into())
 }
 
+/// A booking fixture for other modules' tests.
+#[cfg(test)]
+pub(crate) fn test_booking(status: &str) -> BookingResponse {
+    bookings_location_tests::booking(status, None)
+}
+
 #[cfg(test)]
 mod bookings_location_tests {
     //! Spec 103 §1.8: the location block on a guest's booking card.
@@ -1111,7 +1115,7 @@ mod bookings_addons_tests {
         })
         .await?;
         let user_id = sign_in(&api, Some("es")).await;
-        let mut stay = super::bookings_location_tests::booking("confirmed", None);
+        let mut stay = super::test_booking("confirmed");
         stay.guest_id = user_id;
         let id = stay.id;
         Mock::given(method("GET"))

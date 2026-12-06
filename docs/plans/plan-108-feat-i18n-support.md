@@ -309,12 +309,19 @@ Every task in this phase also has to:
     - Form date errors are translated (`ChangeForm::dates(cx)`). API rejections fall back to `error_text`, so es and fr never show the API's English text.
     - The host's `promo_lost_reason` is shown only in `en`, as on the bookings card.
 
-- [ ] **Task 15: Tax documents (the English invariant, FR-14)**
+- [x] **Task 15: Tax documents (the English invariant, FR-14)**
   - **Scope:** S
   - **Files Touched:** `pages/documents.rs`, `web_ui_common/src/components/domain/tax_document_view.rs` (wrap the document in `<article lang="en">`; nothing else changes), `.ftl` × 3 (page chrome only)
-  - **Acceptance Criteria:** [ ] Under `/fr/…/documents/{n}`, the chrome is French and the document body is **byte-identical** to the `en` render. [ ] `tax_document_view` stays on `common::money` and English `chrono` formats.
+  - **Acceptance Criteria:** [x] Under `/fr/…/documents/{n}`, the chrome is French and the document body is **byte-identical** to the `en` render. [x] `tax_document_view` stays on `common::money` and English `chrono` formats.
   - **Verification Command:** `cargo test -p web_ui_guest documents && cargo test -p web_ui_common tax_document_view`
   - **Dependencies:** Task 8
+  - **As built:**
+    - The route is now `/{locale}/bookings/{id}/documents/{number}`. Its chrome (back link, print button, and a new "Tax documents are issued in English." note) comes from `pages/documents.ftl`. The bookings card's "Tax receipt" link is prefixed.
+    - Both document views get `<article lang="en">`: the guest's own `guest_tax_document_view` and the common `tax_document_view`. Nothing else in either changes; they keep `common::money` and English `chrono` formats.
+    - Tests:
+      - `the_tax_document_is_english_in_every_language`, in both guest and `domain_parity`: the en, es and fr renders are byte-identical.
+      - `the_document_page_has_french_chrome_and_an_english_document`: a router test with French chrome, where the page contains the exact en document render.
+    - `get_booking_document_by_number_at` added; the client now uses the injected URL.
 
 - [ ] **Task 16a: Booking messages and reviews**
   - **Scope:** S

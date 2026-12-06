@@ -353,3 +353,28 @@ async fn tax_document_shows_the_promo_discount_only_when_there_is_one() {
     assert!(with.contains("Includes promo discount (SUMMER):"), "{with}");
     assert!(with.contains("-$100.00"), "{with}");
 }
+
+/// Spec 108 FR-14: a statutory document is the English render, byte for
+/// byte, whatever the guest's language, and says so with `lang="en"`.
+#[tokio::test]
+async fn tax_document_is_english_in_every_language() {
+    let d = doc(
+        TaxDocumentType::PaymentReceipt,
+        TaxDocumentStatus::Issued,
+        "USD",
+    );
+    let mut renders = Vec::new();
+    for code in ["en", "es", "fr"] {
+        let locale: common::locale::SupportedLocale = code.parse().unwrap_or_default();
+        let cx = &Cx::new().with(web_ui_common::l10n::to_topcoat(locale));
+        let r = d.clone();
+        renders.push(html(view! { tax_document_view(doc: r) }, cx).await);
+    }
+    assert!(
+        renders[0].contains(r#"<article lang="en""#),
+        "{}",
+        renders[0]
+    );
+    assert_eq!(renders[0], renders[1], "es render differs");
+    assert_eq!(renders[0], renders[2], "fr render differs");
+}

@@ -262,8 +262,15 @@ impl TopcoatApiClient {
         document_number: &str,
         user_jwt: Option<&str>,
     ) -> anyhow::Result<common::tax_document::TaxDocumentResponse> {
-        common::app_client::get_booking_document_by_number(booking_id, document_number, user_jwt)
-            .await
+        common::app_client::get_booking_document_by_number_at(
+            &self.client,
+            &self.booking_api_url,
+            &booking_api_audience(),
+            booking_id,
+            document_number,
+            user_jwt,
+        )
+        .await
     }
 
     /// List all statutory tax documents for a booking

@@ -15,6 +15,7 @@ use web_client::{get_api_client, session::require_guest};
 use web_ui_common::components::domain::price_breakdown::{item_amount, money};
 use web_ui_common::components::domain::tax_document_view::document_title;
 
+use crate::l10n::{path, t};
 use crate::support::{owned_booking, parse_booking_id, service_token};
 
 path_param!(id);
@@ -101,7 +102,9 @@ pub async fn guest_tax_document_view(
     let addon_lines: Vec<LineRow> = lines.iter().filter(|l| l.is_addon).cloned().collect();
     let row = "flex justify-between gap-4";
     Ok(view! {
+        // Statutory documents stay English in every language (spec 108 FR-14).
         <article
+            lang="en"
             class="tax-document-container space-y-8 rounded-[var(--radius-surface,16px)] border border-border bg-card p-6 text-card-foreground sm:p-10"
         >
             if superseded {
@@ -394,7 +397,7 @@ pub async fn guest_tax_document_view(
 /// A tax document for one of the guest's bookings. Signed-out visitors and
 /// other guests get a 404 (as in the legacy portal), never a hint that the
 /// document exists.
-#[page("/bookings/{id}/documents/{number}")]
+#[page("/{locale}/bookings/{id}/documents/{number}")]
 pub async fn document_page(cx: &Cx) -> Result<impl View> {
     let id = parse_booking_id(id(cx))?;
     let number = number(cx).to_string();
@@ -408,15 +411,16 @@ pub async fn document_page(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         <div class="mx-auto max-w-4xl space-y-6">
             <div class="no-print flex items-center justify-between">
-                <a href="/bookings" class="text-sm">"← My bookings"</a>
+                <a href=(path(cx, "/bookings")) class="text-sm">(t!(doc_back))</a>
                 <button
                     type="button"
                     data-print=""
                     class="h-10 rounded-full bg-primary px-4 text-sm font-medium text-primary-foreground"
                 >
-                    "Print / Download PDF"
+                    (t!(doc_print))
                 </button>
             </div>
+            <p class="no-print text-xs text-muted-foreground">(t!(doc_english_notice))</p>
             guest_tax_document_view(doc: doc)
         </div>
     })
@@ -431,21 +435,19 @@ mod document_addons_tests {
     use topcoat::view::ViewExt;
     use uuid::Uuid;
 
-    #[tokio::test]
-    async fn tax_document_renders_addon_lines_and_addons_subtotal()
-    -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn document_fixture() -> TaxDocumentResponse {
         let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap_or_default();
-        let doc = TaxDocumentResponse {
-            id: Uuid::now_v7(),
+        TaxDocumentResponse {
+            id: Uuid::from_u128(1),
             document_type: TaxDocumentType::PaymentReceipt,
             document_number: "REC-2030-OP123".to_string(),
             revision: 1,
             status: TaxDocumentStatus::Issued,
             supersedes_id: None,
-            booking_id: Uuid::now_v7(),
+            booking_id: Uuid::from_u128(2),
             booking_history_id: None,
-            recipient_id: Uuid::now_v7(),
-            listing_id: Uuid::now_v7(),
+            recipient_id: Uuid::from_u128(3),
+            listing_id: Uuid::from_u128(4),
             issue_date: now,
             supplier_name: "Our Places Jamaica Limited".to_string(),
             supplier_address: "Kingston, Jamaica".to_string(),
@@ -493,15 +495,96 @@ mod document_addons_tests {
                     tax_amount: dec!(30.00),
                     total_amount: dec!(230.00),
                     kind: InvoiceLineKind::Addon,
-                    listing_addon_id: Some(Uuid::now_v7()),
+                    listing_addon_id: Some(Uuid::from_u128(5)),
                 },
             ],
             promo_code: None,
             promo_discount: Decimal::ZERO,
             created_at: now,
-        };
+        }
+    }
 
-        let cx = &Cx::default();
+    /// FR-14: the document body is byte-identical whatever the language.
+    #[tokio::test]
+    async fn the_tax_document_is_english_in_every_language()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let mut renders = Vec::new();
+        for code in ["en", "es", "fr"] {
+            let cx = &crate::l10n::test_cx(code);
+            let doc = document_fixture();
+            renders.push(
+                view! { guest_tax_document_view(doc: doc) }
+                    .first()
+                    .await
+                    .map_err(|e| format!("render failed: {e}"))?
+                    .render(cx),
+            );
+        }
+        assert!(
+            renders[0].contains(r#"<article lang="en""#),
+            "{}",
+            renders[0]
+        );
+        assert_eq!(renders[0], renders[1]);
+        assert_eq!(renders[0], renders[2]);
+        Ok(())
+    }
+
+    /// Under `/fr` the page chrome is French and the document is the English
+    /// render, untouched.
+    #[tokio::test]
+    async fn the_document_page_has_french_chrome_and_an_english_document()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use crate::l10n_tests::{SESSION_TOKEN, no_redirects, serve_with, sign_in};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        let (base, api) = serve_with(|router| router.page(super::document_page)).await?;
+        let user_id = sign_in(&api, Some("fr")).await;
+        let mut stay = crate::pages::bookings::test_booking("confirmed");
+        stay.guest_id = user_id;
+        let id = stay.id;
+        let doc = document_fixture();
+        let number = doc.document_number.clone();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/bookings/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&stay))
+            .mount(&api)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/bookings/{id}/documents/{number}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&doc))
+            .mount(&api)
+            .await;
+        let page = no_redirects()?
+            .get(format!("{base}/fr/bookings/{id}/documents/{number}"))
+            .header("cookie", format!("__Host-op_guest_session={SESSION_TOKEN}"))
+            .send()
+            .await?
+            .text()
+            .await?;
+        assert!(page.contains("Imprimer / Télécharger le PDF"), "{page}");
+        assert!(page.contains(r#"href="/fr/bookings""#), "{page}");
+        let english = {
+            let cx = &crate::l10n::test_cx("en");
+            view! { guest_tax_document_view(doc: document_fixture()) }
+                .first()
+                .await
+                .map_err(|e| format!("render failed: {e}"))?
+                .render(cx)
+        };
+        assert!(
+            page.contains(&english),
+            "document body differs from the en render"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tax_document_renders_addon_lines_and_addons_subtotal()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let doc = document_fixture();
+
+        let cx = &crate::l10n::test_cx("en");
         let html = view! { guest_tax_document_view(doc: doc) }
             .first()
             .await
