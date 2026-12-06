@@ -49,7 +49,7 @@ pub fn active(cx: &Cx) -> SupportedLocale {
 
 /// The request's URL prefix, e.g. `"/es"`.
 pub fn prefix(cx: &Cx) -> String {
-    format!("/{}", active(cx).code())
+    web_ui_common::l10n::prefix(cx)
 }
 
 /// `path` under the request's locale prefix: `"/listings"` → `"/es/listings"`.

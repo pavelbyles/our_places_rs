@@ -39,6 +39,11 @@ pub fn active_or_en(cx: &Cx) -> SupportedLocale {
         .unwrap_or_default()
 }
 
+/// The request's locale URL prefix, e.g. `"/es"` (`"/en"` outside one).
+pub fn prefix(cx: &Cx) -> String {
+    format!("/{}", active_or_en(cx).code())
+}
+
 /// `path` (with any query or fragment) under the locale `prefix` (`"/es"`):
 /// `("/es", "/listings")` → `"/es/listings"`, and the root `"/"` becomes
 /// the bare prefix `"/es"`.

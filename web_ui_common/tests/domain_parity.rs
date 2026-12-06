@@ -296,12 +296,12 @@ async fn responsive_image_srcset_points_at_image_worker_variants() {
 
 #[tokio::test]
 async fn listing_card_keeps_the_texts_the_e2e_suite_checks() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let listing = ListingSummary {
         slug: "the-courtyard-studio-new-kingston".into(),
         name: "The Courtyard Studio".into(),
         image_url: None,
-        price: "650".into(),
+        nightly: Some(rust_decimal::Decimal::from(650)),
         currency: "USD".into(),
         country: "Jamaica".into(),
         city: Some("New Kingston".into()),
@@ -327,7 +327,7 @@ async fn listing_card_keeps_the_texts_the_e2e_suite_checks() {
     ] {
         assert!(out.contains(text), "{text}: {out}");
     }
-    assert!(out.contains(r#"href="/listings/the-courtyard-studio-new-kingston""#));
+    assert!(out.contains(r#"href="/en/listings/the-courtyard-studio-new-kingston""#));
     assert!(
         out.contains("New") && !out.contains("4.95") && !out.contains("Infinity Pool"),
         "no invented data"

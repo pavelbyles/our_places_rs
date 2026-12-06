@@ -552,7 +552,7 @@ mod map_card {
             slug: "sea-grape".into(),
             name: "Sea <Grape> & \"Co\"".into(),
             image_url: None,
-            price: "650".into(),
+            nightly: Some(rust_decimal::Decimal::from(650)),
             currency: "USD".into(),
             country: "Jamaica".into(),
             city: None,
@@ -608,7 +608,7 @@ mod map_card {
 
     #[tokio::test]
     async fn map_card_template_escapes_the_name_and_carries_the_search() {
-        let cx = &Cx::default();
+        let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
         let out = html(view! { map_card_template(listing: summary(None)) }, cx).await;
         assert!(
             out.contains(r#"<template data-map-card="sea-grape">"#),
@@ -618,11 +618,24 @@ mod map_card {
         assert!(!out.contains("<Grape>"), "{out}");
         assert!(
             out.contains(
-                r#"href="/listings/sea-grape?check_in=2030-08-01&amp;check_out=2030-08-04&amp;guests=2""#
+                r#"href="/en/listings/sea-grape?check_in=2030-08-01&amp;check_out=2030-08-04&amp;guests=2""#
             ),
             "{out}"
         );
         assert!(out.contains("US$650"), "{out}");
+        assert!(out.contains("per night"), "{out}");
+    }
+
+    /// Spec 108: the card speaks the request's language, links under its
+    /// prefix and writes money the French way.
+    #[tokio::test]
+    async fn map_card_template_in_french() {
+        let cx = &Cx::new().with(topcoat::l10n::locale!("fr"));
+        let out = html(view! { map_card_template(listing: summary(None)) }, cx).await;
+        assert!(out.contains(r#"href="/fr/listings/sea-grape?"#), "{out}");
+        assert!(out.contains("650\u{a0}$US"), "{out}");
+        assert!(out.contains("par nuit"), "{out}");
+        assert!(out.contains("Voir le logement"), "{out}");
     }
 }
 

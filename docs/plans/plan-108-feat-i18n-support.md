@@ -183,12 +183,19 @@ Every task in this phase also has to:
 - add one test that renders under `fr` and asserts translated text, prefixed links and `fr` money;
 - write the initial `es`/`fr` translations (Claude drafts them). They are not final: the originator reviews them before the branch merges to `main` (Task 22).
 
-- [ ] **Task 9: Home, about and listing search**
+- [x] **Task 9: Home, about and listing search**
   - **Scope:** M
   - **Files Touched:** `pages/{home,about,listings}.rs`, `web_ui_common/src/components/domain/{listing_card,villa_card}.rs`, `.ftl` × 3
-  - **Acceptance Criteria:** [ ] The pages return 200 under all 3 locales. [ ] Search form and pagination URLs are prefixed. [ ] Card headline prices use `Headline`.
+  - **Acceptance Criteria:** [x] The pages return 200 under all 3 locales. [x] Search form and pagination URLs are prefixed. [x] Card headline prices use `Headline`.
   - **Verification Command:** `cargo test -p web_ui_guest listings && cargo test -p web_ui_common listing_card`
   - **Dependencies:** Tasks 6, 7 and 8
+  - **As built:**
+    - `ListingSummary.price: String` (pre-formatted, with a `"0"` fallback) became `nightly: Option<Decimal>`. A missing rate shows "Price unavailable in {code}", never an amount.
+    - `price_text`, `href`, `stay_total_lines` and `specs` take `cx`. `HostLink::href(cx)`. `villa_specs(cx, …)`. The `villa_carousel` label is `Option<String>`.
+    - Added the shared `web_ui_common::l10n::prefix(cx)`.
+    - The guest router has a pathless `PinLocale(En)`, so anything outside `/{locale}` renders English and never a bare Fluent key. The `/{locale}` layer shadows it.
+    - The URL scan ignores literals passed to `path(cx, …)`.
+    - Page titles stay English until Task 20.
 
 - [ ] **Task 10: Listing detail, quote and calendar fragments, and `op-i18n` calendar strings**
   - **Scope:** M

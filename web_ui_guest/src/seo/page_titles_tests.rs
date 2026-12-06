@@ -5,8 +5,8 @@
 use super::titles;
 
 const PAGES: [(&str, &str, &str); 8] = [
-    ("listings.rs", "/listings", "LISTINGS"),
-    ("about.rs", "/about", "ABOUT"),
+    ("listings.rs", "/{locale}/listings", "LISTINGS"),
+    ("about.rs", "/{locale}/about", "ABOUT"),
     ("policies.rs", "/terms", "TERMS"),
     ("policies.rs", "/cancellation-policy", "CANCELLATION"),
     ("policies.rs", "/privacy-policy", "PRIVACY"),

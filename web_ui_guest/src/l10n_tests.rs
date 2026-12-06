@@ -103,8 +103,7 @@ async fn localized_probe(cx: &Cx) -> topcoat::Result<impl View> {
 
 #[page("/agnostic")]
 async fn unprefixed_probe(cx: &Cx) -> topcoat::Result<impl View> {
-    let _ = cx;
-    Ok(view! { "served as is" })
+    Ok(view! { "served as is: " (web_ui_common::l10n::plain(cx, crate::l10n::t!(error_generic))) })
 }
 
 async fn serve() -> Result<(String, MockServer), Box<dyn std::error::Error>> {
@@ -119,6 +118,7 @@ async fn serve() -> Result<(String, MockServer), Box<dyn std::error::Error>> {
         .page(localized_probe)
         .page(unprefixed_probe)
         .layer(locale_layer)
+        .layer(web_ui_common::l10n::PinLocale::new(En))
         .layer(EntryRedirect)
         .layer(CookieLayer::new())
         .with(SessionTokenStore::new(
@@ -333,6 +333,11 @@ async fn routes_that_stay_unprefixed_are_never_redirected() -> Result<(), Box<dy
         .send()
         .await?;
     assert_eq!(res.status(), StatusCode::OK);
+    let body = res.text().await?;
+    assert!(
+        body.contains("served as is: Something went wrong"),
+        "English text, never a bare key: {body}"
+    );
     Ok(())
 }
 
@@ -394,8 +399,6 @@ const NOT_YET_LOCALIZED: &[&str] = &[
     "src/pages/checkout.rs",
     "src/pages/documents.rs",
     "src/pages/enquiries.rs",
-    "src/pages/home.rs",
-    "src/pages/listings.rs",
     "src/pages/messages.rs",
     "src/pages/profile.rs",
     "src/pages/register.rs",
@@ -403,7 +406,6 @@ const NOT_YET_LOCALIZED: &[&str] = &[
     "src/pages/reviews.rs",
     "src/pages/verify.rs",
     "src/seo/mod.rs",
-    "web_ui_common/src/components/domain/listing_card.rs",
     "web_ui_common/src/shell_guest.rs",
 ];
 
@@ -463,6 +465,10 @@ fn unprefixed_urls(source: &str) -> Vec<(usize, String)> {
         })
         .filter(|(_, line)| {
             line.match_indices("\"/").any(|(at, _)| {
+                // `path(cx, "/listings")` is how a guest URL gets its prefix.
+                if line[..at].ends_with("path(cx, ") {
+                    return false;
+                }
                 let rest = &line[at + 2..];
                 let segment: String = rest
                     .chars()
@@ -539,6 +545,7 @@ see_other("/login?redirect=x")
 <a href="/logout">
 let feed = "/listings/{slug}/calendar.ics";
 <a href="/listingsx">
+<a href=(path(cx, "/listings"))>
 // see "/bookings"
 "#,
     );

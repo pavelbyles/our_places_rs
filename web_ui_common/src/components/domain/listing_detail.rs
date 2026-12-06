@@ -544,7 +544,6 @@ pub async fn listing_detail_view(
     /// Default guest count selected in the form.
     default_guests: i32,
 ) -> Result<impl View> {
-    let _ = cx;
     let summary = ListingSummary::from(&details.listing);
     let listing = details.listing.clone();
     let rate_unset = listing.price_per_night.is_none();
@@ -552,7 +551,7 @@ pub async fn listing_detail_view(
         "Rate not set".to_string()
     } else {
         summary
-            .price_text()
+            .price_text(cx)
             .unwrap_or_else(|unavailable| unavailable)
     };
     let max_guests = listing.max_guests.max(1);
