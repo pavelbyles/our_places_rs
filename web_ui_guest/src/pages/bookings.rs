@@ -56,7 +56,7 @@ fn status_label(cx: &Cx, status: &str) -> String {
 }
 
 /// A moment in UTC, as the request's language writes it, marked "UTC".
-fn utc_time(cx: &Cx, at: chrono::DateTime<chrono::Utc>) -> String {
+pub(crate) fn utc_time(cx: &Cx, at: chrono::DateTime<chrono::Utc>) -> String {
     let when = fmt::date_time(
         active(cx),
         at.naive_utc(),
@@ -67,7 +67,12 @@ fn utc_time(cx: &Cx, at: chrono::DateTime<chrono::Utc>) -> String {
 }
 
 /// "Sat, Dec 5, 2026 → Wed, Dec 9, 2026 · 2 guests".
-fn stay_line(cx: &Cx, from: chrono::NaiveDate, to: chrono::NaiveDate, guests: i32) -> String {
+pub(crate) fn stay_line(
+    cx: &Cx,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+    guests: i32,
+) -> String {
     let locale = active(cx);
     plain(
         cx,
@@ -376,6 +381,7 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
             }
             if let Some(change) = card.pending_change.clone() {
                 let rid = change.id;
+                let change_base = path(cx, &format!("/bookings/{id}/change-requests/{rid}"));
                 let by_guest = change.initiated_by_role == ChangeInitiatorRole::Guest;
                 let is_quoted_pending_guest = change.status
                     == ReservationChangeStatus::QuotedPendingGuest;
@@ -459,9 +465,7 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
                         if is_quoted_pending_guest {
                             <form
                                 method="post"
-                                action=(format!(
-                                    "/bookings/{id}/change-requests/{rid}/accept", // l10n-later
-                                ))
+                                action=(format!("{change_base}/accept"))
                             >
                                 <button
                                     id=(format!("btn-accept-quoted-change-{rid}"))
@@ -473,9 +477,7 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
                             </form>
                             <form
                                 method="post"
-                                action=(format!(
-                                    "/bookings/{id}/change-requests/{rid}/decline", // l10n-later
-                                ))
+                                action=(format!("{change_base}/decline"))
                             >
                                 <button
                                     id=(format!("btn-decline-change-{rid}"))
@@ -488,9 +490,7 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
                         } else if by_guest {
                             <form
                                 method="post"
-                                action=(format!(
-                                    "/bookings/{id}/change-requests/{rid}/cancel", // l10n-later
-                                ))
+                                action=(format!("{change_base}/cancel"))
                             >
                                 <button
                                     id=(format!("btn-cancel-change-{rid}"))
@@ -503,9 +503,7 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
                         } else {
                             <form
                                 method="post"
-                                action=(format!(
-                                    "/bookings/{id}/change-requests/{rid}/approve", // l10n-later
-                                ))
+                                action=(format!("{change_base}/approve"))
                             >
                                 <button
                                     id=(format!("btn-approve-change-{rid}"))
@@ -517,9 +515,7 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
                             </form>
                             <form
                                 method="post"
-                                action=(format!(
-                                    "/bookings/{id}/change-requests/{rid}/decline", // l10n-later
-                                ))
+                                action=(format!("{change_base}/decline"))
                             >
                                 <button
                                     id=(format!("btn-decline-change-{rid}"))
@@ -548,7 +544,7 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
                 if is_confirmed {
                     <a
                         id=(format!("btn-change-dates-{id}"))
-                        href=(format!("/bookings/{id}/change-dates")) // l10n-later
+                        href=(path(cx, &format!("/bookings/{id}/change-dates")))
                         class=(action)
                     >
                         (t!(booking_modify_stay))

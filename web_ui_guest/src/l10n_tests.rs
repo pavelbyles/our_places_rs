@@ -397,7 +397,6 @@ const GUEST_SEGMENTS: [&str; 15] = [
 /// Files not yet localized. Each page-group task removes its files; Task 21
 /// empties the list (spec 108 plan, "the scan test ratchets").
 const NOT_YET_LOCALIZED: &[&str] = &[
-    "src/pages/booking_change.rs",
     "src/pages/documents.rs",
     "src/pages/enquiries.rs",
     "src/pages/messages.rs",

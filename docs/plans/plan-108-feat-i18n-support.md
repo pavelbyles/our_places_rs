@@ -296,12 +296,18 @@ Every task in this phase also has to:
     - `common::app_client::update_booking_with_auth_at` added; `TopcoatApiClient::update_booking_with_auth` now uses the injected URL.
     - `l10n_tests::serve_with(pages)` is the shared router harness, used by `bookings::cancelling_stays_in_the_guests_language`.
 
-- [ ] **Task 14: Booking changes**
+- [x] **Task 14: Booking changes**
   - **Scope:** M
   - **Files Touched:** `pages/booking_change.rs`, `.ftl` × 3
-  - **Acceptance Criteria:** [ ] All change-request routes (quote, create, accept, approve, decline, cancel) are prefixed. [ ] The balance due and amount deltas use `format_money`, including negative amounts.
+  - **Acceptance Criteria:** [x] All change-request routes (quote, create, accept, approve, decline, cancel) are prefixed. [x] The balance due and amount deltas use `format_money`, including negative amounts.
   - **Verification Command:** `cargo test -p web_ui_guest booking_change`
   - **Dependencies:** Tasks 6, 7 and 8
+  - **As built:**
+    - Routes moved under `/{locale}`: change-dates, change-quote, change-requests, and the approve, decline, cancel and accept actions. Every form action, the HTMX preview, the back link and the three redirects are prefixed.
+    - The change-request forms and the "Modify stay" link on the bookings card are now prefixed as well; their `// l10n-later` markers are gone.
+    - Stay lines reuse `bookings::stay_line` (plural guests) and `utc_time`. Change statuses are translated, and every amount goes through `l10n::money`. A negative add-on delta renders as `-60,00 $US` in fr (test).
+    - Form date errors are translated (`ChangeForm::dates(cx)`). API rejections fall back to `error_text`, so es and fr never show the API's English text.
+    - The host's `promo_lost_reason` is shown only in `en`, as on the bookings card.
 
 - [ ] **Task 15: Tax documents (the English invariant, FR-14)**
   - **Scope:** S
