@@ -266,6 +266,7 @@ pub(super) fn guest_confirmation_payload_with_addons(
     addons: &[common::addon::BookingAddonSnapshot],
 ) -> common::email::BookingConfirmationGuestPayload {
     let (promo_code, promo_discount) = promo_summary(new_b);
+    let (early_bird_percent, early_bird_discount) = early_bird_summary(new_b);
     let (addon_lines, addons_html) = guest_email_addons(addons, &new_b.currency);
     let addons_subtotal = if addon_lines.is_empty() && new_b.addons_subtotal == Decimal::ZERO {
         None
@@ -290,10 +291,25 @@ pub(super) fn guest_confirmation_payload_with_addons(
         receipt_url: Some(receipt_url),
         promo_code,
         promo_discount,
+        early_bird_percent,
+        early_bird_discount,
         addons_subtotal,
         addons: addon_lines,
         addons_html,
     }
+}
+
+/// The early-bird percentage and discount for an email, when the booking's
+/// early bird took something off (#146). An early bird that rounded to zero
+/// shows no line.
+fn early_bird_summary(booking: &Booking) -> (Option<Decimal>, Option<Decimal>) {
+    booking
+        .early_bird_terms
+        .as_ref()
+        .filter(|_| booking.early_bird_discount > Decimal::ZERO)
+        .map_or((None, None), |terms| {
+            (Some(terms.0.percent), Some(booking.early_bird_discount))
+        })
 }
 
 /// The figures on the guest's stay invoice email, which match the tax invoice:
@@ -335,6 +351,8 @@ struct HostFigures {
     currency: String,
     promo_code: Option<String>,
     promo_discount: Option<Decimal>,
+    early_bird_percent: Option<Decimal>,
+    early_bird_discount: Option<Decimal>,
     addons_subtotal: Option<Decimal>,
     exchange_rate: Decimal,
 }
@@ -346,20 +364,30 @@ fn host_figures(
     payout: Option<db_core::payout_ledger::BookingPayout>,
 ) -> HostFigures {
     let (promo_code, _) = promo_summary(booking);
+    let (early_bird_percent, _) = early_bird_summary(booking);
     match payout {
-        Some(payout) => HostFigures {
-            total_payout: Some(payout.net_payout_amount),
-            promo_discount: promo_code.as_ref().map(|_| payout.promo_discount_amount),
-            promo_code,
-            currency: payout.currency,
-            addons_subtotal: (payout.addons_subtotal > Decimal::ZERO
-                || booking.addons_subtotal > Decimal::ZERO)
-                .then_some(payout.addons_subtotal),
-            exchange_rate: payout.exchange_rate,
-        },
+        Some(payout) => {
+            // The ledger's own amount, in its currency; no line if it is zero.
+            let early_bird_percent =
+                early_bird_percent.filter(|_| payout.early_bird_discount_amount > Decimal::ZERO);
+            HostFigures {
+                total_payout: Some(payout.net_payout_amount),
+                early_bird_discount: early_bird_percent.map(|_| payout.early_bird_discount_amount),
+                early_bird_percent,
+                promo_discount: promo_code.as_ref().map(|_| payout.promo_discount_amount),
+                promo_code,
+                currency: payout.currency,
+                addons_subtotal: (payout.addons_subtotal > Decimal::ZERO
+                    || booking.addons_subtotal > Decimal::ZERO)
+                    .then_some(payout.addons_subtotal),
+                exchange_rate: payout.exchange_rate,
+            }
+        }
         None => HostFigures {
             total_payout: None,
             promo_discount: None,
+            early_bird_percent: None,
+            early_bird_discount: None,
             promo_code,
             currency: booking.currency.clone(),
             addons_subtotal: None,
@@ -418,6 +446,8 @@ async fn send_confirmation_emails(pool: &PgPool, recipients: &Recipients, new_b:
         host_name: recipients.host_name(),
         promo_code: host.promo_code,
         promo_discount: host.promo_discount,
+        early_bird_percent: host.early_bird_percent,
+        early_bird_discount: host.early_bird_discount,
         addons_subtotal: host.addons_subtotal,
         addons: host_addons,
         addons_html: host_addons_html,
@@ -502,6 +532,7 @@ async fn send_cancellation_emails(pool: &PgPool, recipients: &Recipients, new_b:
         None => (Decimal::ZERO, Some(Decimal::ZERO), Some(Decimal::ZERO)),
     };
 
+    let guest_early_bird = early_bird_summary(new_b);
     let guest_payload = common::email::BookingCancelledGuestPayload {
         booking_id: new_b.id,
         confirmation_code: new_b.confirmation_code.clone(),
@@ -516,6 +547,8 @@ async fn send_cancellation_emails(pool: &PgPool, recipients: &Recipients, new_b:
         addons_refund,
         addon_refunds,
         addons_html: guest_addons_html,
+        early_bird_percent: guest_early_bird.0,
+        early_bird_discount: guest_early_bird.1,
     };
     enqueue_email(
         pool,
@@ -592,6 +625,7 @@ async fn send_update_emails(
         Some(new_b.addons_subtotal)
     };
 
+    let guest_early_bird = early_bird_summary(new_b);
     let guest_payload = common::email::BookingUpdatedGuestPayload {
         booking_id: new_b.id,
         confirmation_code: new_b.confirmation_code.clone(),
@@ -603,6 +637,8 @@ async fn send_update_emails(
         changes_summary: changes_summary.clone(),
         receipt_url,
         balance_due,
+        early_bird_percent: guest_early_bird.0,
+        early_bird_discount: guest_early_bird.1,
         addons_subtotal: guest_addons_subtotal,
         addons: guest_addons,
         addons_html: guest_addons_html,
@@ -631,6 +667,8 @@ async fn send_update_emails(
         changes_summary,
         promo_code: host.promo_code,
         promo_discount: host.promo_discount,
+        early_bird_percent: host.early_bird_percent,
+        early_bird_discount: host.early_bird_discount,
         addons_subtotal: host.addons_subtotal,
         addons: host_addons,
         addons_html: host_addons_html,
@@ -1043,6 +1081,7 @@ mod tests {
 
     fn ledger(pending: bool) -> db_core::payout_ledger::BookingPayout {
         db_core::payout_ledger::BookingPayout {
+            early_bird_discount_amount: rust_decimal::Decimal::ZERO,
             currency: "JMD".to_string(),
             net_payout_amount: dec!(129600.00),
             promo_discount_amount: dec!(16000.00),
@@ -1064,6 +1103,59 @@ mod tests {
         assert_eq!(figures.total_payout, Some(dec!(129600.00)));
         assert_eq!(figures.promo_code, None);
         assert_eq!(figures.promo_discount, None);
+    }
+
+    /// The worked booking with a 10% lead-time early bird of `amount`.
+    fn early_bird_booking(amount: Decimal) -> Booking {
+        Booking {
+            early_bird_rule_id: Some(Uuid::nil()),
+            early_bird_terms: Some(sqlx::types::Json(common::early_bird::EarlyBirdTerms {
+                rule_id: Uuid::nil(),
+                kind: common::early_bird::EarlyBirdKind::LeadTime { lead_days: 30 },
+                percent: dec!(10),
+            })),
+            early_bird_discount: amount,
+            ..booking(false)
+        }
+    }
+
+    #[test]
+    fn emails_carry_the_early_bird_only_when_it_took_something_off() {
+        assert_eq!(
+            early_bird_summary(&early_bird_booking(dec!(90))),
+            (Some(dec!(10)), Some(dec!(90)))
+        );
+        assert_eq!(
+            early_bird_summary(&early_bird_booking(Decimal::ZERO)),
+            (None, None)
+        );
+        assert_eq!(early_bird_summary(&booking(false)), (None, None));
+
+        let payload = guest_confirmation_payload(
+            &early_bird_booking(dec!(90)),
+            "Villa".to_string(),
+            "Guest".to_string(),
+            "https://example.test/receipt".to_string(),
+        );
+        assert_eq!(payload.early_bird_percent, Some(dec!(10)));
+        assert_eq!(payload.early_bird_discount, Some(dec!(90)));
+    }
+
+    #[test]
+    fn the_host_sees_the_ledger_early_bird_in_its_currency() {
+        let ledger = db_core::payout_ledger::BookingPayout {
+            early_bird_discount_amount: dec!(14400.00),
+            ..ledger(true)
+        };
+        let figures = host_figures(&early_bird_booking(dec!(90)), Some(ledger.clone()));
+        assert_eq!(figures.early_bird_percent, Some(dec!(10)));
+        assert_eq!(figures.early_bird_discount, Some(dec!(14400.00)));
+        assert_eq!(figures.currency, "JMD");
+
+        let figures = host_figures(&booking(false), Some(ledger));
+        assert_eq!(figures.early_bird_discount, None);
+        let figures = host_figures(&early_bird_booking(dec!(90)), None);
+        assert_eq!(figures.early_bird_discount, None);
     }
 
     #[test]

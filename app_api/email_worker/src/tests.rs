@@ -452,3 +452,44 @@ async fn turnover_and_staff_templates_render_escape_html_and_strip_bad_urls() {
     assert!(!created_no_title_bad_url.contains("javascript:"));
     assert!(!created_no_title_bad_url.contains("{{"));
 }
+
+/// The booking emails that state the early bird, by template id (#146).
+const EARLY_BIRD_TEMPLATES: [&str; 5] = [
+    "booking_confirmation_guest",
+    "booking_confirmation_host",
+    "booking_updated_guest",
+    "booking_updated_host",
+    "booking_cancelled_guest",
+];
+
+#[tokio::test]
+async fn booking_emails_show_the_early_bird_line_only_with_a_discount() {
+    let with = serde_json::json!({
+        "confirmation_code": "EB1234",
+        "currency": "USD",
+        "total_price": "1287.00",
+        "total_payout": "1100.00",
+        "early_bird_percent": "10",
+        "early_bird_discount": "90.00",
+    });
+    let without = serde_json::json!({
+        "confirmation_code": "EB1234",
+        "currency": "USD",
+        "total_price": "1395.00",
+        "total_payout": "1200.00",
+    });
+    for template in EARLY_BIRD_TEMPLATES {
+        let html = render_email_body(template, &with);
+        assert!(
+            html.contains("Includes early-bird discount (10%)"),
+            "{template}: {html}"
+        );
+        assert!(html.contains("-USD $90.00"), "{template}: {html}");
+        assert!(!html.contains("{{early_bird_line}}"), "{template}");
+
+        // Also a payload queued before early birds existed.
+        let html = render_email_body(template, &without);
+        assert!(!html.contains("early-bird"), "{template}: {html}");
+        assert!(!html.contains("{{early_bird_line}}"), "{template}");
+    }
+}

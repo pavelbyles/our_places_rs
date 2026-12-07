@@ -101,11 +101,14 @@ async fn a_stay_with_no_rule_holds_with_no_early_bird() {
     assert_eq!(booking.early_bird_discount, dec!(0));
 }
 
+/// A named change to a rule, as the SQL that makes it.
+type RuleChange = (&'static str, fn(Uuid) -> String);
+
 #[tokio::test]
 async fn a_rule_change_before_the_lock_refuses_the_hold_and_writes_nothing() {
     let test_db = test_db();
     let pool = test_db.get_pool().await;
-    let changes: [(&str, fn(Uuid) -> String); 3] = [
+    let changes: [RuleChange; 3] = [
         ("paused", |id| {
             format!("UPDATE listing_early_bird_rule SET is_active = false WHERE id = '{id}'")
         }),

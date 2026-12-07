@@ -482,6 +482,13 @@ pub struct TurnoverCreatedNotificationPayload {
 /// Strongly-typed email payload for guest booking confirmation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BookingConfirmationGuestPayload {
+    /// The early-bird percentage, when the stay has an early bird (#146).
+    #[serde(default)]
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount, already reflected in the amounts. `None` when
+    /// there is none.
+    #[serde(default)]
+    pub early_bird_discount: Option<Decimal>,
     /// Unique booking identifier.
     pub booking_id: Uuid,
     /// Human-readable booking confirmation code.
@@ -539,6 +546,13 @@ pub struct BookingConfirmationGuestPayload {
 /// Strongly-typed email payload for host booking confirmation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BookingConfirmationHostPayload {
+    /// The early-bird percentage, when the stay has an early bird (#146).
+    #[serde(default)]
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount, already reflected in the amounts. `None` when
+    /// there is none.
+    #[serde(default)]
+    pub early_bird_discount: Option<Decimal>,
     /// Unique booking identifier.
     pub booking_id: Uuid,
     /// Human-readable booking confirmation code.
@@ -579,6 +593,13 @@ pub struct BookingConfirmationHostPayload {
 /// Strongly-typed email payload for guest booking modifications.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BookingUpdatedGuestPayload {
+    /// The early-bird percentage, when the stay has an early bird (#146).
+    #[serde(default)]
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount, already reflected in the amounts. `None` when
+    /// there is none.
+    #[serde(default)]
+    pub early_bird_discount: Option<Decimal>,
     /// Unique booking identifier.
     pub booking_id: Uuid,
     /// Human-readable booking confirmation code.
@@ -615,6 +636,13 @@ pub struct BookingUpdatedGuestPayload {
 /// Strongly-typed email payload for host booking modifications.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BookingUpdatedHostPayload {
+    /// The early-bird percentage, when the stay has an early bird (#146).
+    #[serde(default)]
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount, already reflected in the amounts. `None` when
+    /// there is none.
+    #[serde(default)]
+    pub early_bird_discount: Option<Decimal>,
     /// Unique booking identifier.
     pub booking_id: Uuid,
     /// Human-readable booking confirmation code.
@@ -655,6 +683,13 @@ pub struct BookingUpdatedHostPayload {
 /// Strongly-typed email payload for guest booking cancellation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BookingCancelledGuestPayload {
+    /// The early-bird percentage, when the stay has an early bird (#146).
+    #[serde(default)]
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount, already reflected in the amounts. `None` when
+    /// there is none.
+    #[serde(default)]
+    pub early_bird_discount: Option<Decimal>,
     /// Unique booking identifier.
     pub booking_id: Uuid,
     /// Human-readable booking confirmation code.
@@ -1161,6 +1196,8 @@ mod tests {
     #[test]
     fn test_email_payloads_serde() {
         let guest_confirm = BookingConfirmationGuestPayload {
+            early_bird_percent: None,
+            early_bird_discount: None,
             booking_id: Uuid::new_v4(),
             confirmation_code: "CONF123".into(),
             listing_name: "Villa Ocean".into(),

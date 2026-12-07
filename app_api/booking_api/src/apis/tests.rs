@@ -1747,6 +1747,8 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
 
     // Case 1: Booking with discount
     let payload_with_discount = BookingConfirmationGuestPayload {
+        early_bird_percent: None,
+        early_bird_discount: None,
         booking_id: booking.id,
         confirmation_code: booking.confirmation_code.clone(),
         listing_name: "Villa Azure".to_string(),
@@ -1778,6 +1780,8 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
     // Case 2: Booking without discount (None)
     booking.discount_value = None;
     let payload_no_discount = BookingConfirmationGuestPayload {
+        early_bird_percent: None,
+        early_bird_discount: None,
         booking_id: booking.id,
         confirmation_code: booking.confirmation_code.clone(),
         listing_name: "Villa Azure".to_string(),

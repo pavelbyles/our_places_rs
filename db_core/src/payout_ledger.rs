@@ -168,6 +168,8 @@ pub struct BookingPayout {
     pub net_payout_amount: Decimal,
     /// The promo discount the host funded.
     pub promo_discount_amount: Decimal,
+    /// The early-bird discount the host funded (#146).
+    pub early_bird_discount_amount: Decimal,
     /// Part of the gross that is add-on services, in `currency`.
     pub addons_subtotal: Decimal,
     /// Booking currency to host currency exchange rate locked on the ledger row.
@@ -184,6 +186,7 @@ pub async fn get_booking_payout(pool: &PgPool, booking_id: Uuid) -> Result<Optio
             l.currency,
             l.net_payout_amount,
             l.promo_discount_amount,
+            l.early_bird_discount_amount,
             l.exchange_rate,
             COALESCE(
                 ROUND(
@@ -221,6 +224,7 @@ pub async fn get_booking_payout(pool: &PgPool, booking_id: Uuid) -> Result<Optio
         currency: row.currency.trim().to_string(),
         net_payout_amount: row.net_payout_amount,
         promo_discount_amount: row.promo_discount_amount,
+        early_bird_discount_amount: row.early_bird_discount_amount,
         addons_subtotal: row.addons_subtotal,
         exchange_rate: row.exchange_rate,
         pending: row.pending,

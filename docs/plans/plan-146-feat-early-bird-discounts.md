@@ -489,7 +489,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- cargo test -p db_core tax_document early_bird && cargo test -p common tax_document`
   - **Dependencies:** T6
 
-- [ ] **Task 17: Emails**
+- [x] **Task 17: Emails**
   - **Scope:** M
   - **Description:** The guest and host payloads gain `early_bird_percent` and `early_bird_discount` (`serde(default)`). The guest confirmation, host notification, change and cancellation templates render the line in the guest's locale.
   - **Files Touched:**
@@ -498,8 +498,13 @@ T29 final gates                                        ← all
     - `app_api/email_worker/src/processor.rs`
     - `app_api/email_worker/src/tests.rs`
   - **Acceptance Criteria:**
-    - [ ] All four emails show the line when E > 0, and none do when E = 0.
-    - [ ] A queued payload from before this change still renders.
+    - [x] All four emails show the line when E > 0, and none do when E = 0.
+    - [x] A queued payload from before this change still renders.
+  - *Build notes:*
+    - Five emails, not four: guest and host confirmation, guest and host change, and the guest cancellation. The host cancellation shows only the retained payout, so it has no line.
+    - Emails have no locale support today (templates are English-only, like the promo line), so the line is English: "Includes early-bird discount (P%)".
+    - The host figure comes from the ledger (`BookingPayout.early_bird_discount_amount`, in the ledger's currency), like the promo figure; no line when the booking's early bird or the ledger amount is zero.
+    - Also fixed a clippy `type_complexity` hit in the T9 test `db_core/src/booking/early_bird_hold_tests.rs` (`RuleChange` alias).
   - **Verification Command:** `cargo test -p email_worker early_bird && cargo test -p common email`
   - **Dependencies:** T6, T9
 
