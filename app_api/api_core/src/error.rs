@@ -105,6 +105,7 @@ fn is_db_domain_conflict(err: &DbError) -> bool {
             | DbError::BookingNotModifiable(_)
             | DbError::ChangeRequestAlreadyPending
             | DbError::HoldExpired
+            | DbError::PriceChanged
             | DbError::CalendarFeedLimit
             | DbError::CalendarFeedDuplicate
             | DbError::CalendarBlockManagedByFeed
@@ -192,6 +193,12 @@ impl ResponseError for ApiError {
                 HttpResponse::build(self.status_code()).json(serde_json::json!({
                     "code": err.code(),
                     "message": err.to_string(),
+                }))
+            }
+            ApiError::Database(DbError::PriceChanged) => {
+                HttpResponse::Conflict().json(serde_json::json!({
+                    "code": "PRICE_CHANGED",
+                    "message": "The price for these dates has changed. Please review the new total."
                 }))
             }
             ApiError::Database(DbError::HoldExpired) => {
@@ -710,6 +717,11 @@ mod error_mapping_tests {
                 )),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "EARLY_BIRD_PRICING_FAILED",
+            ),
+            (
+                ApiError::Database(DbError::PriceChanged),
+                StatusCode::CONFLICT,
+                "PRICE_CHANGED",
             ),
         ];
 

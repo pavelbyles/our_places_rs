@@ -20,7 +20,7 @@ use api_core::{
 use common::models::NewBookingRequest;
 use db_core::booking as db_booking;
 use db_core::listing as db_listing;
-use db_core::models::{BookingMetadata, CancellationPolicy, NewBooking};
+use db_core::models::{BookingMetadata, CancellationPolicy, EarlyBirdCheck, NewBooking};
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -84,6 +84,7 @@ pub(super) async fn create_booking(
         (req_data.num_adults + req_data.num_children + req_data.num_infants) as i32;
     check_guest_count(&listing_details.listing, number_of_persons)?;
 
+    let today = stay_today();
     let priced = price_stay(
         pool.get_ref(),
         StayRequest {
@@ -98,11 +99,11 @@ pub(super) async fn create_booking(
                 on_refusal: OnRefusal::Fail,
             }),
             max_stay_nights: settings.application.max_stay_nights,
-            today: stay_today(),
+            today,
             locked_rate: None,
             stay_override: None,
             addons: &req_data.addons,
-            early_bird: EarlyBirdRequest::None,
+            early_bird: EarlyBirdRequest::Match,
         },
     )
     .await?;
@@ -126,8 +127,12 @@ pub(super) async fn create_booking(
         // Fresh code per attempt: retrying with the same code would collide again.
         let confirmation_code = generate_confirmation_code();
         let new_booking = NewBooking {
-            early_bird_terms: None,
-            early_bird_discount: rust_decimal::Decimal::ZERO,
+            early_bird_check: Some(EarlyBirdCheck {
+                booked_on: today,
+                stay: priced.early_bird_stay.clone(),
+            }),
+            early_bird_terms: calculator.early_bird.clone(),
+            early_bird_discount: calculator.early_bird_discount,
             confirmation_code: confirmation_code.clone(),
             guest_id: req_data.guest_id,
             listing_id: req_data.listing_id,

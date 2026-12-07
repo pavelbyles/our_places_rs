@@ -387,6 +387,11 @@ pub struct NewBooking {
     /// The early-bird discount taken from the stay.
     #[serde(default)]
     pub early_bird_discount: Decimal,
+    /// What the stay was matched on, so the hold can re-run the match under
+    /// the listing lock (spec D11). `None` skips the check: a request's
+    /// accepted price is honoured as it is (D1).
+    #[serde(skip)]
+    pub early_bird_check: Option<EarlyBirdCheck>,
     /// Pre-tax subtotal of add-on services in `currency`.
     #[serde(default)]
     pub addons_subtotal: Decimal,
@@ -399,6 +404,15 @@ pub struct NewBooking {
     /// Guest-selected add-on inputs to re-validate and price under the listing lock.
     #[serde(default)]
     pub selected_addons: Vec<common::addon::SelectedAddonInput>,
+}
+
+/// The inputs an instant hold's early-bird match was made on (#146 D11).
+#[derive(Debug, Clone)]
+pub struct EarlyBirdCheck {
+    /// The Jamaica date the stay was priced as booked on.
+    pub booked_on: chrono::NaiveDate,
+    /// The nights, subtotal and post-length-discount amount that were priced.
+    pub stay: common::early_bird::EarlyBirdStay,
 }
 
 /// A promo code being redeemed by a new booking.
@@ -1901,6 +1915,7 @@ impl DbBookingRequest {
         confirmation_code: String,
     ) -> NewBooking {
         NewBooking {
+            early_bird_check: None,
             early_bird_terms: None,
             early_bird_discount: rust_decimal::Decimal::ZERO,
             confirmation_code,

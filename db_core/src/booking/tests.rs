@@ -149,6 +149,7 @@ async fn test_guest_pending_hold_cancellation_on_new_booking() {
     // Guest places Booking 1 on Villa 1
     let code1 = format!("C{}", Uuid::now_v7().simple())[..10].to_uppercase();
     let new_booking1 = NewBooking {
+        early_bird_check: None,
         early_bird_terms: None,
         early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: code1,
@@ -191,6 +192,7 @@ async fn test_guest_pending_hold_cancellation_on_new_booking() {
     // Guest places Booking 2 on Villa 2
     let code2 = format!("D{}", Uuid::now_v7().simple())[..10].to_uppercase();
     let new_booking2 = NewBooking {
+        early_bird_check: None,
         early_bird_terms: None,
         early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: code2,
@@ -360,6 +362,7 @@ async fn test_update_booking_confirmed_issues_payment_receipt() {
     let code = format!("R{}", Uuid::now_v7().simple())[..10].to_uppercase();
     let check_in = chrono::Utc::now().date_naive() + chrono::Duration::days(30);
     let new_booking = NewBooking {
+        early_bird_check: None,
         early_bird_terms: None,
         early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: code.clone(),
@@ -599,6 +602,7 @@ async fn test_update_booking_date_change_and_revised_receipt() {
 
     let code = format!("R{}", Uuid::new_v4().simple())[..10].to_uppercase();
     let new_booking = NewBooking {
+        early_bird_check: None,
         early_bird_terms: None,
         early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: code.clone(),
@@ -715,6 +719,7 @@ async fn test_update_booking_date_change_and_revised_receipt() {
     // Create a 2nd booking: Nov 10 - Nov 15
     let code2 = format!("S{}", Uuid::new_v4().simple())[..10].to_uppercase();
     let second_booking = NewBooking {
+        early_bird_check: None,
         early_bird_terms: None,
         early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: code2,
@@ -773,6 +778,7 @@ async fn test_update_booking_date_change_and_revised_receipt() {
 
     // Attempt date change on a Pending booking -> BookingNotModifiable
     let pending_req = NewBooking {
+        early_bird_check: None,
         early_bird_terms: None,
         early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: format!("P{}", Uuid::new_v4().simple())[..10].to_uppercase(),

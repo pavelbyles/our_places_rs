@@ -149,6 +149,7 @@ pub(crate) async fn request_history(
 /// An instant hold for `[from, to)` by `guest`.
 pub(crate) fn new_hold(listing: Uuid, guest: Uuid, from: NaiveDate, to: NaiveDate) -> NewBooking {
     NewBooking {
+        early_bird_check: None,
         early_bird_terms: None,
         early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: format!("H{}", Uuid::new_v4().simple())[..10].to_uppercase(),

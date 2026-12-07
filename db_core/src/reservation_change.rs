@@ -2548,6 +2548,7 @@ mod tests {
         let booking = crate::booking::create_booking(
             &pool,
             &NewBooking {
+                early_bird_check: None,
                 early_bird_terms: None,
                 early_bird_discount: rust_decimal::Decimal::ZERO,
                 confirmation_code: code.clone(),
@@ -3259,6 +3260,7 @@ mod addon_tests {
         let booking = crate::booking::create_booking(
             pool,
             &NewBooking {
+                early_bird_check: None,
                 early_bird_terms: None,
                 early_bird_discount: rust_decimal::Decimal::ZERO,
                 confirmation_code: code,

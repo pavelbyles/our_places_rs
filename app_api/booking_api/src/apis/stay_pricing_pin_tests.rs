@@ -222,10 +222,6 @@ async fn the_public_quote_and_hold_match_every_golden_case() {
                 "{name}: promo"
             );
         }
-        if !case["early_bird_rules"].is_null() {
-            // Holds store the early bird from T9.
-            continue;
-        }
 
         let expected = &case["expected"];
         assert_eq!(quote["nights"], expected["nights"], "{name}: nights");
@@ -267,6 +263,7 @@ async fn the_public_quote_and_hold_match_every_golden_case() {
                     "is_business_trip": false,
                     "currency": currency,
                     "agreed_cancellation_policy": "Flexible",
+                    "promo_code": promo,
                 }))
                 .to_request(),
         )

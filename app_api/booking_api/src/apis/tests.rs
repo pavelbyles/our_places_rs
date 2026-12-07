@@ -1908,6 +1908,7 @@ async fn test_unavailable_ranges_endpoint() {
         db_core::booking::create_booking(
             &pool,
             &db_core::models::NewBooking {
+                early_bird_check: None,
                 early_bird_terms: None,
                 early_bird_discount: rust_decimal::Decimal::ZERO,
                 confirmation_code: Uuid::now_v7().simple().to_string()[22..].to_uppercase(),
@@ -2387,6 +2388,7 @@ async fn test_confirmation_code_collision_is_detected() {
     .unwrap();
 
     let booking = |guest_id: Uuid, month: u32| db_core::models::NewBooking {
+        early_bird_check: None,
         early_bird_terms: None,
         early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: "DUPLICATE1".to_string(),

@@ -11,12 +11,13 @@ use chrono::{NaiveDate, Utc};
 use common::availability::{StayInputError, validate_stay_dates};
 use common::booking_request::RequestRefusal;
 use common::currency::CurrencyCode;
+use common::early_bird::EarlyBirdStay;
 use common::models::{
     StayQuoteEarlyBird, StayQuotePromo, StayQuoteRefusal, StayQuoteRequest, StayQuoteResponse,
 };
 use common::pricing::{
-    BookingCalculator, EarlyBirdApplied, EarlyBirdInput, PricingError, StayPricingInput, Taxed,
-    custom_stay_total, fits_booking_columns, price_before_promo,
+    BookingCalculator, EarlyBirdApplied, EarlyBirdInput, PricedBeforePromo, PricingError,
+    StayPricingInput, Taxed, custom_stay_total, fits_booking_columns, price_before_promo_detailed,
 };
 use common::promo::{
     PromoRefusal, PromoStay, PromoTerms, check_status, check_stay_rules, check_usage,
@@ -109,6 +110,9 @@ pub(super) struct PricedStay {
     pub(super) promo: Option<NewBookingPromo>,
     /// Why the code couldn't be used, when asked to report it.
     pub(super) promo_refusal: Option<PromoRefusal>,
+    /// The stay the early-bird step matched on, so a hold can re-run the match
+    /// under the listing lock (spec D11).
+    pub(super) early_bird_stay: EarlyBirdStay,
 }
 
 fn bad_request(message: String) -> ApiError {
@@ -356,7 +360,10 @@ pub(super) async fn price_stay(
             booked_on: request.today,
         },
     };
-    let discounted = price_before_promo(StayPricingInput {
+    let PricedBeforePromo {
+        calculator: discounted,
+        early_bird_stay,
+    } = price_before_promo_detailed(StayPricingInput {
         base_nightly_rate: nightly_price(listing)?,
         minimum_stay: listing.minimum_stay,
         overrides: &raw_overrides,
@@ -423,6 +430,7 @@ pub(super) async fn price_stay(
         currency,
         promo,
         promo_refusal,
+        early_bird_stay,
     })
 }
 

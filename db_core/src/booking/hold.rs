@@ -33,6 +33,38 @@ pub async fn create_booking(
         .map(|(booking, _)| booking)
 }
 
+/// Re-runs the early-bird match on the priced stay against the rules offered
+/// now. A different rule or amount means the guest's price moved: nothing is
+/// written and the guest re-quotes (spec D11).
+async fn recheck_early_bird(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    new_booking: &NewBooking,
+) -> Result<()> {
+    let Some(check) = &new_booking.early_bird_check else {
+        return Ok(());
+    };
+    let rules =
+        crate::early_bird::offered_for_listing(&mut **tx, new_booking.listing_id, check.booked_on)
+            .await?;
+    let now = common::early_bird::select(&rules, &check.stay, check.booked_on)
+        .map_err(crate::error::DbError::EarlyBirdPricing)?
+        .map(|applied| (applied.terms, applied.amount));
+    let priced = new_booking
+        .early_bird_terms
+        .clone()
+        .map(|terms| (terms, new_booking.early_bird_discount));
+    if now == priced {
+        return Ok(());
+    }
+    tracing::warn!(
+        listing_id = %new_booking.listing_id,
+        priced = ?priced.as_ref().map(|(t, e)| (t.rule_id, e)),
+        now = ?now.as_ref().map(|(t, e)| (t.rule_id, e)),
+        "early-bird match changed before the hold"
+    );
+    Err(crate::error::DbError::PriceChanged)
+}
+
 async fn resolve_locked_booking_addons(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     new_booking: &NewBooking,
@@ -133,6 +165,7 @@ async fn resolve_locked_booking_addons(
         promo: new_booking.promo.clone(),
         early_bird_terms: new_booking.early_bird_terms.clone(),
         early_bird_discount: new_booking.early_bird_discount,
+        early_bird_check: new_booking.early_bird_check.clone(),
         addons_subtotal: calculator.addons_subtotal,
         taxable_addons_subtotal: calculator.taxable_addons_subtotal,
         addons: calculator.addons,
@@ -176,6 +209,10 @@ pub async fn create_booking_superseding(
             common::booking_request::RequestRefusal::BookingModeNotAllowed,
         ));
     }
+
+    // The early-bird match is re-run under the listing lock, which every rule
+    // write takes first, so the price can't change between here and the commit.
+    recheck_early_bird(&mut tx, new_booking).await?;
 
     // Re-validate and price selected add-ons under the listing lock so host edits,
     // deactivations, cross-listing substitutions, or drift are caught atomically.

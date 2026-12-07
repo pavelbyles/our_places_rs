@@ -311,7 +311,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_quote_tests stay_pricing_pin`
   - **Dependencies:** T1, T3, T7
 
-- [ ] **Task 9: Hold snapshot, the D11 re-check under lock, and the add-on rebuild**
+- [x] **Task 9: Hold snapshot, the D11 re-check under lock, and the add-on rebuild**
   - **Scope:** M
   - **Description:**
     - `NewBooking` carries the early-bird terms, the amount, `booked_on` and the `EarlyBirdStay` inputs.
@@ -326,10 +326,14 @@ T29 final gates                                        ← all
     - `app_api/booking_api/src/apis/bookings.rs`
     - `db_core/src/booking/early_bird_hold_tests.rs` (new)
   - **Acceptance Criteria:**
-    - [ ] At the `db_core` level: build `NewBooking` from the priced stay, then change the rule with raw SQL. Pausing it, editing it, or adding a better rule each returns `PriceChanged`, with no booking row and no history row. With no change, the hold succeeds and stores the rule ID, terms and amount.
-    - [ ] A hold with add-ons and an early bird has tax, platform fee and total equal to `price_stay`'s figures.
-    - [ ] Editing or deleting the rule after the hold doesn't change the booking.
-    - [ ] HTTP: a 409 body has `code = PRICE_CHANGED`.
+    - [x] At the `db_core` level: build `NewBooking` from the priced stay, then change the rule with raw SQL. Pausing it, editing it, or adding a better rule each returns `PriceChanged`, with no booking row and no history row. With no change, the hold succeeds and stores the rule ID, terms and amount.
+    - [x] A hold with add-ons and an early bird has tax, platform fee and total equal to `price_stay`'s figures.
+    - [x] Editing or deleting the rule after the hold doesn't change the booking.
+    - [x] HTTP: a 409 body has `code = PRICE_CHANGED`.
+  - *Build notes:*
+    - `NewBooking` carries `early_bird_check: Option<EarlyBirdCheck>` (booked-on date + priced `EarlyBirdStay`, `#[serde(skip)]`). The instant hold sets it, so `create_booking_superseding` re-runs `select` against `offered_for_listing` under the listing lock; `None` (requests, D1) skips the check.
+    - A failed re-match is `DbError::EarlyBirdPricing` (500); a different rule or amount is `PriceChanged` (409, logged at warn with both rule ids).
+    - The 409 body is pinned by the `api_core` error-mapping table, not a separate HTTP race test: the race can't be staged through the handler without a hook between pricing and the lock.
   - **Verification Command:** `devenv shell -- cargo test -p db_core early_bird_hold_tests && devenv shell -- cargo test -p booking_api early_bird_hold`
   - **Dependencies:** T6, T8
 
