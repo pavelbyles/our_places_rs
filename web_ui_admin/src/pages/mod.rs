@@ -12,6 +12,8 @@ pub mod currencies;
 pub mod dashboard;
 #[cfg(test)]
 mod dashboard_tests;
+/// Early-bird discount rules on a listing's pricing page (#146).
+pub mod early_bird;
 /// One pair's rate history, scheduled-rate deletion and retirement.
 pub mod exchange_rate_history;
 /// Exchange rate table.

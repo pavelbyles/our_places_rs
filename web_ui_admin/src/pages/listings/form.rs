@@ -707,6 +707,7 @@ pub async fn listing_form(
     // The create endpoint has no booking mode, so new listings start as
     // instant and the mode is set when editing.
     let editing = action != "/admin/listings";
+    let pricing_href = format!("{action}/pricing#early-bird-rules");
     let money_fields = [
         num(
             "price_per_night",
@@ -1081,6 +1082,13 @@ pub async fn listing_form(
                 class="grid gap-4 rounded-xl border border-border p-6 sm:grid-cols-3"
             >
                 <legend class="px-1 text-sm font-semibold">"Pricing & fees"</legend>
+                if editing {
+                    <p class="text-sm text-muted-foreground sm:col-span-3">
+                        "Seasonal rates and early-bird discounts are on the "
+                        <a href=(pricing_href)>"pricing page"</a>
+                        "."
+                    </p>
+                }
                 <label class=(label)>
                     "Base currency"
                     <span

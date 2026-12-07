@@ -639,7 +639,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `cargo test -p web_ui_guest early_bird_notes && (cd web_ui_guest && topcoat l10n check)`
   - **Dependencies:** T10, T21
 
-- [ ] **Task 25: Admin pricing-page rules section (D3)**
+- [x] **Task 25: Admin pricing-page rules section (D3)**
   - **Scope:** M
   - **Description:**
     - New `pages/early_bird.rs` renders the "Early-bird discounts" section on `/admin/listings/{id}/pricing`, using the `#early-bird-rules-container` swap and `managed_listing` + `host_or_admin`.
@@ -654,11 +654,16 @@ T29 final gates                                        ← all
     - `web_ui_admin/src/pages/listings/form.rs`
     - `web_ui_admin/tests/early_bird_rules.rs` (new)
   - **Acceptance Criteria:**
-    - [ ] The fragments render.
-    - [ ] Validation errors render on the row.
-    - [ ] GET on a change path returns 404 or 405.
-    - [ ] The counter is shown.
-    - [ ] `topcoat l10n check` (admin) is clean.
+    - [x] The fragments render.
+    - [x] Validation errors render on the row.
+    - [x] GET on a change path returns 404 or 405.
+    - [x] The counter is shown.
+    - [x] `topcoat l10n check` (admin) is clean.
+  - *Build notes:*
+    - The admin pricing page is English-only (no `t!`), so the section is too; `topcoat l10n check` (admin) shows no new warnings.
+    - Remove asks for confirmation through `hx-confirm`, as the admin's other removals do, rather than a `<dialog>`.
+    - Rule errors come from `listing_api`'s `{code,message}` (the portal only checks that the form parses), shown on the add form or on the rule's row. The pricing page now loads the listing with the user's token (`load_as`), and the unused `load` helper was removed.
+    - Extra fragment: `GET /admin/listings/{id}/early-bird` returns the whole section.
   - **Verification Command:** `cargo test -p web_ui_admin --test early_bird_rules && (cd web_ui_admin && topcoat l10n check)`
   - **Dependencies:** T21
 
