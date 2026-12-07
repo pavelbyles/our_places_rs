@@ -344,6 +344,8 @@ async fn complete_stays_through(
     for booking in eligible {
         let old_booking = booking.clone();
         let update_params = db_core::models::UpdatedBooking {
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             status: Some(BookingStatus::Completed),
             metadata: None,
             door_access_code: None,

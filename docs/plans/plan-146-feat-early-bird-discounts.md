@@ -230,7 +230,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- sqlx migrate run && devenv shell -- cargo test -p db_core early_bird_migration`
   - **Dependencies:** None
 
-- [ ] **Task 6: Early-bird columns on `Booking`, plus `accommodation_net`**
+- [x] **Task 6: Early-bird columns on `Booking`, plus `accommodation_net`**
   - **Scope:** M
   - **Description:**
     - `Booking`, `NewBooking` and `BookingHistory` gain the three fields.
@@ -250,6 +250,11 @@ T29 final gates                                        ← all
     - [ ] The expiry function's history row equals `record_booking_history`'s on shared columns, with `addons_snapshot` compared byte for byte.
     - [ ] An update that clears a match writes NULL/0.
     - [ ] All three `.sqlx` caches are regenerated, and `SQLX_OFFLINE=true cargo check --workspace --tests` is green.
+  - *Build notes:*
+    - `NewBooking` and `UpdatedBooking` carry `early_bird_terms` + `early_bird_discount`; the rule id is always `terms.rule_id`, so the two can't disagree. `UpdatedBooking` writes them outright only under `replace_discounts` (the repricing flag), otherwise keeps them.
+    - History parity: every shared column is equal byte for byte; `addons_snapshot` is equal as parsed `BookingAddonSnapshot` values, with every money field a JSON string. Its bytes differ only in formatting (sqlx decodes a zero NUMERIC as `"0"`, chrono writes `Z` for `+00:00`).
+    - Only the root `.sqlx` is regenerated. `db_core/.sqlx` and `app_api/listing_api/.sqlx` are stale (last regenerated in #48) and unused: the offline build reads the root cache. Regenerating them would add ~800 files.
+    - Hold, request conversion and change paths pass "no early bird" until T8–T9 wire them.
   - **Verification Command:** `devenv shell -- cargo test -p db_core early_bird_booking_tests`
   - **Dependencies:** T2, T5
 

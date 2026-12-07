@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            INSERT INTO booking (\n                id, confirmation_code, guest_id, listing_id, status,\n                date_from, date_to, currency, daily_rate, number_of_persons, total_days,\n                sub_total_price, discount_value, tax_value, fee_breakdown,\n                total_price, cancellation_policy, metadata, door_access_code,\n                cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,\n                created_at, updated_at\n            )\n            VALUES (\n                $1, $2, $3, $4, 'confirmed'::booking_status,\n                $5, $6, 'USD', 200.00, 2, 4,\n                800.00, 0.00, 127.50, '[]'::jsonb,\n                1077.50, 'flexible'::cancellation_policy, $7, NULL,\n                50.00, 100.00, 40.00, 0.1500, 1.000000,\n                NOW(), NOW()\n            )\n            RETURNING\n                id, confirmation_code, guest_id, listing_id, status as \"status: db_core::models::BookingStatus\",\n                date_from, date_to, currency, daily_rate, number_of_persons, total_days,\n                sub_total_price, discount_value, tax_value, fee_breakdown as \"fee_breakdown: Json<Vec<db_core::models::FeeItem>>\",\n                total_price, cancellation_policy as \"cancellation_policy: db_core::models::CancellationPolicy\",\n                metadata as \"metadata: Json<db_core::models::BookingMetadata>\",\n                door_access_code,\n                cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,\n                promo_code_id, promo_terms as \"promo_terms: Json<common::promo::PromoTerms>\",\n                promo_stay_discount, promo_cleaning_discount,\n                addons_subtotal, taxable_addons_subtotal,\n                created_at, updated_at\n            ",
+  "query": "\n            INSERT INTO booking (\n                id, confirmation_code, guest_id, listing_id, status,\n                date_from, date_to, currency, daily_rate, number_of_persons, total_days,\n                sub_total_price, discount_value, tax_value, fee_breakdown,\n                total_price, cancellation_policy, metadata, door_access_code,\n                cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,\n                created_at, updated_at\n            )\n            VALUES (\n                $1, $2, $3, $4, 'confirmed'::booking_status,\n                $5, $6, 'USD', 200.00, 2, 3,\n                600.00, 0.00, 97.50, '[]'::jsonb,\n                827.50, 'flexible'::cancellation_policy, $7, NULL,\n                50.00, 100.00, 30.00, 0.1500, 1.000000,\n                NOW(), NOW()\n            )\n            RETURNING\n                id, confirmation_code, guest_id, listing_id, status as \"status: db_core::models::BookingStatus\",\n                date_from, date_to, currency, daily_rate, number_of_persons, total_days,\n                sub_total_price, discount_value, tax_value, fee_breakdown as \"fee_breakdown: Json<Vec<db_core::models::FeeItem>>\",\n                total_price, cancellation_policy as \"cancellation_policy: db_core::models::CancellationPolicy\",\n                metadata as \"metadata: Json<db_core::models::BookingMetadata>\",\n                door_access_code,\n                cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,\n                promo_code_id, promo_terms as \"promo_terms: Json<common::promo::PromoTerms>\",\n                promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as \"early_bird_terms: Json<common::early_bird::EarlyBirdTerms>\", early_bird_discount,\n                addons_subtotal, taxable_addons_subtotal,\n                created_at, updated_at\n            ",
   "describe": {
     "columns": [
       {
@@ -170,21 +170,36 @@
       },
       {
         "ordinal": 28,
+        "name": "early_bird_rule_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 29,
+        "name": "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 30,
+        "name": "early_bird_discount",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 31,
         "name": "addons_subtotal",
         "type_info": "Numeric"
       },
       {
-        "ordinal": 29,
+        "ordinal": 32,
         "name": "taxable_addons_subtotal",
         "type_info": "Numeric"
       },
       {
-        "ordinal": 30,
+        "ordinal": 33,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 31,
+        "ordinal": 34,
         "name": "updated_at",
         "type_info": "Timestamptz"
       }
@@ -229,11 +244,14 @@
       true,
       false,
       false,
+      true,
+      true,
+      false,
       false,
       false,
       false,
       false
     ]
   },
-  "hash": "58f3227672902def60e248b2eb7d95d4484422559311392bc8699a6b75e0d202"
+  "hash": "c9164f01104f8726392064431d32d8b67f72f54dff283fd9ab5d3d7e8b0782d6"
 }

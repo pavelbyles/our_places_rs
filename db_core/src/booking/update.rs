@@ -271,7 +271,10 @@ async fn write_booking_update(
             promo_code_id = CASE WHEN $22 THEN NULL ELSE promo_code_id END,
             promo_terms = CASE WHEN $22 THEN NULL ELSE promo_terms END,
             promo_stay_discount = CASE WHEN $22 THEN 0 ELSE COALESCE($23, promo_stay_discount) END,
-            promo_cleaning_discount = CASE WHEN $22 THEN 0 ELSE COALESCE($24, promo_cleaning_discount) END
+            promo_cleaning_discount = CASE WHEN $22 THEN 0 ELSE COALESCE($24, promo_cleaning_discount) END,
+            early_bird_rule_id = CASE WHEN $21 THEN $25 ELSE early_bird_rule_id END,
+            early_bird_terms = CASE WHEN $21 THEN $26 ELSE early_bird_terms END,
+            early_bird_discount = CASE WHEN $21 THEN $27 ELSE early_bird_discount END
         WHERE id = $19
         RETURNING id, confirmation_code, guest_id, listing_id, status as "status: BookingStatus", 
             date_from, date_to, currency, daily_rate, number_of_persons, total_days,
@@ -281,7 +284,7 @@ async fn write_booking_update(
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,
@@ -308,7 +311,10 @@ async fn write_booking_update(
         updated_booking.replace_discounts,
         updated_booking.clear_promo,
         updated_booking.promo_stay_discount,
-        updated_booking.promo_cleaning_discount
+        updated_booking.promo_cleaning_discount,
+        updated_booking.early_bird_terms.as_ref().map(|t| t.rule_id),
+        updated_booking.early_bird_terms.as_ref().map(Json) as _,
+        updated_booking.early_bird_discount
     )
     .fetch_one(&mut *conn)
     .await?;

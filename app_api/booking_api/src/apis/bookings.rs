@@ -125,6 +125,8 @@ pub(super) async fn create_booking(
         // Fresh code per attempt: retrying with the same code would collide again.
         let confirmation_code = generate_confirmation_code();
         let new_booking = NewBooking {
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             confirmation_code: confirmation_code.clone(),
             guest_id: req_data.guest_id,
             listing_id: req_data.listing_id,

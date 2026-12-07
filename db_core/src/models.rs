@@ -258,6 +258,12 @@ pub struct Booking {
     pub promo_stay_discount: Decimal,
     /// Promo discount taken from the cleaning fee.
     pub promo_cleaning_discount: Decimal,
+    /// Early-bird rule applied to this booking, if any (#146).
+    pub early_bird_rule_id: Option<Uuid>,
+    /// Immutable copy of the early-bird rule's terms.
+    pub early_bird_terms: Option<Json<common::early_bird::EarlyBirdTerms>>,
+    /// Early-bird discount taken from the stay, after weekly or monthly.
+    pub early_bird_discount: Decimal,
     /// Pre-tax subtotal of snapshotted add-on services in `currency`.
     pub addons_subtotal: Decimal,
     /// Pre-tax subtotal of taxable add-on services in `currency`.
@@ -270,10 +276,12 @@ pub struct Booking {
 }
 
 impl Booking {
-    /// Net accommodation price after weekly or monthly discounts and any promo.
+    /// Net accommodation price after weekly or monthly discounts, any early
+    /// bird and any promo.
     pub fn accommodation_net(&self) -> Decimal {
         self.sub_total_price
             - self.discount_value.unwrap_or(Decimal::ZERO)
+            - self.early_bird_discount
             - self.promo_stay_discount
     }
 
@@ -373,6 +381,12 @@ pub struct NewBooking {
     /// The promo code this booking redeems, if any.
     #[serde(default)]
     pub promo: Option<NewBookingPromo>,
+    /// The early-bird terms applied, if any. The rule id is `terms.rule_id`.
+    #[serde(default)]
+    pub early_bird_terms: Option<common::early_bird::EarlyBirdTerms>,
+    /// The early-bird discount taken from the stay.
+    #[serde(default)]
+    pub early_bird_discount: Decimal,
     /// Pre-tax subtotal of add-on services in `currency`.
     #[serde(default)]
     pub addons_subtotal: Decimal,
@@ -448,6 +462,12 @@ pub struct UpdatedBooking {
     pub promo_cleaning_discount: Option<Decimal>,
     /// Removes the promo and frees its use, because the new stay doesn't qualify.
     pub clear_promo: bool,
+    /// Early-bird terms after repricing. Written outright, with
+    /// `early_bird_discount`, when `replace_discounts` is true: `None` clears
+    /// them. Ignored otherwise.
+    pub early_bird_terms: Option<common::early_bird::EarlyBirdTerms>,
+    /// Early-bird discount after repricing; see `early_bird_terms`.
+    pub early_bird_discount: Decimal,
     /// When true, a transition to `Cancelled` is host-initiated (100% refund, zero retained payout).
     pub host_cancellation: bool,
 }
@@ -500,6 +520,12 @@ pub struct BookingHistory {
     pub addons_snapshot: Json<Vec<common::addon::BookingAddonSnapshot>>,
     /// Pre-tax add-on services subtotal at the time of this transition.
     pub addons_subtotal: Decimal,
+    /// Early-bird rule applied at the time of this transition.
+    pub early_bird_rule_id: Option<Uuid>,
+    /// Early-bird terms at the time of this transition.
+    pub early_bird_terms: Option<Json<common::early_bird::EarlyBirdTerms>>,
+    /// Early-bird discount at the time of this transition.
+    pub early_bird_discount: Decimal,
 
     /// User who performed the change.
     pub changed_by_id: Option<Uuid>,
@@ -1875,6 +1901,8 @@ impl DbBookingRequest {
         confirmation_code: String,
     ) -> NewBooking {
         NewBooking {
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             confirmation_code,
             guest_id: self.guest_id,
             listing_id: self.listing_id,
@@ -1942,6 +1970,9 @@ mod tests {
     #[test]
     fn test_booking_accommodation_net_with_and_without_discount() {
         let mut booking = Booking {
+            early_bird_rule_id: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             id: Uuid::new_v4(),
             confirmation_code: "ABCDEF12".to_string(),
             guest_id: Uuid::new_v4(),

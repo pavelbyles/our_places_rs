@@ -1003,6 +1003,9 @@ mod tests {
             )
         };
         Booking {
+            early_bird_rule_id: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             id: Uuid::nil(),
             confirmation_code: "ABC123".to_string(),
             guest_id: Uuid::nil(),

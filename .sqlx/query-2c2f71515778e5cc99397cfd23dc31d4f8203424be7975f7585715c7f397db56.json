@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO booking (\n            id, confirmation_code, guest_id, listing_id, status,\n            date_from, date_to, currency, daily_rate, number_of_persons, total_days,\n            sub_total_price, discount_value, tax_value, fee_breakdown,\n            total_price, cancellation_policy, metadata, door_access_code,\n            cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,\n            created_at, updated_at, expires_at,\n            promo_code_id, promo_terms, promo_stay_discount, promo_cleaning_discount,\n            addons_subtotal, taxable_addons_subtotal\n        )\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,\n            NOW() + make_interval(mins => $27), $28, $29, $30, $31, $32, $33)\n        RETURNING id, confirmation_code, guest_id, listing_id, status as \"status: BookingStatus\", \n            date_from, date_to, currency, daily_rate, number_of_persons, total_days,\n            sub_total_price, discount_value, tax_value, fee_breakdown as \"fee_breakdown: Json<Vec<FeeItem>>\",\n            total_price, cancellation_policy as \"cancellation_policy: CancellationPolicy\", \n            metadata as \"metadata: Json<crate::models::BookingMetadata>\",\n            door_access_code,\n            cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,\n            promo_code_id, promo_terms as \"promo_terms: Json<common::promo::PromoTerms>\",\n            promo_stay_discount, promo_cleaning_discount,\n            addons_subtotal, taxable_addons_subtotal,\n            created_at, updated_at\n        ",
+  "query": "\n            INSERT INTO booking (\n                id, confirmation_code, guest_id, listing_id, status,\n                date_from, date_to, currency, daily_rate, number_of_persons, total_days,\n                sub_total_price, discount_value, tax_value, fee_breakdown,\n                total_price, cancellation_policy, metadata, door_access_code,\n                cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,\n                created_at, updated_at\n            )\n            VALUES (\n                $1, $2, $3, $4, 'confirmed'::booking_status,\n                $5, $6, 'USD', 200.00, 2, 4,\n                800.00, 0.00, 127.50, '[]'::jsonb,\n                1077.50, 'flexible'::cancellation_policy, $7, NULL,\n                50.00, 100.00, 40.00, 0.1500, 1.000000,\n                NOW(), NOW()\n            )\n            RETURNING\n                id, confirmation_code, guest_id, listing_id, status as \"status: db_core::models::BookingStatus\",\n                date_from, date_to, currency, daily_rate, number_of_persons, total_days,\n                sub_total_price, discount_value, tax_value, fee_breakdown as \"fee_breakdown: Json<Vec<db_core::models::FeeItem>>\",\n                total_price, cancellation_policy as \"cancellation_policy: db_core::models::CancellationPolicy\",\n                metadata as \"metadata: Json<db_core::models::BookingMetadata>\",\n                door_access_code,\n                cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,\n                promo_code_id, promo_terms as \"promo_terms: Json<common::promo::PromoTerms>\",\n                promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as \"early_bird_terms: Json<common::early_bird::EarlyBirdTerms>\", early_bird_discount,\n                addons_subtotal, taxable_addons_subtotal,\n                created_at, updated_at\n            ",
   "describe": {
     "columns": [
       {
@@ -25,7 +25,7 @@
       },
       {
         "ordinal": 4,
-        "name": "status: BookingStatus",
+        "name": "status: db_core::models::BookingStatus",
         "type_info": {
           "Custom": {
             "name": "booking_status",
@@ -87,7 +87,7 @@
       },
       {
         "ordinal": 14,
-        "name": "fee_breakdown: Json<Vec<FeeItem>>",
+        "name": "fee_breakdown: Json<Vec<db_core::models::FeeItem>>",
         "type_info": "Jsonb"
       },
       {
@@ -97,7 +97,7 @@
       },
       {
         "ordinal": 16,
-        "name": "cancellation_policy: CancellationPolicy",
+        "name": "cancellation_policy: db_core::models::CancellationPolicy",
         "type_info": {
           "Custom": {
             "name": "cancellation_policy",
@@ -115,7 +115,7 @@
       },
       {
         "ordinal": 17,
-        "name": "metadata: Json<crate::models::BookingMetadata>",
+        "name": "metadata: Json<db_core::models::BookingMetadata>",
         "type_info": "Jsonb"
       },
       {
@@ -170,21 +170,36 @@
       },
       {
         "ordinal": 28,
+        "name": "early_bird_rule_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 29,
+        "name": "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 30,
+        "name": "early_bird_discount",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 31,
         "name": "addons_subtotal",
         "type_info": "Numeric"
       },
       {
-        "ordinal": 29,
+        "ordinal": 32,
         "name": "taxable_addons_subtotal",
         "type_info": "Numeric"
       },
       {
-        "ordinal": 30,
+        "ordinal": 33,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 31,
+        "ordinal": 34,
         "name": "updated_at",
         "type_info": "Timestamptz"
       }
@@ -195,60 +210,9 @@
         "Varchar",
         "Uuid",
         "Uuid",
-        {
-          "Custom": {
-            "name": "booking_status",
-            "kind": {
-              "Enum": [
-                "pending",
-                "confirmed",
-                "cancelled",
-                "completed"
-              ]
-            }
-          }
-        },
         "Date",
         "Date",
-        "Bpchar",
-        "Numeric",
-        "Int4",
-        "Int4",
-        "Numeric",
-        "Numeric",
-        "Numeric",
-        "Jsonb",
-        "Numeric",
-        {
-          "Custom": {
-            "name": "cancellation_policy",
-            "kind": {
-              "Enum": [
-                "flexible",
-                "moderate",
-                "strict",
-                "firm",
-                "limited"
-              ]
-            }
-          }
-        },
-        "Jsonb",
-        "Text",
-        "Numeric",
-        "Numeric",
-        "Numeric",
-        "Numeric",
-        "Numeric",
-        "Timestamptz",
-        "Timestamptz",
-        "Int4",
-        "Uuid",
-        "Jsonb",
-        "Numeric",
-        "Numeric",
-        "Numeric",
-        "Numeric"
+        "Jsonb"
       ]
     },
     "nullable": [
@@ -280,11 +244,14 @@
       true,
       false,
       false,
+      true,
+      true,
+      false,
       false,
       false,
       false,
       false
     ]
   },
-  "hash": "a36800d9ef04f720254058f6aeab3312ac2571c6bb32a03f1a7debffd662451f"
+  "hash": "2c2f71515778e5cc99397cfd23dc31d4f8203424be7975f7585715c7f397db56"
 }

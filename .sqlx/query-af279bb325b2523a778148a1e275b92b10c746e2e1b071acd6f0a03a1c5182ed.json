@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, booking_id, confirmation_code, guest_id, listing_id, \n            status as \"status: BookingStatus\", date_from, date_to, currency, \n            daily_rate, number_of_persons, total_days, sub_total_price, \n            discount_value, tax_value, fee_breakdown as \"fee_breakdown: Json<Vec<FeeItem>>\", \n            total_price, cancellation_policy as \"cancellation_policy: CancellationPolicy\", \n            metadata as \"metadata: Json<crate::models::BookingMetadata>\", \n            door_access_code,\n            addons_snapshot as \"addons_snapshot: Json<Vec<BookingAddonSnapshot>>\",\n            addons_subtotal,\n            changed_by_id, change_reason, created_at\n        FROM booking_history\n        WHERE booking_id = $1\n        ORDER BY created_at ASC\n        ",
+  "query": "\n        SELECT id, booking_id, confirmation_code, guest_id, listing_id, \n            status as \"status: BookingStatus\", date_from, date_to, currency, \n            daily_rate, number_of_persons, total_days, sub_total_price, \n            discount_value, tax_value, fee_breakdown as \"fee_breakdown: Json<Vec<FeeItem>>\", \n            total_price, cancellation_policy as \"cancellation_policy: CancellationPolicy\", \n            metadata as \"metadata: Json<crate::models::BookingMetadata>\", \n            door_access_code,\n            addons_snapshot as \"addons_snapshot: Json<Vec<BookingAddonSnapshot>>\",\n            addons_subtotal,\n            early_bird_rule_id,\n            early_bird_terms as \"early_bird_terms: Json<common::early_bird::EarlyBirdTerms>\",\n            early_bird_discount,\n            changed_by_id, change_reason, created_at\n        FROM booking_history\n        WHERE booking_id = $1\n        ORDER BY created_at ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -140,16 +140,31 @@
       },
       {
         "ordinal": 22,
-        "name": "changed_by_id",
+        "name": "early_bird_rule_id",
         "type_info": "Uuid"
       },
       {
         "ordinal": 23,
+        "name": "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 24,
+        "name": "early_bird_discount",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 25,
+        "name": "changed_by_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 26,
         "name": "change_reason",
         "type_info": "Text"
       },
       {
-        "ordinal": 24,
+        "ordinal": 27,
         "name": "created_at",
         "type_info": "Timestamptz"
       }
@@ -184,8 +199,11 @@
       false,
       true,
       true,
+      false,
+      true,
+      true,
       false
     ]
   },
-  "hash": "3c0ca5b91203709d13c1e0358615256f5abe4f4ffbacede359402c8f5ab8c157"
+  "hash": "af279bb325b2523a778148a1e275b92b10c746e2e1b071acd6f0a03a1c5182ed"
 }

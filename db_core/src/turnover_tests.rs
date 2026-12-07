@@ -723,6 +723,8 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
     let b1 = crate::booking::create_booking(
         &pool,
         &NewBooking {
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             confirmation_code: format!("HK{}", &Uuid::now_v7().simple().to_string()[24..32])
                 .to_uppercase(),
             guest_id: guest,
@@ -901,6 +903,8 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
     let b2 = crate::booking::create_booking(
         &pool,
         &NewBooking {
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             confirmation_code: format!("HK{}", &Uuid::now_v7().simple().to_string()[24..32])
                 .to_uppercase(),
             guest_id: guest,

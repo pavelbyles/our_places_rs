@@ -733,7 +733,7 @@ async fn lock_listing_booking_promo(
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking
@@ -1298,7 +1298,7 @@ async fn lock_quote_change_entities(
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking
@@ -1943,7 +1943,7 @@ async fn apply_approved_change_tx(
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,
@@ -2548,6 +2548,8 @@ mod tests {
         let booking = crate::booking::create_booking(
             &pool,
             &NewBooking {
+                early_bird_terms: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 confirmation_code: code.clone(),
                 guest_id,
                 listing_id: listing.id,
@@ -3257,6 +3259,8 @@ mod addon_tests {
         let booking = crate::booking::create_booking(
             pool,
             &NewBooking {
+                early_bird_terms: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 confirmation_code: code,
                 guest_id,
                 listing_id: listing.id,
