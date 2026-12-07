@@ -55,13 +55,15 @@ pub async fn insert_tax_document(
             jmd_total_amount,
             line_items,
             promo_code,
-            promo_discount
+            promo_discount,
+            early_bird_percent,
+            early_bird_discount
         )
         VALUES (
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
             $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
             $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
-            $31, $32, $33, $34, $35, $36, $37
+            $31, $32, $33, $34, $35, $36, $37, $38, $39
         )
         RETURNING
             id,
@@ -102,6 +104,8 @@ pub async fn insert_tax_document(
             line_items,
             promo_code,
             promo_discount,
+            early_bird_percent,
+            early_bird_discount,
             created_at
         "#,
         doc.document_type as TaxDocumentType,
@@ -140,7 +144,9 @@ pub async fn insert_tax_document(
         doc.jmd_total_amount,
         doc.line_items,
         doc.promo_code,
-        doc.promo_discount
+        doc.promo_discount,
+        doc.early_bird_percent,
+        doc.early_bird_discount
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -199,6 +205,8 @@ pub async fn supersede_active(
             line_items,
             promo_code,
             promo_discount,
+            early_bird_percent,
+            early_bird_discount,
             created_at
         "#,
         booking_id,
@@ -257,6 +265,8 @@ where
             line_items,
             promo_code,
             promo_discount,
+            early_bird_percent,
+            early_bird_discount,
             created_at
         FROM tax_document
         WHERE booking_id = $1
@@ -321,6 +331,8 @@ where
             line_items,
             promo_code,
             promo_discount,
+            early_bird_percent,
+            early_bird_discount,
             created_at
         FROM tax_document
         WHERE booking_id = $1 AND document_number = $2
@@ -533,6 +545,8 @@ pub async fn issue_payment_receipt(
         line_items: line_items_val,
         promo_code: promo_code_of(booking),
         promo_discount: booking.promo_stay_discount + booking.promo_cleaning_discount,
+        early_bird_percent: early_bird_percent_of(booking),
+        early_bird_discount: booking.early_bird_discount,
     };
 
     insert_tax_document(conn, &new_doc).await
@@ -715,6 +729,8 @@ pub async fn issue_tax_invoice(
         line_items: line_items_val,
         promo_code: promo_code_of(booking),
         promo_discount: booking.promo_stay_discount + booking.promo_cleaning_discount,
+        early_bird_percent: early_bird_percent_of(booking),
+        early_bird_discount: booking.early_bird_discount,
     };
 
     insert_tax_document(conn, &new_doc).await
@@ -771,6 +787,8 @@ where
             line_items,
             promo_code,
             promo_discount,
+            early_bird_percent,
+            early_bird_discount,
             created_at
         FROM tax_document
         WHERE booking_id = $1 AND document_type = $2 AND status = 'issued'::tax_document_status
@@ -782,6 +800,16 @@ where
     .await?;
 
     Ok(row)
+}
+
+/// The early-bird percentage, when the booking has a non-zero early bird
+/// to show on its documents (#146).
+fn early_bird_percent_of(booking: &Booking) -> Option<Decimal> {
+    booking
+        .early_bird_terms
+        .as_ref()
+        .filter(|_| booking.early_bird_discount > Decimal::ZERO)
+        .map(|terms| terms.0.percent)
 }
 
 /// The code a booking redeemed, for showing on its documents.
@@ -998,6 +1026,8 @@ pub async fn issue_refund_receipt_with_initiator(
         line_items: line_items_val,
         promo_code: promo_code_of(booking),
         promo_discount: booking.promo_stay_discount + booking.promo_cleaning_discount,
+        early_bird_percent: early_bird_percent_of(booking),
+        early_bird_discount: booking.early_bird_discount,
     };
 
     insert_tax_document(conn, &new_doc).await
@@ -1403,6 +1433,145 @@ mod promo_tests {
         assert_eq!(docs[0].promo_code, None);
         assert_eq!(docs[0].promo_discount, Decimal::ZERO);
         assert_eq!(docs[0].cleaning_fee, dec!(100.00));
+    }
+}
+
+#[cfg(test)]
+mod early_bird_tests {
+    //! The early-bird discount on tax documents and refund receipts (#146).
+
+    use crate::models::{
+        BookingStatus, SupplierInfo, TaxDocumentRow, TaxDocumentType, UpdatedBooking,
+    };
+    use crate::promo_tests::{migrated_db, raw_booking, raw_listing, raw_user};
+    use common::tax_document::InvoiceLineItem;
+    use rust_decimal::Decimal;
+    use rust_decimal_macros::dec;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    fn supplier() -> SupplierInfo {
+        SupplierInfo {
+            supplier_name: "Our Places Jamaica Limited".to_string(),
+            supplier_address: "Main Street, Ocho Rios, Jamaica".to_string(),
+            supplier_trn: "000-111-222".to_string(),
+        }
+    }
+
+    /// 7 nights: 1000 less 100 weekly, less a 10% early bird of 90 when
+    /// `with_early_bird`; cleaning 100, deposit 200.
+    async fn hold(pool: &PgPool, with_early_bird: bool) -> Uuid {
+        let host = raw_user(pool).await;
+        let guest = raw_user(pool).await;
+        let villa = raw_listing(pool, host).await;
+        let booking = raw_booking(pool, guest, villa, "pending").await;
+        let (tax, platform, total) = if with_early_bird {
+            (dec!(136.50), dec!(40.50), dec!(1287.00))
+        } else {
+            (dec!(150.00), dec!(45.00), dec!(1395.00))
+        };
+        sqlx::query(
+            "UPDATE booking SET expires_at = NOW() + INTERVAL '1 hour', sub_total_price = 1000,
+                 discount_value = 100, cleaning_fee = 100, damage_deposit = 200, platform_fee = $2,
+                 tax_rate = 0.15, tax_value = $3, total_price = $4, date_from = '2030-06-01',
+                 date_to = '2030-06-08', total_days = 7 WHERE id = $1",
+        )
+        .bind(booking)
+        .bind(platform)
+        .bind(tax)
+        .bind(total)
+        .execute(pool)
+        .await
+        .unwrap();
+        if with_early_bird {
+            let rule: Uuid = sqlx::query_scalar(
+                "INSERT INTO listing_early_bird_rule (listing_id, kind, percent, lead_days)
+                 VALUES ($1, 'lead_time', 10, 30) RETURNING id",
+            )
+            .bind(villa)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "UPDATE booking SET early_bird_rule_id = $2, early_bird_discount = 90,
+                     early_bird_terms = jsonb_build_object('rule_id', $2::text, 'kind', 'lead_time',
+                         'lead_days', 30, 'percent', '10')
+                 WHERE id = $1",
+            )
+            .bind(booking)
+            .bind(rule)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        booking
+    }
+
+    async fn set_status(pool: &PgPool, id: Uuid, status: BookingStatus) {
+        crate::booking::update_booking(
+            pool,
+            id,
+            &UpdatedBooking {
+                status: Some(status),
+                ..Default::default()
+            },
+            &supplier(),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn document(pool: &PgPool, id: Uuid, kind: TaxDocumentType) -> TaxDocumentRow {
+        crate::tax_document::list_for_booking(pool, id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|d| d.document_type == kind)
+            .expect("the document")
+    }
+
+    fn lines_add_up(doc: &TaxDocumentRow) {
+        let lines: Vec<InvoiceLineItem> = serde_json::from_value(doc.line_items.clone()).unwrap();
+        let sum: Decimal = lines.iter().map(|l| l.total_amount).sum();
+        assert_eq!(sum, doc.total_amount, "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn the_receipt_and_refund_carry_the_early_bird_and_add_up() {
+        let test_db = migrated_db();
+        let pool = test_db.get_pool().await;
+        let booking = hold(&pool, true).await;
+        set_status(&pool, booking, BookingStatus::Confirmed).await;
+
+        let receipt = document(&pool, booking, TaxDocumentType::PaymentReceipt).await;
+        assert_eq!(receipt.early_bird_percent, Some(dec!(10)));
+        assert_eq!(receipt.early_bird_discount, dec!(90.00));
+        assert_eq!(receipt.accommodation_net, dec!(810.00));
+        assert_eq!(receipt.taxable_amount, dec!(910.00));
+        assert_eq!(receipt.tax_amount, dec!(136.50));
+        lines_add_up(&receipt);
+
+        set_status(&pool, booking, BookingStatus::Cancelled).await;
+        let refund = document(&pool, booking, TaxDocumentType::RefundReceipt).await;
+        assert_eq!(refund.early_bird_percent, Some(dec!(10)));
+        assert_eq!(refund.early_bird_discount, dec!(90.00));
+        assert_eq!(
+            refund.total_amount + refund.retained_amount.unwrap_or_default(),
+            dec!(1287.00)
+        );
+    }
+
+    #[tokio::test]
+    async fn no_early_bird_means_no_line() {
+        let test_db = migrated_db();
+        let pool = test_db.get_pool().await;
+        let booking = hold(&pool, false).await;
+        set_status(&pool, booking, BookingStatus::Confirmed).await;
+
+        let receipt = document(&pool, booking, TaxDocumentType::PaymentReceipt).await;
+        assert_eq!(receipt.early_bird_percent, None);
+        assert_eq!(receipt.early_bird_discount, Decimal::ZERO);
+        lines_add_up(&receipt);
     }
 }
 

@@ -473,7 +473,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- cargo test -p db_core early_bird_ledger_tests && cargo test -p common csv`
   - **Dependencies:** T6
 
-- [ ] **Task 16: Tax documents and refund receipts**
+- [x] **Task 16: Tax documents and refund receipts**
   - **Scope:** S
   - **Description:** Copy `early_bird_percent` and `early_bird_discount` at issue, and show the line between the weekly/monthly and promo lines.
   - **Files Touched:**
@@ -481,8 +481,11 @@ T29 final gates                                        ← all
     - `db_core/src/tax_document.rs`
     - `app_api/booking_api/src/apis/documents.rs`
   - **Acceptance Criteria:**
-    - [ ] With E > 0, net + tax = total on both the tax document and the refund receipt.
-    - [ ] There's no line when E = 0.
+    - [x] With E > 0, net + tax = total on both the tax document and the refund receipt.
+    - [x] There's no line when E = 0.
+  - *Build notes:*
+    - Line items stay net (they already were for weekly/monthly and promo), so they still sum to the total; the early bird is an "Includes early-bird discount (P%)" summary row on the guest document view, rendered before the promo row. `early_bird_percent` is stored only when E > 0.
+    - Tests: `db_core` `tax_document::early_bird_tests` (receipt and refund receipt) and a `web_ui_guest` render test. The display change is in `web_ui_guest/src/pages/documents.rs`; `apis/documents.rs` needed no change (it reads `accommodation_net()`).
   - **Verification Command:** `devenv shell -- cargo test -p db_core tax_document early_bird && cargo test -p common tax_document`
   - **Dependencies:** T6
 

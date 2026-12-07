@@ -73,6 +73,8 @@ const DOC_IDS: [&str; 20] = [
 
 fn doc(kind: TaxDocumentType, status: TaxDocumentStatus, currency: &str) -> TaxDocumentResponse {
     TaxDocumentResponse {
+        early_bird_percent: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         id: Uuid::nil(),
         document_type: kind,
         document_number: "REC-2026-OP-E2E-7788".into(),

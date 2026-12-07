@@ -376,6 +376,14 @@ pub struct TaxDocumentResponse {
     #[serde(default, with = "rust_decimal::serde::str")]
     #[schema(value_type = String, example = "100.00")]
     pub promo_discount: Decimal,
+    /// The early-bird percentage, when the stay had one (#146).
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[schema(value_type = Option<String>, example = "10")]
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount. Already reflected in the net amounts.
+    #[serde(default, with = "rust_decimal::serde::str")]
+    #[schema(value_type = String, example = "90.00")]
+    pub early_bird_discount: Decimal,
     /// When this was created.
     pub created_at: DateTime<Utc>,
 }

@@ -668,6 +668,10 @@ pub struct NewTaxDocument {
     pub promo_code: Option<String>,
     /// The whole promo discount. Already reflected in the net amounts.
     pub promo_discount: Decimal,
+    /// The early-bird percentage, when the stay had one (#146).
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount. Already reflected in the net amounts.
+    pub early_bird_discount: Decimal,
 }
 
 /// Row entity representation of a compliance tax document in PostgreSQL.
@@ -749,6 +753,10 @@ pub struct TaxDocumentRow {
     pub promo_code: Option<String>,
     /// The whole promo discount. Already reflected in the net amounts.
     pub promo_discount: Decimal,
+    /// The early-bird percentage, when the stay had one (#146).
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount. Already reflected in the net amounts.
+    pub early_bird_discount: Decimal,
     /// When this was created.
     pub created_at: DateTime<Utc>,
 }
@@ -802,6 +810,8 @@ impl From<TaxDocumentRow> for common::tax_document::TaxDocumentResponse {
             line_items,
             promo_code: r.promo_code,
             promo_discount: r.promo_discount,
+            early_bird_percent: r.early_bird_percent,
+            early_bird_discount: r.early_bird_discount,
             addons_subtotal,
             created_at: r.created_at,
         }

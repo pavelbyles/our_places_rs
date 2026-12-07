@@ -57,6 +57,13 @@ pub async fn guest_tax_document_view(
     let jmd_total = money("JMD", doc.jmd_total_amount);
     let item = |amount: Decimal| item_amount(&cur, amount);
     let acc = item(doc.accommodation_net);
+    let early_bird = (doc.early_bird_discount > Decimal::ZERO).then(|| {
+        let label = doc.early_bird_percent.map_or_else(
+            || "Includes early-bird discount:".to_string(),
+            |p| format!("Includes early-bird discount ({}%):", p.normalize()),
+        );
+        (label, format!("-{}", item(doc.early_bird_discount)))
+    });
     let promo = doc.promo_code.clone().map(|code| {
         (
             format!("Includes promo discount ({code}):"),
@@ -322,6 +329,12 @@ pub async fn guest_tax_document_view(
                             <dd id="tot-addons" class="tabular-nums">(addons_sub)</dd>
                         </div>
                     }
+                    if let Some((label, amount)) = early_bird {
+                        <div class=(row)>
+                            <dt>(label)</dt>
+                            <dd id="tot-early-bird" class="tabular-nums">(amount)</dd>
+                        </div>
+                    }
                     if let Some((label, amount)) = promo {
                         <div class=(row)>
                             <dt>(label)</dt>
@@ -438,6 +451,8 @@ mod document_addons_tests {
     fn document_fixture() -> TaxDocumentResponse {
         let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap_or_default();
         TaxDocumentResponse {
+            early_bird_percent: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             id: Uuid::from_u128(1),
             document_type: TaxDocumentType::PaymentReceipt,
             document_number: "REC-2030-OP123".to_string(),
@@ -598,6 +613,34 @@ mod document_addons_tests {
         assert!(html.contains(r#"id="tot-addons""#), "{html}");
         assert!(html.contains("$200.00"), "{html}");
         assert!(html.contains(r#"id="tax-doc-addons-summary""#), "{html}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_early_bird_line_shows_only_with_a_discount()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let cx = &crate::l10n::test_cx("en");
+        let mut doc = document_fixture();
+        doc.early_bird_percent = Some(Decimal::new(10, 0));
+        doc.early_bird_discount = Decimal::new(9000, 2);
+        let html = view! { guest_tax_document_view(doc: doc) }
+            .first()
+            .await
+            .map_err(|e| format!("render failed: {e}"))?
+            .render(cx);
+        assert!(html.contains(r#"id="tot-early-bird""#), "{html}");
+        assert!(
+            html.contains("Includes early-bird discount (10%):"),
+            "{html}"
+        );
+        assert!(html.contains("-$90.00"), "{html}");
+
+        let html = view! { guest_tax_document_view(doc: document_fixture()) }
+            .first()
+            .await
+            .map_err(|e| format!("render failed: {e}"))?
+            .render(cx);
+        assert!(!html.contains("tot-early-bird"), "{html}");
         Ok(())
     }
 }
