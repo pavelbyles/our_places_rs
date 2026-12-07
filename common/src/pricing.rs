@@ -1599,6 +1599,59 @@ mod pricing_core_tests {
         }
     }
 
+    /// A case's early-bird rules, created in file order.
+    fn early_bird_rules(case: &serde_json::Value) -> Vec<crate::early_bird::EarlyBirdRule> {
+        case["early_bird_rules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(i, row)| {
+                let input: crate::early_bird::EarlyBirdRuleInput =
+                    match serde_json::from_value(row.clone()) {
+                        Ok(input) => input,
+                        Err(e) => panic!("early_bird_rules[{i}]: {e}"),
+                    };
+                crate::early_bird::EarlyBirdRule {
+                    id: uuid::Uuid::from_u128(i as u128 + 1),
+                    kind: input.kind,
+                    percent: input.percent,
+                    created_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH
+                        + chrono::Duration::seconds(i as i64),
+                }
+            })
+            .collect()
+    }
+
+    /// A case's percentage promo, if it has one.
+    fn promo_terms(value: &serde_json::Value) -> Option<PromoTerms> {
+        (!value.is_null()).then(|| PromoTerms {
+            code: "GOLDEN".to_string(),
+            discount_type: crate::promo::PromoDiscountType::Percentage,
+            discount_value: amount(&value["percent"]),
+            scope: match value["scope"].as_str() {
+                Some("stay_and_cleaning") => crate::promo::PromoScope::StayAndCleaning,
+                _ => crate::promo::PromoScope::Stay,
+            },
+            currency: None,
+            exchange_rate: Decimal::ONE,
+            min_nights: None,
+            min_booking_value: None,
+            stay_from: None,
+            stay_to: None,
+        })
+    }
+
+    fn finish_with(
+        calculator: BookingCalculator<EarlyBirdApplied>,
+        promo: Option<&PromoTerms>,
+    ) -> BookingCalculator<Taxed> {
+        calculator
+            .apply_promo(promo)
+            .apply_taxes(SupportedCountry::tax_rate_for("Jamaica"))
+            .finalize()
+    }
+
     fn finish(calculator: BookingCalculator<EarlyBirdApplied>) -> BookingCalculator<Taxed> {
         calculator
             .apply_promo(None)
@@ -1629,6 +1682,15 @@ mod pricing_core_tests {
                     )
                 })
                 .collect();
+            let rules = early_bird_rules(&case);
+            let early_bird = match case["booked_on"].as_str() {
+                Some(_) => EarlyBirdInput::Match {
+                    rules: &rules,
+                    booked_on: date(&case["booked_on"]),
+                },
+                None => EarlyBirdInput::NotApplicable,
+            };
+            let promo = promo_terms(&case["promo"]);
             let priced = price_before_promo(StayPricingInput {
                 base_nightly_rate: amount(&fields["price_per_night"]),
                 minimum_stay: 1,
@@ -1643,9 +1705,9 @@ mod pricing_core_tests {
                 damage_deposit: amount(&fields["damage_deposit"]),
                 weekly_discount_percentage: optional(&fields["weekly"]),
                 monthly_discount_percentage: optional(&fields["monthly"]),
-                early_bird: EarlyBirdInput::NotApplicable,
+                early_bird,
             })
-            .map(finish);
+            .map(|calculator| finish_with(calculator, promo.as_ref()));
             let priced = match priced {
                 Ok(priced) => priced,
                 Err(e) => panic!("{name}: {e}"),
@@ -1660,6 +1722,16 @@ mod pricing_core_tests {
             assert_eq!(
                 priced.discount_value.unwrap_or(Decimal::ZERO),
                 amount(&expected["stay_discount"]),
+                "{name}"
+            );
+            assert_eq!(
+                priced.early_bird_discount,
+                optional(&expected["early_bird_discount"]).unwrap_or(Decimal::ZERO),
+                "{name}"
+            );
+            assert_eq!(
+                priced.promo_stay_discount,
+                optional(&expected["promo_stay_discount"]).unwrap_or(Decimal::ZERO),
                 "{name}"
             );
             assert_eq!(

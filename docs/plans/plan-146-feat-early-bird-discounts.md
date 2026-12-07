@@ -187,7 +187,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `cargo test -p common early_bird_calc_tests && cargo test -p common --doc pricing && devenv shell -- cargo test -p booking_api booking_update_characterization`
   - **Dependencies:** T2
 
-- [ ] **Task 4: Golden schema and the worked example (unit consumer)**
+- [x] **Task 4: Golden schema and the worked example (unit consumer)**
   - **Scope:** S
   - **Description:** `stay_pricing_golden.json` cases gain optional `early_bird_rules[]` and `booked_on`. The unit consumer (`pricing.rs` golden test) passes them through. Add the spec §1.4 worked example (total 9,478.00). The integration consumers are updated in T8 and T10.
   - **Files Touched:**
@@ -196,6 +196,7 @@ T29 final gates                                        ← all
   - **Acceptance Criteria:**
     - [ ] The worked example reproduces every line of the §1.4 table.
     - [ ] Every existing case gives `early_bird_discount = 0` and an unchanged total.
+  - *Build note:* cases may also carry an optional percentage `promo` (`percent`, `scope`), which only the unit consumer applies. The booking pin and search consumers skip cases with `early_bird_rules` until T8 and T10 remove the filter.
   - **Verification Command:** `cargo test -p common golden`
   - **Dependencies:** T3
 
