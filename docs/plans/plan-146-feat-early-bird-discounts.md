@@ -683,7 +683,7 @@ T29 final gates                                        ← all
 
 ## Phase G: Finish
 
-- [ ] **Task 27: Playwright E2E**
+- [x] **Task 27: Playwright E2E**
   - **Scope:** M
   - **Description:**
     - Add the `seedEarlyBirdRule(listingId, {...})` helper in `playwright/e2e/fixtures/`, with dates relative to today.
@@ -694,8 +694,14 @@ T29 final gates                                        ← all
     - `playwright/e2e/admin-portal/early-bird.spec.ts` (new)
     - `playwright/e2e/guest-portal/early-bird.spec.ts` (new)
   - **Acceptance Criteria:**
-    - [ ] Both specs pass on the chromium projects, with no hard-coded dates.
-  - **Verification Command:** `devenv shell -- npx playwright test early-bird --project=guest-portal-chromium --project=admin-portal-chromium`
+    - [x] Both specs pass on the chromium projects, with no hard-coded dates.
+  - *Build notes:*
+    - Rules are seeded on a `createListingCopy()` listing, never the seeded villa, so specs that check exact totals there aren't affected. The copy and its rules are removed by global setup (rules cascade).
+    - The filter `early-bird` also matches the worktree path, so it runs the whole suite. Use `npx playwright test early-bird.spec` instead. All 6 early-bird tests pass on chromium.
+    - The e2e run caught a bug: the edit form's link was `/admin/listings/{id}/edit/pricing`. It's fixed with `pricing_section_href` in `form.rs`, plus a unit test.
+    - `payouts-admin.spec.ts` asserted a stale CSV layout (`cleaning_fee,promo_code`, which was already failing before this branch because `addons_subtotal` sits between). It now asserts the current columns, including `early_bird_discount`.
+    - Not this branch (code untouched): `admin auth` legacy redirect 308 vs 303, the `staff-users` cleaner card, and the map/pin specs (no local tiles). `checkout-flow` "same total" failed once on a random-date collision (DATE_UNAVAILABLE) and passed on re-run.
+  - **Verification Command:** `devenv shell -- npx playwright test early-bird.spec --project=guest-portal-chromium --project=admin-portal-chromium`
   - **Dependencies:** T23, T24, T25
 
 - [ ] **Task 28: Docs and API contracts**
