@@ -579,7 +579,7 @@ T29 final gates                                        ← all
 
 ## Phase F: Portals
 
-- [ ] **Task 22: Shared breakdown rows**
+- [x] **Task 22: Shared breakdown rows**
   - **Scope:** S
   - **Description:** In `price_breakdown.rs` and `tax_document_view.rs`, add an "Early-bird discount (p%)" row between the weekly/monthly and promo rows, hidden when the amount is 0.
   - **Files Touched:**
@@ -588,7 +588,10 @@ T29 final gates                                        ← all
     - `web_ui_common/tests/money_parity.rs`
     - `web_ui_common/tests/domain_parity.rs`
   - **Acceptance Criteria:**
-    - [ ] The row order is asserted, the row is hidden at 0, and the figures are the same in EN/ES/FR.
+    - [x] The row order is asserted, the row is hidden at 0, and the figures are the same in EN/ES/FR.
+  - *Build notes:*
+    - `PriceBreakdown` gains `early_bird_percent`/`early_bird_discount`, filled from the quote and from `common::booking_request::PriceBreakdown`, which also gained the two fields (`serde(default)`, from the request snapshot) so request and custom-quote prices can show the row.
+    - New key `bd_early_bird` in `web_ui_common` en/es/fr `breakdown.ftl`; the percentage uses a decimal comma in es/fr. The tax document row stays English (statutory, FR-14).
   - **Verification Command:** `cargo test -p web_ui_common money_parity domain_parity`
   - **Dependencies:** T21
 

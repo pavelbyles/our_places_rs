@@ -58,6 +58,13 @@ pub async fn tax_document_view(
     let jmd_total = money("JMD", doc.jmd_total_amount);
     let item = |amount: Decimal| item_amount(&cur, amount);
     let acc = item(doc.accommodation_net);
+    let early_bird = (doc.early_bird_discount > Decimal::ZERO).then(|| {
+        let label = doc.early_bird_percent.map_or_else(
+            || "Includes early-bird discount:".to_string(),
+            |p| format!("Includes early-bird discount ({}%):", p.normalize()),
+        );
+        (label, format!("-{}", item(doc.early_bird_discount)))
+    });
     let promo = doc.promo_code.clone().map(|code| {
         (
             format!("Includes promo discount ({code}):"),
@@ -271,6 +278,12 @@ pub async fn tax_document_view(
                         <div class=(row)>
                             <dt>"Departure Cleaning Fee:"</dt>
                             <dd id="tot-cleaning" class="tabular-nums">(cleaning)</dd>
+                        </div>
+                    }
+                    if let Some((label, amount)) = early_bird {
+                        <div class=(row)>
+                            <dt>(label)</dt>
+                            <dd id="tot-early-bird" class="tabular-nums">(amount)</dd>
                         </div>
                     }
                     if let Some((label, amount)) = promo {

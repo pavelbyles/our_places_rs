@@ -671,6 +671,14 @@ pub struct PriceBreakdown {
     /// Promo discount on the stay and cleaning fee.
     #[schema(value_type = String)]
     pub promo_discount: Decimal,
+    /// The early-bird percentage, when the price has an early bird (#146).
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount.
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub early_bird_discount: Decimal,
     /// Cleaning fee.
     #[schema(value_type = String)]
     pub cleaning_fee: Decimal,
@@ -708,6 +716,8 @@ impl From<&StayPriceSnapshot> for PriceBreakdown {
             subtotal: s.sub_total_price,
             stay_discount: s.discount_value.unwrap_or(Decimal::ZERO),
             promo_discount,
+            early_bird_percent: s.early_bird.as_ref().map(|terms| terms.percent),
+            early_bird_discount: s.early_bird_discount,
             cleaning_fee: s.cleaning_fee,
             addons_subtotal: s.addons_subtotal,
             addons: s.addons.clone(),

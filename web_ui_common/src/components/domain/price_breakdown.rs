@@ -28,6 +28,10 @@ pub struct PriceBreakdown {
     pub subtotal: Decimal,
     /// Length-of-stay discount, if any.
     pub discount_amount: Option<Decimal>,
+    /// The early-bird percentage, e.g. `10` (#146).
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount, if any.
+    pub early_bird_discount: Option<Decimal>,
     /// The promo code applied, if any.
     pub promo_code: Option<String>,
     /// The whole promo discount, if any.
@@ -55,6 +59,8 @@ pub fn breakdown(quote: &StayQuoteResponse) -> PriceBreakdown {
         effective_nightly_rate: quote.effective_nightly_rate,
         subtotal: quote.subtotal,
         discount_amount: positive(quote.stay_discount),
+        early_bird_percent: quote.early_bird.as_ref().map(|eb| eb.percent),
+        early_bird_discount: quote.early_bird.as_ref().and_then(|eb| positive(eb.amount)),
         promo_code: quote.promo.as_ref().map(|promo| promo.code.clone()),
         promo_discount: quote.promo.as_ref().map(|promo| promo.discount),
         cleaning_fee: positive(quote.cleaning_fee),
@@ -137,6 +143,8 @@ impl From<&common::booking_request::PriceBreakdown> for PriceBreakdown {
             effective_nightly_rate: price.nightly_rate,
             subtotal: price.subtotal,
             discount_amount: some(price.stay_discount),
+            early_bird_percent: price.early_bird_percent,
+            early_bird_discount: some(price.early_bird_discount),
             promo_code: None,
             promo_discount: some(price.promo_discount),
             cleaning_fee: some(price.cleaning_fee),
@@ -157,6 +165,16 @@ pub fn money(currency: &str, amount: Decimal) -> String {
     total_amount(currency, amount)
 }
 
+/// A percentage's digits in the request's language: `12.5` in English,
+/// `12,5` in Spanish and French.
+fn percent_text(locale: SupportedLocale, percent: Decimal) -> String {
+    let text = percent.normalize().to_string();
+    match locale {
+        SupportedLocale::En => text,
+        _ => text.replace('.', ","),
+    }
+}
+
 fn positive(amount: Option<Decimal>) -> Option<Decimal> {
     amount.filter(|a| *a > Decimal::ZERO)
 }
@@ -170,6 +188,7 @@ struct Rows {
     nights_label: String,
     subtotal: String,
     discount: Option<String>,
+    early_bird: Option<(String, String)>,
     promo: Option<(String, String)>,
     cleaning: Option<String>,
     addons: Vec<AddonRow>,
@@ -192,6 +211,12 @@ fn rows(
     let less = |amount: Decimal| item(amount).map(|text| format!("−{text}"));
     let rate = item(quote.effective_nightly_rate)?;
     let nights_label = plain(cx, t!(bd_nights, rate: rate, count: quote.nights));
+    let early_bird = positive(quote.early_bird_discount)
+        .map(|d| {
+            let percent = percent_text(locale, quote.early_bird_percent.unwrap_or_default());
+            less(d).map(|amount| (plain(cx, t!(bd_early_bird, percent: percent)), amount))
+        })
+        .transpose()?;
     let promo = positive(quote.promo_discount)
         .map(|d| {
             let code = quote.promo_code.clone().unwrap_or_default();
@@ -224,6 +249,7 @@ fn rows(
         nights_label,
         subtotal: item(quote.subtotal)?,
         discount: positive(quote.discount_amount).map(less).transpose()?,
+        early_bird,
         promo,
         cleaning: positive(quote.cleaning_fee).map(item).transpose()?,
         addons,
@@ -287,6 +313,12 @@ pub async fn price_breakdown(
                         <div class=(row)>
                             <dt>(t!(bd_discount))</dt>
                             <dd class=(amount)>(discount)</dd>
+                        </div>
+                    }
+                    if let Some((label, early_bird)) = rows.early_bird {
+                        <div class=(row)>
+                            <dt>(label)</dt>
+                            <dd id="breakdown-early-bird" class=(amount)>(early_bird)</dd>
                         </div>
                     }
                     if let Some((label, promo)) = rows.promo {

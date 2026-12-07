@@ -5,6 +5,7 @@ bd_nights = { $rate } × { $count ->
    *[other] { $count } nights
 }
 bd_discount = Discount applied
+bd_early_bird = Early-bird discount ({ $percent }%)
 bd_promo = Promo code { $code }
 bd_cleaning = Cleaning Fee
 bd_addon_line = { $name } (×{ $quantity } { $unit } · { $tax })

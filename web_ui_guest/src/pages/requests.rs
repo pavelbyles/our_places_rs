@@ -846,6 +846,8 @@ mod request_pages {
     #[test]
     fn request_pages_a_zero_amount_is_left_off_the_breakdown() {
         let price = PriceBreakdown {
+            early_bird_percent: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             currency: "USD".into(),
             nights: 3,
             nightly_rate: Decimal::new(20000, 2),
@@ -961,6 +963,8 @@ mod request_pages {
 
     fn request_fixture() -> BookingRequestResponse {
         let price = PriceBreakdown {
+            early_bird_percent: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             currency: "USD".into(),
             nights: 4,
             nightly_rate: Decimal::new(20000, 2),

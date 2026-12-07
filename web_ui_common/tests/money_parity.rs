@@ -54,6 +54,8 @@ async fn compare(q: PriceBreakdown, legacy: [Option<&str>; 6], legacy_discount: 
 
 fn quote(currency: &str, scale: Decimal) -> PriceBreakdown {
     PriceBreakdown {
+        early_bird_percent: None,
+        early_bird_discount: None,
         nights: 5,
         effective_nightly_rate: dec!(650.00) * scale,
         subtotal: dec!(3250.00) * scale,
@@ -311,4 +313,69 @@ async fn an_unknown_currency_shows_no_figures_at_all() {
     let out = html(view! { price_breakdown(quote: q) }, cx).await;
     assert!(out.contains(r#"id="breakdown-unavailable""#), "{out}");
     assert!(!out.contains("650"), "no figure may show: {out}");
+}
+
+/// #146: the early-bird row sits after the weekly/monthly discount and before
+/// the promo row, hides at 0, and shows the same digits in every language.
+#[tokio::test]
+async fn the_early_bird_row_is_ordered_hidden_at_zero_and_language_neutral() {
+    let q = PriceBreakdown {
+        early_bird_percent: Some(dec!(12.5)),
+        early_bird_discount: Some(dec!(1234.5)),
+        promo_code: Some("SUMMER".to_string()),
+        promo_discount: Some(dec!(100)),
+        ..quote("USD", dec!(1))
+    };
+    let mut digits = Vec::new();
+    for (locale, label, discount_label) in [
+        (
+            topcoat::l10n::locale!("en"),
+            "Early-bird discount (12.5%)",
+            "Discount applied",
+        ),
+        (
+            topcoat::l10n::locale!("es"),
+            "Descuento por reserva anticipada (12,5\u{a0}%)",
+            "Descuento aplicado",
+        ),
+        (
+            topcoat::l10n::locale!("fr"),
+            "Réduction réservation anticipée (12,5\u{a0}%)",
+            "Réduction appliquée",
+        ),
+    ] {
+        let cx = &Cx::new().with(locale);
+        let r = q.clone();
+        let out = html(view! { price_breakdown(quote: r) }, cx).await;
+        let at = |needle: &str| {
+            out.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {out}"))
+        };
+        assert!(
+            out.contains(label) || out.contains(&label.replace('\u{a0}', " ")),
+            "{label}: {out}"
+        );
+        let discount = at(discount_label);
+        let early = at("breakdown-early-bird");
+        let promo = at("breakdown-promo");
+        assert!(discount < early && early < promo, "row order: {out}");
+        digits.push(
+            text_of(&out, "breakdown-early-bird")
+                .unwrap_or_default()
+                .chars()
+                .filter(char::is_ascii_digit)
+                .collect::<String>(),
+        );
+    }
+    assert_eq!(digits, vec!["123450".to_string(); 3]);
+
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
+    let zero = PriceBreakdown {
+        early_bird_percent: Some(dec!(10)),
+        early_bird_discount: None,
+        ..quote("USD", dec!(1))
+    };
+    let out = html(view! { price_breakdown(quote: zero) }, cx).await;
+    assert!(!out.contains("breakdown-early-bird"), "{out}");
+    assert!(!out.contains("Early-bird"), "{out}");
 }

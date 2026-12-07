@@ -356,6 +356,34 @@ async fn tax_document_shows_the_promo_discount_only_when_there_is_one() {
     assert!(with.contains("-$100.00"), "{with}");
 }
 
+#[tokio::test]
+async fn tax_document_shows_the_early_bird_before_the_promo_only_when_there_is_one() {
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
+    let plain = doc(
+        TaxDocumentType::PaymentReceipt,
+        TaxDocumentStatus::Issued,
+        "USD",
+    );
+    let both = TaxDocumentResponse {
+        early_bird_percent: Some(dec!(10)),
+        early_bird_discount: dec!(90.00),
+        promo_code: Some("SUMMER".into()),
+        promo_discount: dec!(100.00),
+        ..plain.clone()
+    };
+    let without = html(view! { tax_document_view(doc: plain) }, cx).await;
+    assert!(!without.contains("tot-early-bird"), "{without}");
+    let with = html(view! { tax_document_view(doc: both) }, cx).await;
+    assert!(
+        with.contains("Includes early-bird discount (10%):"),
+        "{with}"
+    );
+    assert!(with.contains("-$90.00"), "{with}");
+    let early = with.find("tot-early-bird").unwrap_or(usize::MAX);
+    let promo = with.find("tot-promo").unwrap_or(0);
+    assert!(early < promo, "early bird before promo: {with}");
+}
+
 /// Spec 108 FR-14: a statutory document is the English render, byte for
 /// byte, whatever the guest's language, and says so with `lang="en"`.
 #[tokio::test]

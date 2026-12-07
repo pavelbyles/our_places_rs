@@ -1799,6 +1799,8 @@ mod checkout_addons_tests {
         let check_out = day(2030, 8, 5);
         let breakdown = GuestStayQuote {
             breakdown: PriceBreakdown {
+                early_bird_percent: None,
+                early_bird_discount: None,
                 nights: 4,
                 effective_nightly_rate: dec!(200.00),
                 subtotal: dec!(800.00),
