@@ -704,7 +704,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- npx playwright test early-bird.spec --project=guest-portal-chromium --project=admin-portal-chromium`
   - **Dependencies:** T23, T24, T25
 
-- [ ] **Task 28: Docs and API contracts**
+- [x] **Task 28: Docs and API contracts**
   - **Scope:** S
   - **Description:**
     - `ARCHITECTURE.md` §4.2: the new pricing order, a new §4.2.3 "Early-bird discounts" (rules, matching, D11 re-check, snapshots), and the lock order including rule writes.
@@ -714,7 +714,8 @@ T29 final gates                                        ← all
     - `openapi.yaml`
     - `openapi-prod.yaml`
   - **Acceptance Criteria:**
-    - [ ] The OpenAPI files validate (existing check), and every new field and route is documented.
+    - [x] The OpenAPI files validate (existing check), and every new field and route is documented.
+  - *Build notes:* `openapi*.yaml` are the API Gateway configs (generic `type: object` bodies), so they gained the two early-bird paths (GET/POST, PATCH/DELETE, tag `early-bird`), the 409 `PRICE_CHANGED` on `POST /api/v1/bookings`, and the new fields on `StayTotal` and `BookingResponse`. The two files still differ only in backend addresses. The full field-level contract is the utoipa document (T19).
   - **Verification Command:** `cargo test -p listing_api openapi && cargo test -p booking_api openapi`
   - **Dependencies:** T19, T20, T21
 
