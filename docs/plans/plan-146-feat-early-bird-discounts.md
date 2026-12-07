@@ -361,7 +361,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- cargo test -p listing_api stay_total`
   - **Dependencies:** T1, T3, T7
 
-- [ ] **Task 11: Request-to-book snapshot and conversion**
+- [x] **Task 11: Request-to-book snapshot and conversion**
   - **Scope:** M
   - **Description:**
     - `StayPriceSnapshot` gains `early_bird` and `early_bird_discount` (`serde(default)`), and `from_calculator` fills them.
@@ -374,10 +374,13 @@ T29 final gates                                        ← all
     - `db_core/src/booking_request/convert_tests.rs`
     - `app_api/booking_api/src/apis/request_api_tests.rs`
   - **Acceptance Criteria:**
-    - [ ] Matched at submission. The rule is deleted, then the host accepts: the hold carries the snapshot discount.
-    - [ ] A host custom quote has no early bird.
-    - [ ] Old snapshot JSON without the fields deserializes.
-    - [ ] Corrupt snapshot terms make the conversion fail with a typed error.
+    - [x] Matched at submission. The rule is deleted, then the host accepts: the hold carries the snapshot discount.
+    - [x] A host custom quote has no early bird.
+    - [x] Old snapshot JSON without the fields deserializes.
+    - [x] Corrupt snapshot terms make the conversion fail with a typed error.
+  - *Build notes:*
+    - The check lives on `StayPriceSnapshot::checked_early_bird`: valid terms (`check_terms`), amount within `sub_total_price - discount_value`, and no amount without terms. Failure is `DbError::EarlyBirdPricing(CorruptTerms)` → 500 `EARLY_BIRD_PRICING_FAILED`, logged at error with the request id.
+    - `to_new_booking` copies the snapshot's early bird; the conversion checks it first. `recompute_snapshot_with_addons` already starts from the post-early-bird `discounted_subtotal` and keeps the fields.
   - **Verification Command:** `devenv shell -- cargo test -p db_core convert_tests && devenv shell -- cargo test -p booking_api request_api`
   - **Dependencies:** T8, T9
 

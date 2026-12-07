@@ -35,6 +35,8 @@ pub(crate) async fn listing_in_mode(pool: &PgPool, mode: &str, gap: i32) -> (Uui
 /// A plain USD snapshot.
 pub(crate) fn snapshot() -> StayPriceSnapshot {
     StayPriceSnapshot {
+        early_bird: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         currency: "USD".to_string(),
         exchange_rate: dec!(1),
         daily_rate: dec!(100.00),

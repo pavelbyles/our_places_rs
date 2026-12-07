@@ -224,7 +224,7 @@ pub(super) async fn create_booking_request(
             locked_rate: None,
             stay_override: None,
             addons: &[],
-            early_bird: EarlyBirdRequest::None,
+            early_bird: EarlyBirdRequest::Match,
         },
     )
     .await?;

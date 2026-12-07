@@ -219,7 +219,8 @@ impl ResponseError for ApiError {
                 HttpResponse::UnprocessableEntity()
                     .json(serde_json::json!({ "code": code, "message": message }))
             }
-            ApiError::StayPricing(common::pricing::PricingError::EarlyBird(e)) => {
+            ApiError::StayPricing(common::pricing::PricingError::EarlyBird(e))
+            | ApiError::Database(DbError::EarlyBirdPricing(e)) => {
                 tracing::error!(error = %e, "early-bird pricing failed");
                 HttpResponse::InternalServerError().json(serde_json::json!({
                     "code": "EARLY_BIRD_PRICING_FAILED",
@@ -713,6 +714,13 @@ mod error_mapping_tests {
             ),
             (
                 ApiError::StayPricing(PricingError::EarlyBird(
+                    common::early_bird::EarlyBirdError::CorruptTerms,
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "EARLY_BIRD_PRICING_FAILED",
+            ),
+            (
+                ApiError::Database(DbError::EarlyBirdPricing(
                     common::early_bird::EarlyBirdError::CorruptTerms,
                 )),
                 StatusCode::INTERNAL_SERVER_ERROR,

@@ -1909,6 +1909,9 @@ impl DbBookingRequest {
     /// The `pending` booking this request becomes when the guest takes up the
     /// offer, priced exactly as `snapshot` (the request's own, or its current
     /// quote's).
+    ///
+    /// The early bird is copied as frozen: callers check it first with
+    /// `StayPriceSnapshot::checked_early_bird`.
     pub fn to_new_booking(
         &self,
         snapshot: &common::booking_request::StayPriceSnapshot,
@@ -1916,8 +1919,8 @@ impl DbBookingRequest {
     ) -> NewBooking {
         NewBooking {
             early_bird_check: None,
-            early_bird_terms: None,
-            early_bird_discount: rust_decimal::Decimal::ZERO,
+            early_bird_terms: snapshot.early_bird.clone(),
+            early_bird_discount: snapshot.early_bird_discount,
             confirmation_code,
             guest_id: self.guest_id,
             listing_id: self.listing_id,
@@ -2064,6 +2067,8 @@ mod request_model_tests {
 
     fn snapshot() -> StayPriceSnapshot {
         StayPriceSnapshot {
+            early_bird: None,
+            early_bird_discount: Decimal::ZERO,
             currency: "EUR".to_string(),
             exchange_rate: dec!(0.920000),
             daily_rate: dec!(92.86),
