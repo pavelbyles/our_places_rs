@@ -1177,6 +1177,10 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             crate::addons::list_listing_addons,
             crate::addons::create_listing_addon,
             crate::addons::update_listing_addon,
+            crate::early_bird::list_rules,
+            crate::early_bird::create_rule,
+            crate::early_bird::update_rule,
+            crate::early_bird::delete_rule,
         ),
         components(
             schemas(
@@ -1192,6 +1196,11 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 common::addon::ListingAddonDto,
                 common::addon::CreateListingAddonRequest,
                 common::addon::UpdateListingAddonRequest,
+                common::early_bird::EarlyBirdKind,
+                common::early_bird::EarlyBirdRuleInput,
+                common::early_bird::EarlyBirdRuleStatus,
+                common::early_bird::EarlyBirdRuleDto,
+                common::early_bird::UpdateEarlyBirdRuleRequest,
                 common::location::ListingLocationResponse,
                 common::location::LocationPrivacy,
                 common::location::LocationPrecision,
@@ -1228,7 +1237,8 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             (name = "listings", description = "Listing management endpoints"),
             (name = "reviews", description = "Review and rating endpoints"),
             (name = "calendar", description = "iCal calendar sync: feeds, blocks, conflicts and export"),
-            (name = "addons", description = "Add-on catalogue and listing add-on management endpoints")
+            (name = "addons", description = "Add-on catalogue and listing add-on management endpoints"),
+            (name = "early-bird", description = "A listing's early-bird discount rules")
         ),
     )]
     struct ApiDoc;
@@ -1338,7 +1348,8 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                     .wrap(from_fn(content_negotiation_middleware)),
             )
             .configure(crate::calendar::configure_listing_routes)
-            .configure(crate::addons::configure_listing_routes),
+            .configure(crate::addons::configure_listing_routes)
+            .configure(crate::early_bird::configure_listing_routes),
     );
 
     crate::reviews::configure_routes(cfg);

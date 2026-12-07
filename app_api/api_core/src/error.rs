@@ -122,8 +122,13 @@ fn db_error_status_code(err: &DbError) -> StatusCode {
         return StatusCode::CONFLICT;
     }
     match err {
-        DbError::Sqlx(sqlx::Error::RowNotFound) => StatusCode::NOT_FOUND,
-        DbError::ValidationError(_) | DbError::StayInput(_) => StatusCode::BAD_REQUEST,
+        DbError::Sqlx(sqlx::Error::RowNotFound) | DbError::EarlyBirdRuleNotFound => {
+            StatusCode::NOT_FOUND
+        }
+        DbError::ValidationError(_) | DbError::StayInput(_) | DbError::EarlyBird(_) => {
+            StatusCode::BAD_REQUEST
+        }
+        DbError::EarlyBirdRuleLimit => StatusCode::UNPROCESSABLE_ENTITY,
         DbError::LockContention(_) => StatusCode::SERVICE_UNAVAILABLE,
         DbError::CalendarSyncRateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
         DbError::Forbidden(_) | DbError::TurnoverTransitionForbidden(_) => StatusCode::FORBIDDEN,
@@ -193,6 +198,27 @@ impl ResponseError for ApiError {
                 HttpResponse::build(self.status_code()).json(serde_json::json!({
                     "code": err.code(),
                     "message": err.to_string(),
+                }))
+            }
+            ApiError::Database(DbError::EarlyBird(err)) => {
+                HttpResponse::BadRequest().json(serde_json::json!({
+                    "code": err.code(),
+                    "message": err.to_string(),
+                }))
+            }
+            ApiError::Database(DbError::EarlyBirdRuleLimit) => {
+                HttpResponse::UnprocessableEntity().json(serde_json::json!({
+                    "code": "EARLY_BIRD_RULE_LIMIT",
+                    "message": format!(
+                        "A listing can have at most {} early-bird rules. Delete one to add another.",
+                        common::early_bird::MAX_RULES_PER_LISTING
+                    ),
+                }))
+            }
+            ApiError::Database(DbError::EarlyBirdRuleNotFound) => {
+                HttpResponse::NotFound().json(serde_json::json!({
+                    "code": "EARLY_BIRD_RULE_NOT_FOUND",
+                    "message": "That early-bird rule doesn't exist.",
                 }))
             }
             ApiError::Database(DbError::PriceChanged) => {

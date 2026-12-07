@@ -524,7 +524,7 @@ T29 final gates                                        ← all
 
 ## Phase E: Rule Management API
 
-- [ ] **Task 19: `listing_api` rule CRUD**
+- [x] **Task 19: `listing_api` rule CRUD**
   - **Scope:** M
   - **Description:**
     - GET, POST, PATCH and DELETE on `/api/v1/listings/{id}/early-bird-rules[/{rule_id}]`, through `require_listing_manager`.
@@ -538,11 +538,16 @@ T29 final gates                                        ← all
     - `app_api/api_core/src/error.rs`
     - `common/src/models.rs` (`EarlyBirdRuleDto`, request DTOs)
   - **Acceptance Criteria:**
-    - [ ] The owner can create, edit, pause and delete. Another host gets 403, an admin can manage any listing, and a guest gets 403.
-    - [ ] A `rule_id` from another listing gets 404. PATCH or DELETE on a soft-deleted rule gets 404.
-    - [ ] The 21st rule gets 422.
-    - [ ] Each `EARLY_BIRD_*` code is returned. Resuming an expired rule gets `WINDOW_ENDED`.
-    - [ ] The `warn` log fields are captured.
+    - [x] The owner can create, edit, pause and delete. Another host gets 403, an admin can manage any listing, and a guest gets 403.
+    - [x] A `rule_id` from another listing gets 404. PATCH or DELETE on a soft-deleted rule gets 404.
+    - [x] The 21st rule gets 422.
+    - [x] Each `EARLY_BIRD_*` code is returned. Resuming an expired rule gets `WINDOW_ENDED`.
+    - [x] The `warn` log fields are captured.
+  - *Build notes:*
+    - The DTOs (`EarlyBirdRuleDto`, `EarlyBirdRuleStatus`, `UpdateEarlyBirdRuleRequest`) live in `common/src/early_bird.rs` beside the domain types, not in `models.rs`. Status is `active | paused | expired`; an expired rule shows as expired even when paused.
+    - No separate `ApiError::EarlyBird` variant: the errors arrive as `DbError::EarlyBird` / `EarlyBirdRuleLimit` / `EarlyBirdRuleNotFound`, mapped in `api_core/src/error.rs` to 400 `{code,message}`, 422 `EARLY_BIRD_RULE_LIMIT` and 404 `EARLY_BIRD_RULE_NOT_FOUND`.
+    - PATCH takes `{ "terms": {...}?, "is_active": bool? }` (unknown fields refused); an empty body is 422 `VALIDATION_ERROR`. With both, the terms are saved first, then the toggle (two listing-locked transactions).
+    - `apis::tests::logs` is now `pub(crate)` so the crate-level tests can capture logs.
   - **Verification Command:** `devenv shell -- cargo test -p listing_api early_bird_tests`
   - **Dependencies:** T7
 

@@ -171,13 +171,88 @@ impl EarlyBirdStay {
 }
 
 /// A rule as a host submits it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct EarlyBirdRuleInput {
     /// What it offers.
     #[serde(flatten)]
     pub kind: EarlyBirdKind,
     /// Percentage off.
+    #[schema(value_type = String, example = "10")]
     pub percent: Decimal,
+}
+
+/// Where a rule stands in its listing manager's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EarlyBirdRuleStatus {
+    /// Offered to guests.
+    Active,
+    /// Paused by the host; it can be resumed.
+    Paused,
+    /// A deadline rule whose deadline or window has passed. It is never
+    /// offered again and can't be resumed; it still counts toward the limit.
+    Expired,
+}
+
+/// A rule as its listing's manager sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct EarlyBirdRuleDto {
+    /// The rule's id.
+    pub id: Uuid,
+    /// What it offers.
+    #[serde(flatten)]
+    pub kind: EarlyBirdKind,
+    /// Percentage off.
+    #[schema(value_type = String, example = "10")]
+    pub percent: Decimal,
+    /// False while the host has paused it.
+    pub is_active: bool,
+    /// Where it stands today.
+    pub status: EarlyBirdRuleStatus,
+    /// When it was created.
+    pub created_at: DateTime<Utc>,
+    /// Last change.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl EarlyBirdRuleDto {
+    /// The manager's view of `rule` on `today` (Jamaica date). An expired rule
+    /// shows as expired even when paused, since it can't be resumed.
+    pub fn new(
+        rule: &EarlyBirdRule,
+        is_active: bool,
+        updated_at: DateTime<Utc>,
+        today: NaiveDate,
+    ) -> Self {
+        let status = if !is_offered(rule, today) {
+            EarlyBirdRuleStatus::Expired
+        } else if is_active {
+            EarlyBirdRuleStatus::Active
+        } else {
+            EarlyBirdRuleStatus::Paused
+        };
+        Self {
+            id: rule.id,
+            kind: rule.kind.clone(),
+            percent: rule.percent,
+            is_active,
+            status,
+            created_at: rule.created_at,
+            updated_at,
+        }
+    }
+}
+
+/// A rule edit: new terms, a pause or resume, or both.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateEarlyBirdRuleRequest {
+    /// Replacement terms. The kind must stay the same.
+    #[serde(default)]
+    pub terms: Option<EarlyBirdRuleInput>,
+    /// `false` pauses the rule, `true` resumes it.
+    #[serde(default)]
+    pub is_active: Option<bool>,
 }
 
 /// Why a rule was refused.
