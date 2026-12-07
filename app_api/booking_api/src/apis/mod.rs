@@ -325,6 +325,8 @@ async fn authorize_booking_party(
 #[cfg(test)]
 mod authz_tests;
 #[cfg(test)]
+mod booking_update_characterization_tests;
+#[cfg(test)]
 mod conversation_api_tests;
 #[cfg(test)]
 mod enquiry_api_tests;

@@ -98,7 +98,7 @@ T29 final gates                                        ← all
 
 ## Phase 0: Baselines
 
-- [ ] **Task 0: Characterization tests for both repricing paths (own commit)**
+- [x] **Task 0: Characterization tests for both repricing paths (own commit)**
   - **Scope:** S
   - **Description:** Pin the figures `booking_updates.rs::reprice` and `reservation_changes.rs::compute_reservation_change_quote` produce today, before D10 rewrites them. Tests only; no production change.
   - **Files Touched:**
