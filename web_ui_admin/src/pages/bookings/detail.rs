@@ -1470,6 +1470,8 @@ mod tests {
             proposed_net_payout: Decimal::new(63000, 2),
             host_payout_delta: Decimal::ZERO,
             pricing_snapshot: ReservationChangePricingSnapshot {
+                early_bird: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 daily_rate: Decimal::new(20000, 2),
                 total_days: 3,
                 extra_guests: 0,

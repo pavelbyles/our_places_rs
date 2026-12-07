@@ -384,7 +384,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- cargo test -p db_core convert_tests && devenv shell -- cargo test -p booking_api request_api`
   - **Dependencies:** T8, T9
 
-- [ ] **Task 12: Reservation changes through `price_before_promo`**
+- [x] **Task 12: Reservation changes through `price_before_promo`**
   - **Scope:** M
   - **Description:**
     - Replace the hand-built chain with `price_before_promo` at `rate = booking.exchange_rate`, and remove `scale_by_rate`.
@@ -398,14 +398,20 @@ T29 final gates                                        ← all
     - `db_core/src/reservation_change.rs`
     - `app_api/booking_api/src/apis/early_bird_change_tests.rs` (new)
   - **Acceptance Criteria:**
-    - [ ] T0's change-quote tests pass unchanged.
-    - [ ] A change after the deadline loses the discount, and the quote shows previous and proposed amounts.
-    - [ ] Check-out only, mid-stay: re-matched, and the result is pinned (D12).
-    - [ ] A booking with no saved discount gains one on a date change (D14).
-    - [ ] A newly gained E that breaks a promo's minimum drops the promo.
-    - [ ] Same dates: the saved terms are re-applied even after the rule is deleted, and rounding to 0 keeps the terms.
-    - [ ] Approval applies the stored snapshot after the rules have changed.
-    - [ ] A host custom change quote keeps the agreed total.
+    - [x] T0's change-quote tests pass unchanged.
+    - [x] A change after the deadline loses the discount, and the quote shows previous and proposed amounts.
+    - [x] Check-out only, mid-stay: re-matched, and the result is pinned (D12).
+    - [x] A booking with no saved discount gains one on a date change (D14).
+    - [x] A newly gained E that breaks a promo's minimum drops the promo.
+    - [x] Same dates: the saved terms are re-applied even after the rule is deleted, and rounding to 0 keeps the terms.
+    - [x] Approval applies the stored snapshot after the rules have changed.
+    - [x] A host custom change quote keeps the agreed total.
+  - *Build notes:*
+    - Shared helpers in `apis/mod.rs`: `booking_exchange_rate` (422 `BOOKING_EXCHANGE_RATE_INVALID`, error log) and `change_early_bird` (dates changed → `Match` at today; else `Reapply(saved terms)` or `NotApplicable`). T13 reuses both.
+    - Approval (`apply_approved_change_tx`) writes `early_bird_rule_id/terms/discount` from the change snapshot outright.
+    - **Spec gap:** change requests have no custom stay-price quote. The only host quote prices on-request add-ons and clones the guest's change snapshot, so it keeps the snapshot's early bird; that is what the "custom change quote" criterion tests. §1.5's "the host can keep the original discount by quoting the change with a custom price" has no flow behind it. Raised with the user.
+    - `EarlyBirdKind`/`EarlyBirdTerms` derive `utoipa::ToSchema` for the snapshot DTO.
+    - T0 helpers (`scene`, `Hold`, `confirmed_booking`, `amount`) and `CountingGateway` became `pub(super)`; no T0 assertion changed.
   - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_change_tests booking_update_characterization reservation_change`
   - **Dependencies:** T0, T3, T6, T7
 

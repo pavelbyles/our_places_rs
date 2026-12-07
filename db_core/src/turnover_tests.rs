@@ -813,6 +813,8 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
 
     let extended_to = to1 + Duration::days(2);
     let snap = ReservationChangePricingSnapshot {
+        early_bird: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         daily_rate: dec!(200.00),
         total_days: 5,
         extra_guests: 0,

@@ -45,8 +45,8 @@ macro_rules! app {
     };
 }
 
-struct CountingGateway {
-    calls: Arc<AtomicUsize>,
+pub(super) struct CountingGateway {
+    pub(super) calls: Arc<AtomicUsize>,
 }
 
 impl PaymentSettlementGateway for CountingGateway {

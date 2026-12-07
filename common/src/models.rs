@@ -1813,6 +1813,12 @@ pub struct ReservationChangePricingSnapshot {
     pub discounted_subtotal: Decimal,
     /// One-time host cleaning fee, before any promo.
     pub cleaning_fee: Decimal,
+    /// The early-bird terms the proposed stay is priced with (#146).
+    #[serde(default)]
+    pub early_bird: Option<crate::early_bird::EarlyBirdTerms>,
+    /// The early-bird discount already in `discounted_subtotal`.
+    #[serde(default)]
+    pub early_bird_discount: Decimal,
     /// Promo discount on the stay.
     #[serde(default)]
     pub promo_stay_discount: Decimal,
@@ -1908,6 +1914,13 @@ pub struct ReservationChangeQuoteResponse {
     pub previous_total_price: Decimal,
     /// Proposed total price for the modified reservation.
     pub proposed_total_price: Decimal,
+    /// The booking's current early-bird discount (#146).
+    #[serde(default)]
+    pub previous_early_bird_discount: Decimal,
+    /// The early-bird discount the change would leave: re-matched when the
+    /// dates change, so it can be lost or gained.
+    #[serde(default)]
+    pub proposed_early_bird_discount: Decimal,
     /// Difference owed by (`> 0`) or refunded to (`< 0`) the guest.
     pub balance_due: Decimal,
     /// Current net payout to the host.

@@ -25,7 +25,7 @@ pub const MAX_RULES_PER_LISTING: i64 = 20;
 pub const MAX_LEAD_DAYS: i32 = 1095;
 
 /// What a rule offers, with the fields its kind needs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EarlyBirdKind {
     /// Booked at least `lead_days` before check-in: every night is discounted.
@@ -69,7 +69,7 @@ pub struct EarlyBirdRule {
 
 /// The immutable copy of a rule saved on a booking, request or change snapshot,
 /// so later edits to the rule can't reprice them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct EarlyBirdTerms {
     /// The rule this copy came from.
     pub rule_id: Uuid,
@@ -77,6 +77,7 @@ pub struct EarlyBirdTerms {
     #[serde(flatten)]
     pub kind: EarlyBirdKind,
     /// Percentage off.
+    #[schema(value_type = String, example = "10")]
     pub percent: Decimal,
 }
 

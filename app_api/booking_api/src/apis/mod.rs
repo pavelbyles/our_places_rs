@@ -85,6 +85,52 @@ fn nightly_price(listing: &db_core::models::Listing) -> Result<Decimal, ApiError
     })
 }
 
+/// The booking's locked payment-currency rate, for repricing a change or a
+/// staff edit (#146 D10). A zero or negative rate is legacy or corrupt data:
+/// it is refused, never replaced by a freshly fetched rate.
+fn booking_exchange_rate(booking: &db_core::models::Booking) -> Result<Decimal, ApiError> {
+    (booking.exchange_rate > Decimal::ZERO)
+        .then_some(booking.exchange_rate)
+        .ok_or_else(|| {
+            tracing::error!(
+                booking_id = %booking.id,
+                exchange_rate = %booking.exchange_rate,
+                "booking has no usable exchange rate; refusing to reprice"
+            );
+            ApiError::Unprocessable {
+                code: "BOOKING_EXCHANGE_RATE_INVALID",
+                message: "This booking can't be repriced because its exchange rate is missing."
+                    .to_string(),
+            }
+        })
+}
+
+/// How a booking change or staff edit decides its early bird (spec D2):
+/// changed dates match the offered `rules` as booked today (D12, D14);
+/// unchanged dates re-apply the saved terms, and a booking without terms
+/// gains none.
+fn change_early_bird<'a>(
+    booking: &'a db_core::models::Booking,
+    dates_changed: bool,
+    rules: &'a [common::early_bird::EarlyBirdRule],
+    today: chrono::NaiveDate,
+) -> common::pricing::EarlyBirdInput<'a> {
+    use common::pricing::EarlyBirdInput;
+    if dates_changed {
+        EarlyBirdInput::Match {
+            rules,
+            booked_on: today,
+        }
+    } else {
+        booking
+            .early_bird_terms
+            .as_ref()
+            .map_or(EarlyBirdInput::NotApplicable, |terms| {
+                EarlyBirdInput::Reapply(&terms.0)
+            })
+    }
+}
+
 /// Whether `err` is a unique violation on `booking.confirmation_code`.
 fn is_confirmation_code_collision(err: &db_core::error::DbError) -> bool {
     matches!(err, db_core::error::DbError::Sqlx(e)
@@ -328,6 +374,8 @@ mod authz_tests;
 mod booking_update_characterization_tests;
 #[cfg(test)]
 mod conversation_api_tests;
+#[cfg(test)]
+mod early_bird_change_tests;
 #[cfg(test)]
 mod early_bird_hold_tests;
 #[cfg(test)]

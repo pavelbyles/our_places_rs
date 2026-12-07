@@ -667,6 +667,8 @@ async fn request_quote_submits_addon_quotes_and_booking_change_quotes_pending_ho
         proposed_net_payout: Decimal::new(90000, 2),
         host_payout_delta: Decimal::ZERO,
         pricing_snapshot: ReservationChangePricingSnapshot {
+            early_bird: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             daily_rate: Decimal::new(30000, 2),
             total_days: 3,
             extra_guests: 0,

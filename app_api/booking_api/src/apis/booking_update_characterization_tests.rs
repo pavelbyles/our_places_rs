@@ -30,17 +30,17 @@ macro_rules! app {
 }
 
 /// The parties and listing of one scenario.
-struct Scene {
-    pool: PgPool,
+pub(super) struct Scene {
+    pub(super) pool: PgPool,
     _db: sqlx_db_tester::TestPg,
-    guest: Uuid,
-    admin: Uuid,
-    villa: Uuid,
+    pub(super) guest: Uuid,
+    pub(super) admin: Uuid,
+    pub(super) villa: Uuid,
 }
 
 /// A 200/night USD villa: cleaning 50, weekly 10%, monthly 20%, 2 guests
 /// included, 25 per extra guest per night, up to 4 guests.
-async fn scene() -> Scene {
+pub(super) async fn scene() -> Scene {
     let db = test_db();
     let pool = db.get_pool().await;
     let host = user(&pool, UserRole::Host).await;
@@ -82,7 +82,7 @@ async fn seed_eur(pool: &PgPool) {
 }
 
 /// A JSON decimal, whether serialized as a string or a number.
-fn amount(v: &serde_json::Value) -> Decimal {
+pub(super) fn amount(v: &serde_json::Value) -> Decimal {
     v.as_str()
         .map_or_else(|| v.to_string(), str::to_string)
         .parse()
@@ -90,16 +90,16 @@ fn amount(v: &serde_json::Value) -> Decimal {
 }
 
 /// What a hold looks like.
-struct Hold<'a> {
-    check_in: &'a str,
-    check_out: &'a str,
-    adults: u32,
-    currency: &'a str,
-    promo: Option<&'a str>,
+pub(super) struct Hold<'a> {
+    pub(super) check_in: &'a str,
+    pub(super) check_out: &'a str,
+    pub(super) adults: u32,
+    pub(super) currency: &'a str,
+    pub(super) promo: Option<&'a str>,
 }
 
 /// Places a hold as the guest and confirms it as the admin; returns its id.
-async fn confirmed_booking<S>(app: &S, s: &Scene, hold: Hold<'_>) -> String
+pub(super) async fn confirmed_booking<S>(app: &S, s: &Scene, hold: Hold<'_>) -> String
 where
     S: actix_web::dev::Service<
             actix_http::Request,

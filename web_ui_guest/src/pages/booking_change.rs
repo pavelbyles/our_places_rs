@@ -1422,6 +1422,8 @@ mod booking_change_addons_tests {
             proposed_net_payout: dec!(765.00),
             host_payout_delta: dec!(225.00),
             pricing_snapshot: ReservationChangePricingSnapshot {
+                early_bird: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 daily_rate: dec!(200.00),
                 total_days: 3,
                 extra_guests: 0,
@@ -1527,6 +1529,8 @@ mod booking_change_addons_tests {
     async fn quote_preview_shows_addons_delta_balance_due_and_host_quote_notice()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         let q = ReservationChangeQuoteResponse {
+            previous_early_bird_discount: rust_decimal::Decimal::ZERO,
+            proposed_early_bird_discount: rust_decimal::Decimal::ZERO,
             booking_id: Uuid::now_v7(),
             previous_date_from: day(2030, 8, 1),
             previous_date_to: day(2030, 8, 4),
@@ -1546,6 +1550,8 @@ mod booking_change_addons_tests {
             proposed_net_payout: dec!(810.00),
             host_payout_delta: dec!(270.00),
             pricing_snapshot: ReservationChangePricingSnapshot {
+                early_bird: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 daily_rate: dec!(200.00),
                 total_days: 4,
                 extra_guests: 0,
@@ -1659,6 +1665,8 @@ mod booking_change_addons_tests {
             proposed_net_payout: dec!(765.00),
             host_payout_delta: dec!(225.00),
             pricing_snapshot: ReservationChangePricingSnapshot {
+                early_bird: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 daily_rate: dec!(200.00),
                 total_days: 3,
                 extra_guests: 0,
