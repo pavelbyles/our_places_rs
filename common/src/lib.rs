@@ -18,6 +18,8 @@ pub mod cloud_logging;
 /// CSV export.
 pub mod csv;
 pub mod currency;
+/// Early-bird discount rules: validation, matching and amounts (#146).
+pub mod early_bird;
 /// Email payloads and templates.
 pub mod email;
 pub mod exchange_rate;

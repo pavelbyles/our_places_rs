@@ -133,7 +133,7 @@ T29 final gates                                        ← all
 
 ## Phase A: Domain
 
-- [ ] **Task 2: `common::early_bird` module**
+- [x] **Task 2: `common::early_bird` module**
   - **Scope:** M
   - **Description:** Add the types (`EarlyBirdKind`, `EarlyBirdRule`, `EarlyBirdTerms`, `AppliedEarlyBird`, `EarlyBirdStay`, `EarlyBirdRuleInput`), the errors (`EarlyBirdRuleError` with `code()`, and `EarlyBirdError::CorruptTerms`), and the functions `validate_rule`, `is_offered`, `amount`, `select` and `reapply`, exactly as in spec §3.2. `select` uses a prefix sum over the nights. `amount` evaluates `(A × W × p) / (S × 100)` with a single round and clamps to `0 ≤ E ≤ A`.
   - **Files Touched:**
