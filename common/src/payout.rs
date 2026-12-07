@@ -138,6 +138,8 @@ pub struct PayoutRecord<State> {
     pub addons_subtotal: Decimal,
     /// The promo discount the host funded, in this row's currency.
     pub promo_discount_amount: Decimal,
+    /// The early-bird discount the host funded, in this row's currency (#146).
+    pub early_bird_discount_amount: Decimal,
     /// Payment gateway reference, once sent.
     pub gateway_reference: Option<String>,
     /// Why the payout failed or was cancelled, if it did.
@@ -180,6 +182,8 @@ pub struct NewPayout {
     pub addons_subtotal: Decimal,
     /// The promo discount the host funded, in this row's currency.
     pub promo_discount_amount: Decimal,
+    /// The early-bird discount the host funded, in this row's currency (#146).
+    pub early_bird_discount_amount: Decimal,
 }
 
 impl PayoutRecord<PendingPayout> {
@@ -200,6 +204,7 @@ impl PayoutRecord<PendingPayout> {
             cleaning_fee_amount: payout.cleaning_fee_amount,
             addons_subtotal: payout.addons_subtotal,
             promo_discount_amount: payout.promo_discount_amount,
+            early_bird_discount_amount: payout.early_bird_discount_amount,
             gateway_reference: None,
             failure_reason: None,
             payout_date: None,
@@ -224,6 +229,7 @@ impl PayoutRecord<PendingPayout> {
             cleaning_fee_amount: self.cleaning_fee_amount,
             addons_subtotal: self.addons_subtotal,
             promo_discount_amount: self.promo_discount_amount,
+            early_bird_discount_amount: self.early_bird_discount_amount,
             gateway_reference: self.gateway_reference,
             failure_reason: self.failure_reason,
             payout_date: self.payout_date,
@@ -248,6 +254,7 @@ impl PayoutRecord<PendingPayout> {
             cleaning_fee_amount: self.cleaning_fee_amount,
             addons_subtotal: self.addons_subtotal,
             promo_discount_amount: self.promo_discount_amount,
+            early_bird_discount_amount: self.early_bird_discount_amount,
             gateway_reference: self.gateway_reference,
             failure_reason: reason,
             payout_date: self.payout_date,
@@ -278,6 +285,7 @@ impl PayoutRecord<ProcessingPayout> {
             cleaning_fee_amount: self.cleaning_fee_amount,
             addons_subtotal: self.addons_subtotal,
             promo_discount_amount: self.promo_discount_amount,
+            early_bird_discount_amount: self.early_bird_discount_amount,
             gateway_reference,
             failure_reason: None,
             payout_date: Some(payout_date),
@@ -302,6 +310,7 @@ impl PayoutRecord<ProcessingPayout> {
             cleaning_fee_amount: self.cleaning_fee_amount,
             addons_subtotal: self.addons_subtotal,
             promo_discount_amount: self.promo_discount_amount,
+            early_bird_discount_amount: self.early_bird_discount_amount,
             gateway_reference: self.gateway_reference,
             failure_reason: reason,
             payout_date: self.payout_date,
@@ -328,6 +337,7 @@ impl PayoutRecord<PaidPayout> {
             cleaning_fee_amount: self.cleaning_fee_amount,
             addons_subtotal: self.addons_subtotal,
             promo_discount_amount: self.promo_discount_amount,
+            early_bird_discount_amount: self.early_bird_discount_amount,
             gateway_reference: self.gateway_reference,
             failure_reason: reason,
             payout_date: self.payout_date,
@@ -380,6 +390,9 @@ pub struct PayoutLedgerEntry {
     /// The promo discount the host funded, in this row's currency.
     #[serde(default)]
     pub promo_discount_amount: Decimal,
+    /// The early-bird discount the host funded, in this row's currency (#146).
+    #[serde(default)]
+    pub early_bird_discount_amount: Decimal,
     /// The promo code the booking redeemed, if any.
     #[serde(default)]
     pub promo_code: Option<String>,
@@ -512,6 +525,7 @@ mod tests {
     #[test]
     fn test_typestate_payout_record() {
         let record = PayoutRecord::new(NewPayout {
+            early_bird_discount_amount: rust_decimal::Decimal::ZERO,
             id: Uuid::new_v4(),
             booking_id: Uuid::new_v4(),
             listing_id: Uuid::new_v4(),

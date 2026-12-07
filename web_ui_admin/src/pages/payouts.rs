@@ -359,6 +359,7 @@ mod tests {
         let cx = &Cx::default();
         let now = Utc::now();
         let entry = PayoutLedgerEntry {
+            early_bird_discount_amount: rust_decimal::Decimal::ZERO,
             id: Uuid::nil(),
             booking_id: Uuid::nil(),
             booking_confirmation_code: Some("OP999".into()),

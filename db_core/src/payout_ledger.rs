@@ -21,9 +21,10 @@ pub async fn create_payout_ledger_entry(
         INSERT INTO host_payout_ledger (
             id, booking_id, listing_id, host_id, currency, gross_amount,
             platform_fee_pct, platform_fee_amount, tax_withheld_amount,
-            exchange_rate, net_payout_amount, cleaning_fee_amount, promo_discount_amount, status
+            exchange_rate, net_payout_amount, cleaning_fee_amount, promo_discount_amount,
+            early_bird_discount_amount, status
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending'::payout_status)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'pending'::payout_status)
         ON CONFLICT (booking_id) DO NOTHING
         "#,
         payout.id,
@@ -39,6 +40,7 @@ pub async fn create_payout_ledger_entry(
         payout.net_payout_amount,
         payout.cleaning_fee_amount,
         payout.promo_discount_amount,
+        payout.early_bird_discount_amount,
     )
     .execute(&mut *conn)
     .await?
@@ -56,6 +58,7 @@ pub async fn reprice_pending_payout(
     accommodation_net: Decimal,
     cleaning_net: Decimal,
     promo_discount: Decimal,
+    early_bird_discount: Decimal,
 ) -> Result<()> {
     let Some(row) = sqlx::query!(
         r#"
@@ -94,6 +97,7 @@ pub async fn reprice_pending_payout(
             net_payout_amount = $3,
             cleaning_fee_amount = $4,
             promo_discount_amount = $5,
+            early_bird_discount_amount = $7,
             updated_at = NOW()
         WHERE id = $6
         "#,
@@ -102,7 +106,8 @@ pub async fn reprice_pending_payout(
         net_payout_amount,
         (cleaning_net * row.exchange_rate).round_dp(2),
         (promo_discount * row.exchange_rate).round_dp(2),
-        row.id
+        row.id,
+        (early_bird_discount * row.exchange_rate).round_dp(2)
     )
     .execute(&mut *conn)
     .await?;
@@ -138,6 +143,7 @@ pub async fn reopen_payout_as_retained(
             net_payout_amount = $3,
             cleaning_fee_amount = 0,
             promo_discount_amount = 0,
+            early_bird_discount_amount = 0,
             status = 'pending'::payout_status,
             updated_at = NOW()
         WHERE id = $4 AND status = 'cancelled'::payout_status
@@ -281,6 +287,7 @@ pub async fn get_payout_ledger_entries(
                 0
             ) AS "addons_subtotal!",
             l.promo_discount_amount,
+            l.early_bird_discount_amount,
             b.promo_terms->>'code' AS "promo_code?",
             l.status AS "status: DbPayoutStatus",
             l.gateway_reference,
@@ -438,6 +445,7 @@ pub async fn update_payout_status(
                 0
             ) AS "addons_subtotal!",
             l.promo_discount_amount,
+            l.early_bird_discount_amount,
             b.promo_terms->>'code' AS "promo_code?",
             l.status AS "status: DbPayoutStatus",
             l.gateway_reference,

@@ -449,7 +449,7 @@ T29 final gates                                        ← all
 
 ## Phase D: Records and Communications
 
-- [ ] **Task 15: Payout ledger and CSV**
+- [x] **Task 15: Payout ledger and CSV**
   - **Scope:** M
   - **Description:**
     - `early_bird_discount_amount` is written at confirmation (host currency, confirmation rate) and on revision. `reprice_pending_payout` gains the argument.
@@ -462,9 +462,14 @@ T29 final gates                                        ← all
     - `common/src/csv.rs`
     - `db_core/src/early_bird_ledger_tests.rs` (new)
   - **Acceptance Criteria:**
-    - [ ] The ledger amount is in the host currency, and the gross is reduced by E.
-    - [ ] A revision updates it, and a reopen zeroes it.
-    - [ ] A unit test pins the CSV header order, with the new column last.
+    - [x] The ledger amount is in the host currency, and the gross is reduced by E.
+    - [x] A revision updates it, and a reopen zeroes it.
+    - [x] A unit test pins the CSV header order, with the new column last.
+  - *Build notes:*
+    - Tests live in `db_core/src/booking/early_bird_ledger_tests.rs` (not the crate root) to reuse the booking fixtures; the filter `early_bird_ledger_tests` still selects them.
+    - A retained-cancellation payout created fresh (not reopened) also writes 0, like its promo amount.
+    - Two existing tests that pinned `Add-ons Subtotal` as the last CSV column (`csv::promo_columns`, `ledger::addon_ledger_tests`) now expect `Early-Bird Discount` after it.
+    - `PayoutLedgerEntry.early_bird_discount_amount` is `serde(default)`; the admin payouts page doesn't display it yet (UI tasks).
   - **Verification Command:** `devenv shell -- cargo test -p db_core early_bird_ledger_tests && cargo test -p common csv`
   - **Dependencies:** T6
 

@@ -1509,6 +1509,8 @@ pub struct DbPayoutLedgerEntry {
     pub addons_subtotal: Decimal,
     /// The promo discount the host funded, in this row's currency.
     pub promo_discount_amount: Decimal,
+    /// The early-bird discount the host funded, in this row's currency (#146).
+    pub early_bird_discount_amount: Decimal,
     /// The promo code the booking redeemed, if any.
     pub promo_code: Option<String>,
     /// Payout status.
@@ -1546,6 +1548,7 @@ impl From<DbPayoutLedgerEntry> for common::payout::PayoutLedgerEntry {
             net_payout_amount: e.net_payout_amount,
             cleaning_fee_amount: e.cleaning_fee_amount,
             promo_discount_amount: e.promo_discount_amount,
+            early_bird_discount_amount: e.early_bird_discount_amount,
             addons_subtotal: e.addons_subtotal,
             promo_code: e.promo_code,
             status: e.status,

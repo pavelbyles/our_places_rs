@@ -410,6 +410,7 @@ async fn start_host_payout(
             gross_amount,
             (booking.cleaning_net() * terms.exchange_rate).round_dp(2),
             (promo_discount * terms.exchange_rate).round_dp(2),
+            (booking.early_bird_discount * terms.exchange_rate).round_dp(2),
             (booking.addons_subtotal * terms.exchange_rate).round_dp(2),
         ),
     )
@@ -433,6 +434,7 @@ async fn revise_confirmed_terms(
         booking.accommodation_net(),
         booking.cleaning_net(),
         booking.promo_stay_discount + booking.promo_cleaning_discount,
+        booking.early_bird_discount,
     )
     .await
 }
@@ -497,6 +499,7 @@ async fn settle_cancellation(
             retained_gross,
             Decimal::ZERO,
             Decimal::ZERO,
+            Decimal::ZERO,
             retained_addons_host,
         ),
     )
@@ -545,6 +548,7 @@ impl HostPayoutTerms {
         gross_amount: Decimal,
         cleaning_fee_amount: Decimal,
         promo_discount_amount: Decimal,
+        early_bird_discount_amount: Decimal,
         addons_subtotal_amount: Decimal,
     ) -> PayoutRecord<PendingPayout> {
         let (platform_fee_amount, net_payout_amount) = common::pricing::calculate_host_payout(
@@ -566,6 +570,7 @@ impl HostPayoutTerms {
             net_payout_amount,
             cleaning_fee_amount,
             promo_discount_amount,
+            early_bird_discount_amount,
             addons_subtotal: addons_subtotal_amount,
         })
     }

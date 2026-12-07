@@ -27,6 +27,8 @@ mod early_bird_booking_tests;
 #[cfg(test)]
 mod early_bird_hold_tests;
 #[cfg(test)]
+mod early_bird_ledger_tests;
+#[cfg(test)]
 mod gap_calendar_tests;
 #[cfg(test)]
 mod gap_tests;

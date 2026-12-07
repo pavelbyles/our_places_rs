@@ -794,6 +794,7 @@ async fn payouts_page_and_csv_include_addons_subtotal() -> Result<(), Box<dyn st
     let cookie = sign_in_as(&api, &base, &client, host_id, "host", now).await?;
 
     let entry = PayoutLedgerEntry {
+        early_bird_discount_amount: rust_decimal::Decimal::ZERO,
         id: Uuid::now_v7(),
         booking_id: Uuid::now_v7(),
         booking_confirmation_code: Some("OP777".into()),

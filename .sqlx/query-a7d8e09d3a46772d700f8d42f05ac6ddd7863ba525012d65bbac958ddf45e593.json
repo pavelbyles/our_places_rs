@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE host_payout_ledger l\n        SET status = $1,\n            gateway_reference = COALESCE($2, l.gateway_reference),\n            failure_reason = $3,\n            payout_date = COALESCE($4, l.payout_date),\n            updated_at = $5\n        FROM booking b, listing list, \"user\" u\n        WHERE l.id = $6\n          AND l.booking_id = b.id\n          AND l.listing_id = list.id\n          AND l.host_id = u.id\n        RETURNING \n            l.id,\n            l.booking_id,\n            b.confirmation_code AS booking_confirmation_code,\n            l.listing_id,\n            list.name AS listing_name,\n            l.host_id,\n            CONCAT(u.first_name, ' ', u.last_name) AS host_name,\n            b.date_from AS \"check_in_date?\",\n            b.date_to AS \"check_out_date?\",\n            l.currency,\n            l.gross_amount,\n            l.platform_fee_pct,\n            l.platform_fee_amount,\n            l.tax_withheld_amount,\n            l.exchange_rate,\n            l.net_payout_amount,\n            l.cleaning_fee_amount,\n            COALESCE(\n                ROUND(\n                    CASE\n                        WHEN l.status = 'cancelled'::payout_status THEN 0\n                        WHEN b.status = 'cancelled'::booking_status THEN\n                            GREATEST(\n                                0,\n                                COALESCE(b.addons_subtotal, 0) - COALESCE((\n                                    SELECT SUM((item->>'total_amount')::numeric - (item->>'tax_amount')::numeric)\n                                    FROM tax_document td,\n                                         LATERAL jsonb_array_elements(td.line_items) AS item\n                                    WHERE td.booking_id = b.id\n                                      AND td.document_type = 'refund_receipt'::tax_document_type\n                                      AND td.status = 'issued'::tax_document_status\n                                      AND item->>'kind' = 'addon'\n                                ), 0)\n                            )\n                        ELSE COALESCE(b.addons_subtotal, 0)\n                    END * l.exchange_rate,\n                    2\n                ),\n                0\n            ) AS \"addons_subtotal!\",\n            l.promo_discount_amount,\n            b.promo_terms->>'code' AS \"promo_code?\",\n            l.status AS \"status: DbPayoutStatus\",\n            l.gateway_reference,\n            l.failure_reason,\n            l.payout_date,\n            l.created_at,\n            l.updated_at\n        ",
+  "query": "\n        UPDATE host_payout_ledger l\n        SET status = $1,\n            gateway_reference = COALESCE($2, l.gateway_reference),\n            failure_reason = $3,\n            payout_date = COALESCE($4, l.payout_date),\n            updated_at = $5\n        FROM booking b, listing list, \"user\" u\n        WHERE l.id = $6\n          AND l.booking_id = b.id\n          AND l.listing_id = list.id\n          AND l.host_id = u.id\n        RETURNING \n            l.id,\n            l.booking_id,\n            b.confirmation_code AS booking_confirmation_code,\n            l.listing_id,\n            list.name AS listing_name,\n            l.host_id,\n            CONCAT(u.first_name, ' ', u.last_name) AS host_name,\n            b.date_from AS \"check_in_date?\",\n            b.date_to AS \"check_out_date?\",\n            l.currency,\n            l.gross_amount,\n            l.platform_fee_pct,\n            l.platform_fee_amount,\n            l.tax_withheld_amount,\n            l.exchange_rate,\n            l.net_payout_amount,\n            l.cleaning_fee_amount,\n            COALESCE(\n                ROUND(\n                    CASE\n                        WHEN l.status = 'cancelled'::payout_status THEN 0\n                        WHEN b.status = 'cancelled'::booking_status THEN\n                            GREATEST(\n                                0,\n                                COALESCE(b.addons_subtotal, 0) - COALESCE((\n                                    SELECT SUM((item->>'total_amount')::numeric - (item->>'tax_amount')::numeric)\n                                    FROM tax_document td,\n                                         LATERAL jsonb_array_elements(td.line_items) AS item\n                                    WHERE td.booking_id = b.id\n                                      AND td.document_type = 'refund_receipt'::tax_document_type\n                                      AND td.status = 'issued'::tax_document_status\n                                      AND item->>'kind' = 'addon'\n                                ), 0)\n                            )\n                        ELSE COALESCE(b.addons_subtotal, 0)\n                    END * l.exchange_rate,\n                    2\n                ),\n                0\n            ) AS \"addons_subtotal!\",\n            l.promo_discount_amount,\n            l.early_bird_discount_amount,\n            b.promo_terms->>'code' AS \"promo_code?\",\n            l.status AS \"status: DbPayoutStatus\",\n            l.gateway_reference,\n            l.failure_reason,\n            l.payout_date,\n            l.created_at,\n            l.updated_at\n        ",
   "describe": {
     "columns": [
       {
@@ -100,11 +100,16 @@
       },
       {
         "ordinal": 19,
+        "name": "early_bird_discount_amount",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 20,
         "name": "promo_code?",
         "type_info": "Text"
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "status: DbPayoutStatus",
         "type_info": {
           "Custom": {
@@ -122,27 +127,27 @@
         }
       },
       {
-        "ordinal": 21,
+        "ordinal": 22,
         "name": "gateway_reference",
         "type_info": "Varchar"
       },
       {
-        "ordinal": 22,
+        "ordinal": 23,
         "name": "failure_reason",
         "type_info": "Text"
       },
       {
-        "ordinal": 23,
+        "ordinal": 24,
         "name": "payout_date",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 24,
+        "ordinal": 25,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 25,
+        "ordinal": 26,
         "name": "updated_at",
         "type_info": "Timestamptz"
       }
@@ -190,6 +195,7 @@
       false,
       null,
       false,
+      false,
       null,
       false,
       true,
@@ -199,5 +205,5 @@
       false
     ]
   },
-  "hash": "a973577da92d474a3f5bb622dbca098b328eb0fe54865d92a941fbe7e64c8a96"
+  "hash": "a7d8e09d3a46772d700f8d42f05ac6ddd7863ba525012d65bbac958ddf45e593"
 }

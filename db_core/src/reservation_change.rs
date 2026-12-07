@@ -2073,6 +2073,7 @@ async fn apply_approved_change_tx(
         updated_booking.accommodation_net(),
         updated_booking.cleaning_net(),
         updated_booking.promo_stay_discount + updated_booking.promo_cleaning_discount,
+        updated_booking.early_bird_discount,
     )
     .await?;
 
