@@ -202,7 +202,7 @@ T29 final gates                                        ← all
 
 ## Phase B: Schema and Data Access
 
-- [ ] **Task 5: Migration and the `expire_stale_pending_holds()` function**
+- [x] **Task 5: Migration and the `expire_stale_pending_holds()` function**
   - **Scope:** M
   - **Description:** `devenv shell -- sqlx migrate add early_bird_rules`, with the exact SQL from spec §3.1:
     - the lock header
@@ -226,6 +226,7 @@ T29 final gates                                        ← all
     - [ ] Hard-deleting a listing whose rules no booking references cascades. One whose rule is referenced fails with RESTRICT.
     - [ ] `SELECT expire_stale_pending_holds()` flips an expired hold with add-ons, and writes a history row with `addons_snapshot` and `addons_subtotal` filled. (The byte-for-byte comparison with Rust runs in T6, once the model has the columns.)
     - [ ] No existing migration file is modified (`git diff --stat db_core/migrations` shows only the new file).
+  - *Build note:* migration `20261207064051_early_bird_rules.sql`. The legacy-row test builds a DB from every earlier migration, seeds `discount_value > sub_total_price`, then runs the new file with `raw_sql`. RESTRICT is tested by deleting the used rule directly, since the booking's listing FK would otherwise mask it.
   - **Verification Command:** `devenv shell -- sqlx migrate run && devenv shell -- cargo test -p db_core early_bird_migration`
   - **Dependencies:** None
 

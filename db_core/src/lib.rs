@@ -21,6 +21,8 @@ pub mod conversation;
 mod conversation_tests;
 /// Currency exchange rates and conversions.
 pub mod currency;
+#[cfg(test)]
+mod early_bird_migration_tests;
 /// Transactional email outbox storage and lifecycle management.
 pub mod email_outbox;
 /// Unified database error types.
