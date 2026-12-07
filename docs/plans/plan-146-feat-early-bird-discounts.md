@@ -1,0 +1,654 @@
+# Implementation Plan: Early-Bird Discounts (#146)
+
+**Spec Reference:** [`docs/specs/spec-146-feat-early-bird-discounts.md`](../specs/spec-146-feat-early-bird-discounts.md) (LOCKED 2026-12-07)
+**Intent:** [`docs/intent/intent-146-feat-early-bird-discounts.md`](../intent/intent-146-feat-early-bird-discounts.md)
+**Baseline Commit:** `5a2240b9`
+**Branch:** `feat/146-early-bird-discounts-lead-time-and-booking-deadline-r`
+
+## Cross-Cutting Rules (apply to every task)
+- **Local database**: Postgres runs in the devenv shell, not Docker. Run `sqlx`, `psql` and database tests through `devenv shell -- <command>`. If another agent's devenv build is running, wait for it to finish.
+- **SQLx metadata**: after changing a query, regenerate every cache it touches and commit them with the task:
+  - `devenv shell -- cargo sqlx prepare --workspace -- --all-targets` (root)
+  - `(cd db_core && devenv shell -- cargo sqlx prepare -- --all-targets)`
+  - `(cd app_api/listing_api && devenv shell -- cargo sqlx prepare -- --all-targets)`
+  
+  Test setup SQL uses runtime `sqlx::query`, never the `query!` macros.
+- **Task gates**: `cargo fmt --check`, `SQLX_OFFLINE=true cargo clippy -p <touched crates> --all-targets --all-features -- -D warnings -D missing_docs` and `SQLX_OFFLINE=true cargo check --workspace --all-features --tests`. Every new public item has a `///` comment.
+- **Tests first**: write the failing test, then the code.
+  - New tests live in named modules (`mod early_bird_tests`, `mod early_bird_hold_tests`, …), and each task's command filters on its own module.
+  - A filter that matches no tests reports "0 passed", and one that matches only older tests proves nothing; neither counts as green.
+  - Iterate on the targeted tests; run the full suite once, in T29.
+- **Fixed dates**: no test reads `Utc::now()` for pricing. Pass `today`/`booked_on` through the injectable parameters (spec §1.3).
+- **Money**: `Decimal` only, and `common::early_bird::amount` is the only place the discount formula exists. One `round_dp(2)` per step. No fallback amounts.
+- **No silent fallback to no discount**: a failed rule load or corrupt saved terms is a typed error with an `error` log, never pricing without the discount.
+- **Lock order**: listing → request → currency → guest pending bookings → promo code. Rule writes lock only the listing. Never take an earlier lock after a later one.
+- **Behaviour without rules**: a stay with no matching rule must price exactly as it does today. The golden cases and the T0 characterization tests guard this.
+- **Existing tests**: update them only where the spec requires it, and never weaken an assertion.
+- **E2E runs**: restart the APIs and portals from this worktree first (`apis-stop`, `frontends-stop`, `apis-start`), and use the chromium projects only.
+
+## Dependency Graph
+Each line is `task ← dependencies`.
+
+```text
+Phase 0: baselines (highest risk first)
+T0  characterization: booking_updates + change quote   ← —
+T1  one clock + injectable today (search, hold)        ← —
+
+Phase A: domain
+T2  common::early_bird                                 ← —
+T3  calculator EarlyBirdApplied state                  ← T2
+T4  unit golden schema + worked example                ← T3
+
+Phase B: schema and data access
+T5  migration + expiry function                        ← —
+T6  Booking early-bird columns + accommodation_net     ← T2, T5
+T7  db_core::early_bird rule repository                ← T2, T5
+
+Phase C: pricing paths
+T8  price_stay matching + quote line                   ← T1, T3, T7
+T9  hold: write snapshot, D11 re-check, add-on rebuild ← T6, T8
+T10 search totals + badge field                        ← T1, T3, T7
+T11 request-to-book snapshot + conversion              ← T8, T9
+T12 reservation changes via price_before_promo         ← T0, T3, T6, T7
+T13 staff edits via price_before_promo                 ← T0, T12
+T14 cross-path parity test                             ← T8, T9, T10
+
+Phase D: records and communications
+T15 payout ledger + CSV                                ← T6
+T16 tax documents + refund receipts                    ← T6
+T17 emails                                             ← T6, T9
+T18 booking response + display currency                ← T6
+
+Phase E: rule management API
+T19 listing_api rule CRUD                              ← T7
+T20 public early_bird_offers                           ← T7
+T21 client methods                                     ← T8, T18, T19, T20
+
+Phase F: portals
+T22 shared breakdown rows                              ← T21
+T23 guest dated-price lines + checkout 409             ← T9, T22
+T24 guest listing notes + search badge                 ← T10, T21
+T25 admin pricing-page rules section                   ← T21
+T26 admin booking detail + ledger view                 ← T15, T22
+
+Phase G: finish
+T27 Playwright E2E                                     ← T23, T24, T25
+T28 docs + OpenAPI                                     ← T19, T20, T21
+T29 final gates                                        ← all
+```
+
+## Spec Coverage
+| Spec area | Tasks |
+|---|---|
+| §1.1, §1.2 rules and authorization | T2, T7, T19, T25 |
+| §1.3 matching, one clock | T1, T2, T8, T10 |
+| §1.4 pricing order and amounts | T2, T3, T4, T8 |
+| §1.5 booking changes (D2, D12, D14) | T12, T13 |
+| §1.6 recording | T5, T6, T9, T11 |
+| §1.7 display | T15–T18, T22–T26 |
+| §1.8 admin UI (D3, pricing page) | T25 |
+| D10 shared pricing | T0, T9, T12, T13 |
+| D11 hold re-check | T9, T23 |
+| §2 edge cases | T2, T7, T9, T12, T13, T23 |
+| §3.1 migration, expiry function | T5 |
+| §6 parity (AC6) | T14 |
+| §7 AC13 docs | T28 |
+
+---
+
+## Phase 0: Baselines
+
+- [ ] **Task 0: Characterization tests for both repricing paths (own commit)**
+  - **Scope:** S
+  - **Description:** Pin the figures `booking_updates.rs::reprice` and `reservation_changes.rs::compute_reservation_change_quote` produce today, before D10 rewrites them. Tests only; no production change.
+  - **Files Touched:**
+    - `app_api/booking_api/src/apis/booking_update_characterization_tests.rs` (new; registered in `apis/mod.rs`)
+    - `app_api/booking_api/src/apis/mod.rs`
+  - **Acceptance Criteria:**
+    - [ ] Staff edit: dates changed, guest count changed, promo kept, promo dropped, weekly discount stops applying, and rate ≠ 1. The exact `sub_total_price`, `discount_value`, `tax_value`, `platform_fee` and `total_price` are asserted.
+    - [ ] Change quote: the same matrix, asserting `proposed_total_price`, `proposed_net_payout` and the pricing snapshot.
+    - [ ] Every test passes on the baseline commit, and none is changed after T12 or T13.
+  - **Verification Command:** `devenv shell -- cargo test -p booking_api booking_update_characterization`
+  - **Dependencies:** None
+
+- [ ] **Task 1: One Jamaica clock, injectable into search and the hold**
+  - **Scope:** S
+  - **Description:**
+    - `common::availability::jamaica_today` delegates to `common::reference::listing_today`.
+    - `listing_api::search_stay_totals` takes `today: NaiveDate`, and its handler passes `listing_today(Utc::now())`.
+    - The hold insert takes `booked_on: NaiveDate` (on `NewBooking` or as a parameter), unused until T9.
+  - **Files Touched:**
+    - `common/src/availability.rs`
+    - `common/src/reference.rs`
+    - `app_api/listing_api/src/apis.rs`
+    - `db_core/src/booking/hold.rs`
+    - `app_api/booking_api/src/apis/bookings.rs`
+  - **Acceptance Criteria:**
+    - [ ] Unit test `clock_tests`: both functions roll over at exactly 05:00 UTC and agree on ±1 s around it.
+    - [ ] The search and hold paths have no `Utc::now()` inside the pricing functions, only in the handlers.
+    - [ ] The existing `stay_total_tests` and hold tests pass unchanged.
+  - **Verification Command:** `cargo test -p common clock_tests && devenv shell -- cargo test -p listing_api stay_total`
+  - **Dependencies:** None
+
+## Phase A: Domain
+
+- [ ] **Task 2: `common::early_bird` module**
+  - **Scope:** M
+  - **Description:** Add the types (`EarlyBirdKind`, `EarlyBirdRule`, `EarlyBirdTerms`, `AppliedEarlyBird`, `EarlyBirdStay`, `EarlyBirdRuleInput`), the errors (`EarlyBirdRuleError` with `code()`, and `EarlyBirdError::CorruptTerms`), and the functions `validate_rule`, `is_offered`, `amount`, `select` and `reapply`, exactly as in spec §3.2. `select` uses a prefix sum over the nights. `amount` evaluates `(A × W × p) / (S × 100)` with a single round and clamps to `0 ≤ E ≤ A`.
+  - **Files Touched:**
+    - `common/src/early_bird.rs` (new; `mod early_bird_tests` inside)
+    - `common/src/lib.rs`
+  - **Acceptance Criteria:**
+    - [ ] `validate_rule`:
+      - percent 0, 0.01, 99.99, 100, and 3 decimal places
+      - `lead_days` 0, 1, 1095, 1096
+      - window reversed
+      - `window_end < today`
+      - each case returns the documented code
+    - [ ] Matching boundaries:
+      - lead time at N (matches) and N−1 (doesn't)
+      - check-in on `booked_on`
+      - deadline at `book_by` (matches) and `book_by + 1` (doesn't)
+      - window start and end nights included; check-out day not counted
+      - stays inside, partly inside and outside the window
+    - [ ] Deadline share with flat rates, an override inside and outside the window, extra guests, and weekly and monthly discounts.
+    - [ ] Tie-breaks: largest amount, then `created_at`, then `id`. Zero amounts are skipped. `S = 0` or `A = 0` means no match.
+    - [ ] `reapply`: lead time always applies, a deadline recomputes `W`, and corrupt terms (percent 0, percent 150, window reversed) return `Err(CorruptTerms)` without panicking.
+    - [ ] A seeded deterministic loop (no new dev-dependency) over 10,000 random stays asserts `0 ≤ E ≤ A`.
+    - [ ] Serde round-trip of `EarlyBirdTerms` (tagged by `kind`).
+  - **Verification Command:** `cargo test -p common early_bird_tests`
+  - **Dependencies:** None
+
+- [ ] **Task 3: `BookingCalculator` `EarlyBirdApplied` state**
+  - **Scope:** M (wide but mechanical)
+  - **Description:**
+    - Add the `EarlyBirdApplied` marker and `Discounted::apply_early_bird(Option<AppliedEarlyBird>)`.
+    - Move `with_fees`, `with_addons`, `with_custom_stay_price` and `apply_promo` to `EarlyBirdApplied`. `with_custom_stay_price` clears the early bird.
+    - Add the `early_bird_discount` and `early_bird` fields, and include them in `fits_booking_columns`.
+    - `StayPricingInput` gains `early_bird: EarlyBirdInput` (`None` / `Match` / `Reapply`). `price_before_promo` builds the nights from `nightly_breakdown` plus the per-night extra-guest fee, and returns `EarlyBirdApplied`. `Reapply` errors propagate as `PricingError::EarlyBird`.
+    - Every existing caller compiles with `EarlyBirdInput::None` or `.apply_early_bird(None)`, so behaviour doesn't change.
+  - **Files Touched:**
+    - `common/src/pricing.rs`
+    - `app_api/booking_api/src/apis/stay_pricing.rs`
+    - `app_api/booking_api/src/apis/reservation_changes.rs`
+    - `app_api/booking_api/src/apis/booking_updates.rs`
+    - `app_api/listing_api/src/apis.rs`
+    - `db_core/src/booking/hold.rs`
+  - **Acceptance Criteria:**
+    - [ ] A `compile_fail` doctest: `apply_promo` on `BookingCalculator<Discounted>` doesn't compile.
+    - [ ] Unit tests (`early_bird_calc_tests`):
+      - stacking with weekly + early bird + promo (`stay` and `stay_and_cleaning`)
+      - promo `min_booking_value` measured on `A_e` (D6)
+      - a custom price clears the early bird
+      - overflow with a large E
+    - [ ] Every existing `common` pricing test and golden case passes unchanged, and T0 is still green.
+  - **Verification Command:** `cargo test -p common early_bird_calc_tests && cargo test -p common --doc pricing && devenv shell -- cargo test -p booking_api booking_update_characterization`
+  - **Dependencies:** T2
+
+- [ ] **Task 4: Golden schema and the worked example (unit consumer)**
+  - **Scope:** S
+  - **Description:** `stay_pricing_golden.json` cases gain optional `early_bird_rules[]` and `booked_on`. The unit consumer (`pricing.rs` golden test) passes them through. Add the spec §1.4 worked example (total 9,478.00). The integration consumers are updated in T8 and T10.
+  - **Files Touched:**
+    - `common/testdata/stay_pricing_golden.json`
+    - `common/src/pricing.rs` (golden test)
+  - **Acceptance Criteria:**
+    - [ ] The worked example reproduces every line of the §1.4 table.
+    - [ ] Every existing case gives `early_bird_discount = 0` and an unchanged total.
+  - **Verification Command:** `cargo test -p common golden`
+  - **Dependencies:** T3
+
+## Phase B: Schema and Data Access
+
+- [ ] **Task 5: Migration and the `expire_stale_pending_holds()` function**
+  - **Scope:** M
+  - **Description:** `devenv shell -- sqlx migrate add early_bird_rules`, with the exact SQL from spec §3.1:
+    - the lock header
+    - the rule table with CASCADE on `listing_id`, the `scale(percent)` CHECK, the kind CHECK, the index and the trigger
+    - the booking columns, plus `booking_early_bird_consistent` and `booking_early_bird_within_stay` (with its `= 0 OR` guard), and the partial index
+    - the history columns as `NOT NULL DEFAULT 0`
+    - the ledger and tax-document columns
+    - the unguarded `expire_stale_pending_holds()` function (add-on money as `::text`, ordered aggregate), and the guarded reschedule of the job to call it
+  - **Files Touched:**
+    - `db_core/migrations/<ts>_early_bird_rules.sql` (new)
+    - `db_core/src/early_bird_migration_tests.rs` (new; registered in `db_core/src/lib.rs`)
+    - `db_core/src/lib.rs`
+  - **Acceptance Criteria:**
+    - [ ] The migration applies on a fresh DB, and on a DB seeded with a legacy booking where `discount_value > sub_total_price`.
+    - [ ] CHECK tests:
+      - kind/field mismatch is rejected
+      - `scale(percent) = 3` is rejected
+      - terms without a rule ID are rejected
+      - a terms `rule_id` that doesn't match the column is rejected
+      - a discount above `sub_total − discount_value` is rejected
+    - [ ] Hard-deleting a listing whose rules no booking references cascades. One whose rule is referenced fails with RESTRICT.
+    - [ ] `SELECT expire_stale_pending_holds()` flips an expired hold with add-ons, and writes a history row with `addons_snapshot` and `addons_subtotal` filled. (The byte-for-byte comparison with Rust runs in T6, once the model has the columns.)
+    - [ ] No existing migration file is modified (`git diff --stat db_core/migrations` shows only the new file).
+  - **Verification Command:** `devenv shell -- sqlx migrate run && devenv shell -- cargo test -p db_core early_bird_migration`
+  - **Dependencies:** None
+
+- [ ] **Task 6: Early-bird columns on `Booking`, plus `accommodation_net`**
+  - **Scope:** M
+  - **Description:**
+    - `Booking`, `NewBooking` and `BookingHistory` gain the three fields.
+    - `accommodation_net()` subtracts `early_bird_discount`.
+    - Every `RETURNING` and select list returns the fields.
+    - `record_booking_history` writes them.
+    - Insert and update write them **outright**, never with `COALESCE`.
+  - **Files Touched:**
+    - `db_core/src/models.rs`
+    - `db_core/src/booking/hold.rs`
+    - `db_core/src/booking/update.rs`
+    - `db_core/src/booking/history.rs`
+    - `db_core/src/booking/queries.rs`
+    - `db_core/src/reservation_change.rs`, `db_core/src/booking_request/request.rs` and `app_api/booking_api/src/apis/ledger.rs` (RETURNING lists only)
+  - **Acceptance Criteria:**
+    - [ ] Test `early_bird_booking_tests`: `accommodation_net()` with E > 0, and full and partial refund retention with E > 0, using the post-E net.
+    - [ ] The expiry function's history row equals `record_booking_history`'s on shared columns, with `addons_snapshot` compared byte for byte.
+    - [ ] An update that clears a match writes NULL/0.
+    - [ ] All three `.sqlx` caches are regenerated, and `SQLX_OFFLINE=true cargo check --workspace --tests` is green.
+  - **Verification Command:** `devenv shell -- cargo test -p db_core early_bird_booking_tests`
+  - **Dependencies:** T2, T5
+
+- [ ] **Task 7: `db_core::early_bird` rule repository**
+  - **Scope:** M
+  - **Description:**
+    - `list_for_listing`, `offered_for_listing(executor, listing_id, today)`, and `offered_for_listings(pool, &[Uuid], today)` (`ANY($1)`).
+    - `create`, `update`, `set_active` and `soft_delete`, each in a transaction that locks the listing `FOR UPDATE` (with `deleted_at IS NULL`). `create` checks the 20-rule limit under that lock.
+    - Every write is scoped by `id` + `listing_id` + `deleted_at IS NULL`.
+    - New `DbError` variants: `EarlyBirdRuleLimit`, `EarlyBirdRuleNotFound`, `EarlyBird(EarlyBirdRuleError)`.
+  - **Files Touched:**
+    - `db_core/src/early_bird.rs` (new)
+    - `db_core/src/early_bird_tests.rs` (new)
+    - `db_core/src/lib.rs`
+    - `db_core/src/error.rs`
+  - **Acceptance Criteria:**
+    - [ ] Paused, deleted and expired-deadline rules are excluded from the `offered_*` results.
+    - [ ] The SQL filter agrees with `is_offered` at `book_by` and `window_end` equal to today and to today − 1.
+    - [ ] Concurrent creates at 19 rules end with exactly 20 (`join_all`, multi_thread).
+    - [ ] An update or delete of another listing's rule returns `NotFound`, and so does one on a soft-deleted rule.
+    - [ ] `offered_for_listings` with 50 listings is one query.
+  - **Verification Command:** `devenv shell -- cargo test -p db_core early_bird_tests`
+  - **Dependencies:** T2, T5
+
+## Phase C: Pricing Paths
+
+- [ ] **Task 8: `price_stay` matching and the quote line**
+  - **Scope:** M
+  - **Description:**
+    - `StayRequest` gains `early_bird: EarlyBirdRequest`. `Match` loads `offered_for_listing(pool, …, request.today)`.
+    - `PricedStay` exposes the applied rule.
+    - Promo resolution receives the post-early-bird subtotal (D6).
+    - `StayQuoteResponse.early_bird` is added.
+    - The enquiry estimate uses `Match` (`enquiries.rs`).
+    - A failed rule load returns 5xx with an `error` log.
+    - The `stay_pricing_pin_tests` golden consumer seeds the rules and passes `today = booked_on`.
+  - **Files Touched:**
+    - `app_api/booking_api/src/apis/stay_pricing.rs`
+    - `app_api/booking_api/src/apis/enquiries.rs`
+    - `common/src/models.rs` (`StayQuoteResponse`)
+    - `app_api/booking_api/src/apis/stay_pricing_pin_tests.rs`
+    - `app_api/booking_api/src/apis/early_bird_quote_tests.rs` (new)
+  - **Acceptance Criteria:**
+    - [ ] The public, preview and signed-in quotes show the line at fixed dates, including the boundary days.
+    - [ ] A promo that passes before the early bird and fails after it is reported as refused.
+    - [ ] A rule-load failure (lazy pool on `127.0.0.1:1`) returns 5xx; there's no discount-free quote.
+    - [ ] The golden consumer passes every case, including the worked example.
+  - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_quote_tests stay_pricing_pin`
+  - **Dependencies:** T1, T3, T7
+
+- [ ] **Task 9: Hold snapshot, the D11 re-check under lock, and the add-on rebuild**
+  - **Scope:** M
+  - **Description:**
+    - `NewBooking` carries the early-bird terms, the amount, `booked_on` and the `EarlyBirdStay` inputs.
+    - After the listing lock, the hold re-reads `offered_for_listing(&mut *tx, …, booked_on)` and re-runs `select`. A mismatch returns `DbError::PriceChanged`, mapped to 409 `{code: "PRICE_CHANGED"}` in both `status_code` and `error_response`.
+    - `resolve_locked_booking_addons` subtracts E and copies the fields.
+    - The three columns are written.
+  - **Files Touched:**
+    - `db_core/src/booking/hold.rs`
+    - `db_core/src/models.rs`
+    - `db_core/src/error.rs`
+    - `app_api/api_core/src/error.rs`
+    - `app_api/booking_api/src/apis/bookings.rs`
+    - `db_core/src/booking/early_bird_hold_tests.rs` (new)
+  - **Acceptance Criteria:**
+    - [ ] At the `db_core` level: build `NewBooking` from the priced stay, then change the rule with raw SQL. Pausing it, editing it, or adding a better rule each returns `PriceChanged`, with no booking row and no history row. With no change, the hold succeeds and stores the rule ID, terms and amount.
+    - [ ] A hold with add-ons and an early bird has tax, platform fee and total equal to `price_stay`'s figures.
+    - [ ] Editing or deleting the rule after the hold doesn't change the booking.
+    - [ ] HTTP: a 409 body has `code = PRICE_CHANGED`.
+  - **Verification Command:** `devenv shell -- cargo test -p db_core early_bird_hold_tests && devenv shell -- cargo test -p booking_api early_bird_hold`
+  - **Dependencies:** T6, T8
+
+- [ ] **Task 10: Search totals and the badge field**
+  - **Scope:** S
+  - **Description:**
+    - `search_stay_totals` loads `offered_for_listings` concurrently with the override load (`tokio::try_join!`).
+    - `StayToPrice` carries the rules, and pricing uses `Match` at the injected `today`.
+    - `StayTotal.early_bird_percent` is added.
+    - The `stay_total_tests` golden consumer seeds the rules.
+  - **Files Touched:**
+    - `app_api/listing_api/src/apis.rs`
+    - `common/src/models.rs` (`StayTotal`)
+    - `app_api/listing_api/src/stay_total_tests.rs`
+  - **Acceptance Criteria:**
+    - [ ] A dated search returns the discounted `stay_total` and `early_bird_percent`. An undated search doesn't change.
+    - [ ] The query-count test: rules add exactly one query per page.
+    - [ ] A failed rule load fails the page, as an override failure does.
+    - [ ] The golden consumer passes every case.
+  - **Verification Command:** `devenv shell -- cargo test -p listing_api stay_total`
+  - **Dependencies:** T1, T3, T7
+
+- [ ] **Task 11: Request-to-book snapshot and conversion**
+  - **Scope:** M
+  - **Description:**
+    - `StayPriceSnapshot` gains `early_bird` and `early_bird_discount` (`serde(default)`), and `from_calculator` fills them.
+    - Submission uses `Match`. `price_quote` (custom price) uses `None`.
+    - `convert_offer_to_hold` validates the snapshot terms the same way `reapply` does, then copies them to the hold without a D11 re-check.
+  - **Files Touched:**
+    - `common/src/booking_request.rs`
+    - `app_api/booking_api/src/apis/booking_requests.rs`
+    - `db_core/src/booking_request/convert.rs`
+    - `db_core/src/booking_request/convert_tests.rs`
+    - `app_api/booking_api/src/apis/request_api_tests.rs`
+  - **Acceptance Criteria:**
+    - [ ] Matched at submission. The rule is deleted, then the host accepts: the hold carries the snapshot discount.
+    - [ ] A host custom quote has no early bird.
+    - [ ] Old snapshot JSON without the fields deserializes.
+    - [ ] Corrupt snapshot terms make the conversion fail with a typed error.
+  - **Verification Command:** `devenv shell -- cargo test -p db_core convert_tests && devenv shell -- cargo test -p booking_api request_api`
+  - **Dependencies:** T8, T9
+
+- [ ] **Task 12: Reservation changes through `price_before_promo`**
+  - **Scope:** M
+  - **Description:**
+    - Replace the hand-built chain with `price_before_promo` at `rate = booking.exchange_rate`, and remove `scale_by_rate`.
+    - Dates changed (including check-out only) → `Match` at `today_jm`. Dates unchanged → `Reapply`, or `None`.
+    - Guard `exchange_rate ≤ 0` with a typed 422.
+    - `ReservationChangePricingSnapshot` and `ReservationChangeQuoteResponse` gain the early-bird fields.
+    - Approval writes the snapshot outright.
+  - **Files Touched:**
+    - `app_api/booking_api/src/apis/reservation_changes.rs`
+    - `common/src/models.rs`
+    - `db_core/src/reservation_change.rs`
+    - `app_api/booking_api/src/apis/early_bird_change_tests.rs` (new)
+  - **Acceptance Criteria:**
+    - [ ] T0's change-quote tests pass unchanged.
+    - [ ] A change after the deadline loses the discount, and the quote shows previous and proposed amounts.
+    - [ ] Check-out only, mid-stay: re-matched, and the result is pinned (D12).
+    - [ ] A booking with no saved discount gains one on a date change (D14).
+    - [ ] A newly gained E that breaks a promo's minimum drops the promo.
+    - [ ] Same dates: the saved terms are re-applied even after the rule is deleted, and rounding to 0 keeps the terms.
+    - [ ] Approval applies the stored snapshot after the rules have changed.
+    - [ ] A host custom change quote keeps the agreed total.
+  - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_change_tests booking_update_characterization reservation_change`
+  - **Dependencies:** T0, T3, T6, T7
+
+- [ ] **Task 13: Staff edits through `price_before_promo`**
+  - **Scope:** S
+  - **Description:**
+    - `booking_updates::reprice` uses `price_before_promo`, and `in_payment_currency` is removed.
+    - Dates changed → `Match` at the edit date. Dates unchanged → the terms are re-read under the booking lock (`update.rs:84`) and re-applied.
+    - The early-bird columns are written outright, with the same exchange-rate guard as T12.
+  - **Files Touched:**
+    - `app_api/booking_api/src/apis/booking_updates.rs`
+    - `db_core/src/booking/update.rs`
+    - `app_api/booking_api/src/apis/early_bird_change_tests.rs`
+  - **Acceptance Criteria:**
+    - [ ] T0's staff-edit tests pass unchanged.
+    - [ ] Dates changed → matched again; dates unchanged → re-applied from the locked row. A cleared match writes NULL/0.
+  - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_staff_edit booking_update_characterization`
+  - **Dependencies:** T0, T12
+
+- [ ] **Task 14: Cross-path parity test (AC6)**
+  - **Scope:** S
+  - **Description:** One named test, `early_bird_parity_across_paths`: on a fixed `booked_on`, with a deadline rule and a lead-time rule seeded, the public quote, signed-in quote, hold, search `stay_total` and stored booking agree on E and the total.
+  - **Files Touched:**
+    - `app_api/booking_api/src/apis/early_bird_quote_tests.rs`
+  - **Acceptance Criteria:**
+    - [ ] All five figures are equal, both with and without add-ons.
+  - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_parity_across_paths`
+  - **Dependencies:** T8, T9, T10
+
+## Phase D: Records and Communications
+
+- [ ] **Task 15: Payout ledger and CSV**
+  - **Scope:** M
+  - **Description:**
+    - `early_bird_discount_amount` is written at confirmation (host currency, confirmation rate) and on revision. `reprice_pending_payout` gains the argument.
+    - `reopen_payout_as_retained` zeroes it.
+    - `PayoutLedgerEntry` and the CSV gain the field, with the CSV column appended last.
+  - **Files Touched:**
+    - `db_core/src/payout_ledger.rs`
+    - `db_core/src/booking/update.rs`
+    - `common/src/payout.rs`
+    - `common/src/csv.rs`
+    - `db_core/src/early_bird_ledger_tests.rs` (new)
+  - **Acceptance Criteria:**
+    - [ ] The ledger amount is in the host currency, and the gross is reduced by E.
+    - [ ] A revision updates it, and a reopen zeroes it.
+    - [ ] A unit test pins the CSV header order, with the new column last.
+  - **Verification Command:** `devenv shell -- cargo test -p db_core early_bird_ledger_tests && cargo test -p common csv`
+  - **Dependencies:** T6
+
+- [ ] **Task 16: Tax documents and refund receipts**
+  - **Scope:** S
+  - **Description:** Copy `early_bird_percent` and `early_bird_discount` at issue, and show the line between the weekly/monthly and promo lines.
+  - **Files Touched:**
+    - `common/src/tax_document.rs`
+    - `db_core/src/tax_document.rs`
+    - `app_api/booking_api/src/apis/documents.rs`
+  - **Acceptance Criteria:**
+    - [ ] With E > 0, net + tax = total on both the tax document and the refund receipt.
+    - [ ] There's no line when E = 0.
+  - **Verification Command:** `devenv shell -- cargo test -p db_core tax_document early_bird && cargo test -p common tax_document`
+  - **Dependencies:** T6
+
+- [ ] **Task 17: Emails**
+  - **Scope:** M
+  - **Description:** The guest and host payloads gain `early_bird_percent` and `early_bird_discount` (`serde(default)`). The guest confirmation, host notification, change and cancellation templates render the line in the guest's locale.
+  - **Files Touched:**
+    - `common/src/email.rs`
+    - `app_api/booking_api/src/apis/notifications.rs`
+    - `app_api/email_worker/src/processor.rs`
+    - `app_api/email_worker/src/tests.rs`
+  - **Acceptance Criteria:**
+    - [ ] All four emails show the line when E > 0, and none do when E = 0.
+    - [ ] A queued payload from before this change still renders.
+  - **Verification Command:** `cargo test -p email_worker early_bird && cargo test -p common email`
+  - **Dependencies:** T6, T9
+
+- [ ] **Task 18: Booking response and display currency**
+  - **Scope:** S
+  - **Description:** The booking response DTOs carry the early-bird fields, and `apis/mod.rs` converts `early_bird_discount` the same way as `discount_value`.
+  - **Files Touched:**
+    - `common/src/models.rs`
+    - `app_api/booking_api/src/apis/mod.rs`
+    - `app_api/booking_api/src/apis/tests.rs`
+  - **Acceptance Criteria:**
+    - [ ] A booking response in another display currency converts E correctly.
+  - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_display`
+  - **Dependencies:** T6
+
+## Phase E: Rule Management API
+
+- [ ] **Task 19: `listing_api` rule CRUD**
+  - **Scope:** M
+  - **Description:**
+    - GET, POST, PATCH and DELETE on `/api/v1/listings/{id}/early-bird-rules[/{rule_id}]`, through `require_listing_manager`.
+    - `ApiError::EarlyBird` maps to `{code,message}`.
+    - `validate_rule` runs on every PATCH. A `kind` change returns 400 `EARLY_BIRD_KIND_IMMUTABLE`.
+    - 4xx responses log at `warn` (listing_id, rule_id, user_id). Writes log at `info` with the percentage.
+  - **Files Touched:**
+    - `app_api/listing_api/src/early_bird.rs` (new)
+    - `app_api/listing_api/src/early_bird_tests.rs` (new)
+    - `app_api/listing_api/src/lib.rs`
+    - `app_api/api_core/src/error.rs`
+    - `common/src/models.rs` (`EarlyBirdRuleDto`, request DTOs)
+  - **Acceptance Criteria:**
+    - [ ] The owner can create, edit, pause and delete. Another host gets 403, an admin can manage any listing, and a guest gets 403.
+    - [ ] A `rule_id` from another listing gets 404. PATCH or DELETE on a soft-deleted rule gets 404.
+    - [ ] The 21st rule gets 422.
+    - [ ] Each `EARLY_BIRD_*` code is returned. Resuming an expired rule gets `WINDOW_ENDED`.
+    - [ ] The `warn` log fields are captured.
+  - **Verification Command:** `devenv shell -- cargo test -p listing_api early_bird_tests`
+  - **Dependencies:** T7
+
+- [ ] **Task 20: Public `early_bird_offers`**
+  - **Scope:** S
+  - **Description:** The listing detail response gains `early_bird_offers: Vec<EarlyBirdOffer>`, with offered rules only and no IDs or timestamps.
+  - **Files Touched:**
+    - `app_api/listing_api/src/apis.rs`
+    - `common/src/models.rs`
+    - `app_api/listing_api/src/early_bird_tests.rs`
+  - **Acceptance Criteria:**
+    - [ ] Paused, deleted and expired rules are absent.
+    - [ ] The serialized JSON has no `id`, `rule_id` or timestamp keys.
+  - **Verification Command:** `devenv shell -- cargo test -p listing_api early_bird_offers`
+  - **Dependencies:** T7
+
+- [ ] **Task 21: Client methods**
+  - **Scope:** S
+  - **Description:** `common/src/app_client` and `web_client` gain list, create, update, toggle and delete for rules, and parse the new quote, booking, search and listing fields.
+  - **Files Touched:**
+    - `common/src/app_client/*`
+    - `web_client/src/client.rs`
+  - **Acceptance Criteria:**
+    - [ ] The client unit tests round-trip each request and response.
+  - **Verification Command:** `cargo test -p web_client early_bird && cargo test -p common app_client`
+  - **Dependencies:** T8, T18, T19, T20
+
+## Phase F: Portals
+
+- [ ] **Task 22: Shared breakdown rows**
+  - **Scope:** S
+  - **Description:** In `price_breakdown.rs` and `tax_document_view.rs`, add an "Early-bird discount (p%)" row between the weekly/monthly and promo rows, hidden when the amount is 0.
+  - **Files Touched:**
+    - `web_ui_common/src/components/domain/price_breakdown.rs`
+    - `web_ui_common/src/components/domain/tax_document_view.rs`
+    - `web_ui_common/tests/money_parity.rs`
+    - `web_ui_common/tests/domain_parity.rs`
+  - **Acceptance Criteria:**
+    - [ ] The row order is asserted, the row is hidden at 0, and the figures are the same in EN/ES/FR.
+  - **Verification Command:** `cargo test -p web_ui_common money_parity domain_parity`
+  - **Dependencies:** T21
+
+- [ ] **Task 23: Guest dated-price lines and checkout 409**
+  - **Scope:** M
+  - **Description:**
+    - The quote, checkout, request, booking-change, bookings and documents pages show the line. A change quote shows previous and proposed amounts.
+    - Checkout handles a 409 `PRICE_CHANGED` by re-quoting once and showing the new total. A second 409 shows an error.
+    - Add the `early-bird-line` key to the en, es and fr `.ftl` files.
+  - **Files Touched:**
+    - `web_ui_guest/src/quote.rs`
+    - `web_ui_guest/src/pages/checkout.rs`
+    - `web_ui_guest/src/pages/booking_change.rs`
+    - `web_ui_guest/src/pages/requests.rs`
+    - `web_ui_guest/src/l10n/{en,es,fr}/pages/*.ftl`
+  - **Acceptance Criteria:**
+    - [ ] Unit tests render the line in each locale.
+    - [ ] The re-quote happens exactly once.
+    - [ ] `topcoat l10n check` is clean.
+  - **Verification Command:** `cargo test -p web_ui_guest early_bird && (cd web_ui_guest && topcoat l10n check) && cargo test -p web_ui_guest l10n_tests`
+  - **Dependencies:** T9, T22
+
+- [ ] **Task 24: Guest listing notes and search badge**
+  - **Scope:** M
+  - **Description:**
+    - `listing_detail.rs` renders the notes from `early_bird_offers`. Sorting is by kind, then by percentage descending. Dates are in the locale format, with the year shown only outside the current and next year (today injected).
+    - Dated search cards show the "Early bird −p%" badge.
+    - Add the keys `early-bird-badge`, `early-bird-note-lead` and `early-bird-note-deadline`.
+    - Arguments go through `view!` escaping.
+  - **Files Touched:**
+    - `web_ui_guest/src/pages/listing_detail.rs`
+    - `web_ui_guest/src/pages/listings.rs`
+    - `web_ui_guest/src/l10n/{en,es,fr}/pages/*.ftl`
+    - `web_ui_guest/src/pages/early_bird_notes_tests.rs` (new)
+  - **Acceptance Criteria:**
+    - [ ] Notes: sort order is right; FR shows "31 mars" and ES "31 mar"; the year rule holds; there's no badge on undated cards; "from" prices don't change.
+  - **Verification Command:** `cargo test -p web_ui_guest early_bird_notes && (cd web_ui_guest && topcoat l10n check)`
+  - **Dependencies:** T10, T21
+
+- [ ] **Task 25: Admin pricing-page rules section (D3)**
+  - **Scope:** M
+  - **Description:**
+    - New `pages/early_bird.rs` renders the "Early-bird discounts" section on `/admin/listings/{id}/pricing`, using the `#early-bird-rules-container` swap and `managed_listing` + `host_or_admin`.
+    - GET fragments: the table, and `…/{rule_id}/edit`.
+    - POST-only changes: `…/early-bird/add`, `…/{rule_id}/update`, `…/{rule_id}/toggle`, `…/{rule_id}/remove`.
+    - Status badges show Active, Paused and Expired; there's an "n/20" counter, a confirmation modal on remove, and validation errors render on the row.
+    - The edit form's "Pricing & fees" fieldset links to the section.
+  - **Files Touched:**
+    - `web_ui_admin/src/pages/early_bird.rs` (new)
+    - `web_ui_admin/src/pages/pricing.rs`
+    - `web_ui_admin/src/pages/mod.rs`
+    - `web_ui_admin/src/pages/listings/form.rs`
+    - `web_ui_admin/tests/early_bird_rules.rs` (new)
+  - **Acceptance Criteria:**
+    - [ ] The fragments render.
+    - [ ] Validation errors render on the row.
+    - [ ] GET on a change path returns 404 or 405.
+    - [ ] The counter is shown.
+    - [ ] `topcoat l10n check` (admin) is clean.
+  - **Verification Command:** `cargo test -p web_ui_admin --test early_bird_rules && (cd web_ui_admin && topcoat l10n check)`
+  - **Dependencies:** T21
+
+- [ ] **Task 26: Admin booking detail and ledger view**
+  - **Scope:** S
+  - **Description:** The admin booking detail shows the early-bird line. The ledger table and the CSV download show the column.
+  - **Files Touched:**
+    - `web_ui_admin/src/pages/bookings/*`
+    - `web_ui_admin/src/pages/payouts.rs`
+  - **Acceptance Criteria:**
+    - [ ] A render test covers both views with E > 0 and E = 0.
+  - **Verification Command:** `cargo test -p web_ui_admin early_bird_admin_views`
+  - **Dependencies:** T15, T22
+
+## Phase G: Finish
+
+- [ ] **Task 27: Playwright E2E**
+  - **Scope:** M
+  - **Description:**
+    - Add the `seedEarlyBirdRule(listingId, {...})` helper in `playwright/e2e/fixtures/`, with dates relative to today.
+    - Admin spec: add, validate, pause/resume and remove rules on the pricing page.
+    - Guest spec: notes in EN and FR, the dated quote line, checkout total = quote, the badge on dated search only, and unchanged "from" prices.
+  - **Files Touched:**
+    - `playwright/e2e/fixtures/early-bird.ts` (new)
+    - `playwright/e2e/admin-portal/early-bird.spec.ts` (new)
+    - `playwright/e2e/guest-portal/early-bird.spec.ts` (new)
+  - **Acceptance Criteria:**
+    - [ ] Both specs pass on the chromium projects, with no hard-coded dates.
+  - **Verification Command:** `devenv shell -- npx playwright test early-bird --project=guest-portal-chromium --project=admin-portal-chromium`
+  - **Dependencies:** T23, T24, T25
+
+- [ ] **Task 28: Docs and API contracts**
+  - **Scope:** S
+  - **Description:**
+    - `ARCHITECTURE.md` §4.2: the new pricing order, a new §4.2.3 "Early-bird discounts" (rules, matching, D11 re-check, snapshots), and the lock order including rule writes.
+    - `openapi.yaml` and `openapi-prod.yaml`: the CRUD routes, the new fields and the 409.
+  - **Files Touched:**
+    - `docs/ARCHITECTURE.md`
+    - `openapi.yaml`
+    - `openapi-prod.yaml`
+  - **Acceptance Criteria:**
+    - [ ] The OpenAPI files validate (existing check), and every new field and route is documented.
+  - **Verification Command:** `cargo test -p listing_api openapi && cargo test -p booking_api openapi`
+  - **Dependencies:** T19, T20, T21
+
+- [ ] **Task 29: Final gates**
+  - **Scope:** S
+  - **Description:** Run the full gate list from spec §6 once, fix anything it finds, and tick the spec §7 acceptance criteria.
+  - **Acceptance Criteria:**
+    - [ ] `cargo fmt --check`
+    - [ ] `SQLX_OFFLINE=true cargo check --workspace --all-features --tests`
+    - [ ] `SQLX_OFFLINE=true cargo clippy --workspace --all-features -- -D warnings -D missing_docs`
+    - [ ] All three `sqlx prepare --check` commands
+    - [ ] The backend and web UI test commands from CONSTRAINTS.md
+    - [ ] `topcoat l10n check` for both portals
+    - [ ] The float, panic and `env::var` `rg` checks
+    - [ ] `cargo audit`
+    - [ ] The Playwright chromium projects
+  - **Verification Command:** `.agents/skills/sanity-check-workflow/SKILL.md`, run end to end
+  - **Dependencies:** all
+
+---
+
+## Open Items
+- [ ] **CONSTRAINTS.md EX-001** names `app_api/listing_api/src/handlers/search.rs`, which no longer exists (search lives in `listing_api/src/apis.rs`), and expired on 2026-11-30. The owner should remove the stale row, or decide whether CI's expiry check is affected, before T10 touches search.
