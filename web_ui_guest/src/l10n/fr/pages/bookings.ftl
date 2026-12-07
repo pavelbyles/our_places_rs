@@ -13,6 +13,7 @@ booking_amount_plus_gct = { $amount } (+ { $tax } de GCT)
 booking_addon_unnamed = Service { $id }
 booking_addon_declined = Refusé par l'hôte
 booking_promo_line = Comprend une remise promo ({ $code }) : -{ $amount }
+booking_early_bird_line = Comprend une réduction réservation anticipée ({ $percent } %) : -{ $amount }
 booking_reservation = Réservation
 booking_held_until = Vos dates sont bloquées jusqu'au { $time }, le temps d'organiser le paiement.
 booking_addons_heading = Services supplémentaires

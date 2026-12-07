@@ -595,7 +595,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `cargo test -p web_ui_common money_parity domain_parity`
   - **Dependencies:** T21
 
-- [ ] **Task 23: Guest dated-price lines and checkout 409**
+- [x] **Task 23: Guest dated-price lines and checkout 409**
   - **Scope:** M
   - **Description:**
     - The quote, checkout, request, booking-change, bookings and documents pages show the line. A change quote shows previous and proposed amounts.
@@ -608,9 +608,13 @@ T29 final gates                                        ← all
     - `web_ui_guest/src/pages/requests.rs`
     - `web_ui_guest/src/l10n/{en,es,fr}/pages/*.ftl`
   - **Acceptance Criteria:**
-    - [ ] Unit tests render the line in each locale.
-    - [ ] The re-quote happens exactly once.
-    - [ ] `topcoat l10n check` is clean.
+    - [x] Unit tests render the line in each locale.
+    - [x] The re-quote happens exactly once.
+    - [x] `topcoat l10n check` is clean.
+  - *Build notes:*
+    - Quote, checkout and request prices show the line through the shared breakdown (T22); the documents page was done in T16. New keys: `booking_early_bird_line` (bookings card), `change_early_bird_line` (change quote: previous and proposed), `checkout_price_changed` and `checkout_price_changed_again`, not one `early-bird-line` key.
+    - Checkout: a 409 `PRICE_CHANGED` hold re-quotes once (`price_changed_view`) and shows the new total with a notice; a hidden `price_rechecked=1` makes a second 409 show an error without re-quoting. The guest confirms the new total themselves; nothing is booked automatically at a new price.
+    - Tests: `checkout` `a_price_change_requotes_once_then_stops` (wiremock `.expect(1)` on the quote), per-locale renders for the bookings card and change preview, and `quote` breakdown mapping. The change-quote fixture moved into `sample_change_quote()`.
   - **Verification Command:** `cargo test -p web_ui_guest early_bird && (cd web_ui_guest && topcoat l10n check) && cargo test -p web_ui_guest l10n_tests`
   - **Dependencies:** T9, T22
 

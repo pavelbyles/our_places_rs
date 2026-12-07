@@ -37,6 +37,7 @@ change_note = Note for your host (optional)
 change_preview = Preview new price
 change_submit = Request reservation change
 change_new_total = New total: { $amount }
+change_early_bird_line = Early-bird discount: { $previous } before, { $proposed } after the change
 change_addons_subtotal = Add-ons subtotal: { $amount }
 change_addons_delta = (addons delta: { $amount })
 change_balance_due = Balance due: { $amount }

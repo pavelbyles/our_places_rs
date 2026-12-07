@@ -167,7 +167,7 @@ pub fn money(currency: &str, amount: Decimal) -> String {
 
 /// A percentage's digits in the request's language: `12.5` in English,
 /// `12,5` in Spanish and French.
-fn percent_text(locale: SupportedLocale, percent: Decimal) -> String {
+pub fn percent_text(locale: SupportedLocale, percent: Decimal) -> String {
     let text = percent.normalize().to_string();
     match locale {
         SupportedLocale::En => text,
