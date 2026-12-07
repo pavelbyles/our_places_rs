@@ -565,14 +565,15 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- cargo test -p listing_api early_bird_offers`
   - **Dependencies:** T7
 
-- [ ] **Task 21: Client methods**
+- [x] **Task 21: Client methods**
   - **Scope:** S
   - **Description:** `common/src/app_client` and `web_client` gain list, create, update, toggle and delete for rules, and parse the new quote, booking, search and listing fields.
   - **Files Touched:**
     - `common/src/app_client/*`
     - `web_client/src/client.rs`
   - **Acceptance Criteria:**
-    - [ ] The client unit tests round-trip each request and response.
+    - [x] The client unit tests round-trip each request and response.
+  - *Build notes:* Rule methods (`list/create/update/toggle/delete_early_bird_rule`) are on `web_client::TopcoatApiClient` only, beside the listing add-on methods the admin portal uses; `common::app_client` needed no change, since quote, booking, search and listing responses decode into the shared types, whose new fields are `serde(default)`. Tests: `web_client` `early_bird_rules_round_trip` and `early_bird_offers_parse_and_default_to_none`.
   - **Verification Command:** `cargo test -p web_client early_bird && cargo test -p common app_client`
   - **Dependencies:** T8, T18, T19, T20
 
