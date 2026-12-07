@@ -301,6 +301,11 @@ pub struct StayTotal {
     pub damage_deposit: Decimal,
     /// Currency of the amounts.
     pub currency: String,
+    /// The early-bird rule's percentage when one applies to the stay (#146),
+    /// for the result card's badge. Already taken off `total_amount`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, example = "10")]
+    pub early_bird_percent: Option<Decimal>,
 }
 
 /// Itemized fee line item in booking price breakdowns.

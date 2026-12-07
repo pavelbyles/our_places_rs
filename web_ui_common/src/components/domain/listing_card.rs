@@ -485,6 +485,7 @@ mod stay_card_tests {
             total_amount: Decimal::new(342_050, 2),
             damage_deposit: deposit,
             currency: "USD".into(),
+            early_bird_percent: None,
         }
     }
 

@@ -337,7 +337,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- cargo test -p db_core early_bird_hold_tests && devenv shell -- cargo test -p booking_api early_bird_hold`
   - **Dependencies:** T6, T8
 
-- [ ] **Task 10: Search totals and the badge field**
+- [x] **Task 10: Search totals and the badge field**
   - **Scope:** S
   - **Description:**
     - `search_stay_totals` loads `offered_for_listings` concurrently with the override load (`tokio::try_join!`).
@@ -349,10 +349,15 @@ T29 final gates                                        ← all
     - `common/src/models.rs` (`StayTotal`)
     - `app_api/listing_api/src/stay_total_tests.rs`
   - **Acceptance Criteria:**
-    - [ ] A dated search returns the discounted `stay_total` and `early_bird_percent`. An undated search doesn't change.
-    - [ ] The query-count test: rules add exactly one query per page.
-    - [ ] A failed rule load fails the page, as an override failure does.
-    - [ ] The golden consumer passes every case.
+    - [x] A dated search returns the discounted `stay_total` and `early_bird_percent`. An undated search doesn't change.
+    - [x] The query-count test: rules add exactly one query per page.
+    - [x] A failed rule load fails the page, as an override failure does.
+    - [x] The golden consumer passes every case.
+  - *Build notes:*
+    - `SearchedStay` carries `today` (Jamaica date from the handler's `now`); rules and overrides load in one `tokio::try_join!`.
+    - `StayTotal.early_bird_percent` is `Option<Decimal>`, omitted when absent.
+    - A search total has no promo, so the search golden consumer skips cases with a `promo`. A no-promo variant of the §1.4 worked example was added to the golden file (total 10450.00), and every consumer passes it.
+    - The query-count test seeds a rule on every listing and asserts 1 listing and 50 listings issue the same number of queries; the rule load is a single `ANY($1)` query.
   - **Verification Command:** `devenv shell -- cargo test -p listing_api stay_total`
   - **Dependencies:** T1, T3, T7
 

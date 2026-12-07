@@ -613,6 +613,7 @@ mod listings_page_tests {
             total_amount: Decimal::new(72_000, 2),
             damage_deposit: Decimal::ZERO,
             currency: "USD".to_string(),
+            early_bird_percent: None,
         };
         let query = parse("check_in=2030-08-01&check_out=2030-08-04");
         let outcome = classify(Ok(vec![listing(Some(total.clone()))]), &query, None);
