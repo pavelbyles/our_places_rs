@@ -286,6 +286,7 @@ async fn compute_reservation_change_quote(
         discounted.cleaning_fee,
     );
     let calculator = discounted
+        .apply_early_bird(None)
         .apply_promo(promo_terms.filter(|_| promo_outcome.is_kept()))
         .apply_taxes_with_addons(tax_rate, resolved_addons.calculated_addons)
         .finalize();

@@ -95,6 +95,7 @@ async fn resolve_locked_booking_addons(
     )
     .apply_discounts(None, None)
     .with_fees(Some(cleaning_net), Some(new_booking.damage_deposit))
+    .apply_early_bird(None)
     .apply_promo(None)
     .apply_taxes_with_addons(new_booking.tax_rate, calculated_addons)
     .finalize();

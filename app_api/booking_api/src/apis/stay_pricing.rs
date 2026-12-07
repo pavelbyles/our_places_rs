@@ -13,8 +13,8 @@ use common::booking_request::RequestRefusal;
 use common::currency::CurrencyCode;
 use common::models::{StayQuotePromo, StayQuoteRefusal, StayQuoteRequest, StayQuoteResponse};
 use common::pricing::{
-    BookingCalculator, Discounted, StayPricingInput, Taxed, custom_stay_total,
-    fits_booking_columns, price_before_promo,
+    BookingCalculator, EarlyBirdApplied, EarlyBirdInput, StayPricingInput, Taxed,
+    custom_stay_total, fits_booking_columns, price_before_promo,
 };
 use common::promo::{
     PromoRefusal, PromoStay, PromoTerms, check_status, check_stay_rules, check_usage,
@@ -180,10 +180,10 @@ fn check_amounts_fit(calculator: &BookingCalculator<Taxed>) -> Result<(), ApiErr
 /// above zero with at most 2 decimal places, and still above zero once
 /// converted; anything else is [`RequestRefusal::InvalidQuotePrice`].
 pub(super) fn apply_stay_override(
-    discounted: BookingCalculator<Discounted>,
+    discounted: BookingCalculator<EarlyBirdApplied>,
     base_price: Decimal,
     rate: Decimal,
-) -> Result<BookingCalculator<Discounted>, RequestRefusal> {
+) -> Result<BookingCalculator<EarlyBirdApplied>, RequestRefusal> {
     let valid_input = base_price > Decimal::ZERO && base_price.normalize().scale() <= 2;
     let stay_total = custom_stay_total(base_price, rate);
     (valid_input && stay_total > Decimal::ZERO)
@@ -349,6 +349,7 @@ pub(super) async fn price_stay(
         damage_deposit: listing.damage_deposit,
         weekly_discount_percentage: listing.weekly_discount_percentage,
         monthly_discount_percentage: listing.monthly_discount_percentage,
+        early_bird: EarlyBirdInput::NotApplicable,
     })
     .map_err(map_pricing_error)?;
     let discounted = match request.stay_override {

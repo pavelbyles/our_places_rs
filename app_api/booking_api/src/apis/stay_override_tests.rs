@@ -3,13 +3,14 @@
 
 use super::stay_pricing::apply_stay_override;
 use common::booking_request::RequestRefusal;
-use common::pricing::{BookingCalculator, Discounted};
+use common::pricing::{BookingCalculator, EarlyBirdApplied};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
-fn discounted() -> BookingCalculator<Discounted> {
+fn discounted() -> BookingCalculator<EarlyBirdApplied> {
     BookingCalculator::with_subtotal(dec!(100.00), 7, dec!(700.00))
         .apply_discounts(None, Some(dec!(10)))
+        .apply_early_bird(None)
         .with_fees(Some(dec!(80.00)), Some(dec!(300.00)))
 }
 

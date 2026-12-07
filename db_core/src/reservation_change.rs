@@ -1402,6 +1402,7 @@ async fn compute_quoted_change_pricing(
     )
     .apply_discounts(None, None)
     .with_fees(Some(base_snap.cleaning_net), Some(base_snap.damage_deposit))
+    .apply_early_bird(None)
     .apply_promo(None)
     .apply_taxes_with_addons(tax_rate, resolved.calculated_addons)
     .finalize();

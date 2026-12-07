@@ -142,6 +142,11 @@ impl ResponseError for ApiError {
     fn status_code(&self) -> StatusCode {
         match self {
             ApiError::Database(err) => db_error_status_code(err),
+            // An early-bird failure is server-side (corrupt saved terms or an
+            // overflow), never a guest's fault and never "no discount".
+            ApiError::StayPricing(common::pricing::PricingError::EarlyBird(_)) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
             ApiError::ValidationError(_) | ApiError::StayPricing(_) => StatusCode::BAD_REQUEST,
             ApiError::AddonValidation(err) => {
                 StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::BAD_REQUEST)
@@ -207,13 +212,21 @@ impl ResponseError for ApiError {
                 HttpResponse::UnprocessableEntity()
                     .json(serde_json::json!({ "code": code, "message": message }))
             }
+            ApiError::StayPricing(common::pricing::PricingError::EarlyBird(e)) => {
+                tracing::error!(error = %e, "early-bird pricing failed");
+                HttpResponse::InternalServerError().json(serde_json::json!({
+                    "code": "EARLY_BIRD_PRICING_FAILED",
+                    "message": "This stay can't be priced right now."
+                }))
+            }
             ApiError::StayPricing(refused) => {
                 tracing::warn!(code = refused.code(), %refused, "stay refused");
                 let required = match refused {
                     common::pricing::PricingError::MinNightsNotMet { required, .. } => {
                         Some(*required)
                     }
-                    common::pricing::PricingError::InvalidDateRange => None,
+                    common::pricing::PricingError::InvalidDateRange
+                    | common::pricing::PricingError::EarlyBird(_) => None,
                 };
                 HttpResponse::BadRequest().json(serde_json::json!({
                     "code": refused.code(),
@@ -690,6 +703,13 @@ mod error_mapping_tests {
                 ApiError::AddonValidation(common::addon::AddonValidationError::AmountOverflow),
                 StatusCode::BAD_REQUEST,
                 "ADDON_AMOUNT_OVERFLOW",
+            ),
+            (
+                ApiError::StayPricing(PricingError::EarlyBird(
+                    common::early_bird::EarlyBirdError::CorruptTerms,
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "EARLY_BIRD_PRICING_FAILED",
             ),
         ];
 

@@ -137,6 +137,7 @@ pub(super) fn recompute_snapshot_with_addons(
     )
     .apply_discounts(None, None)
     .with_fees(Some(cleaning_net), Some(snapshot.damage_deposit))
+    .apply_early_bird(None)
     .apply_promo(None)
     .apply_taxes_with_addons(snapshot.tax_rate, calculated_addons)
     .finalize();

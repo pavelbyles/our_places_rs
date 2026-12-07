@@ -329,6 +329,7 @@ async fn reprice(
     };
 
     let calculator = discounted
+        .apply_early_bird(None)
         .apply_promo(promo_terms.filter(|_| promo_outcome.is_kept()))
         .apply_taxes_with_addons(tax_rate, existing_addons)
         .finalize();

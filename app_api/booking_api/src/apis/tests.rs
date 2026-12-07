@@ -19,6 +19,7 @@ fn test_booking_calculator_state_machine() {
 
     // Discounted -> Taxed (15% tax)
     let taxed = discounted
+        .apply_early_bird(None)
         .apply_promo(None)
         .apply_taxes(Decimal::new(15, 2));
     assert_eq!(taxed.tax_value.unwrap(), Decimal::new(135, 0));
@@ -62,6 +63,7 @@ fn test_booking_calculator_with_seasonal_override() {
 
     let calc = BookingCalculator::with_subtotal(quote.effective_daily_rate, 5, quote.subtotal)
         .apply_discounts(None, None)
+        .apply_early_bird(None)
         .apply_promo(None)
         .apply_taxes(Decimal::new(15, 2))
         .finalize();
@@ -294,6 +296,7 @@ fn test_statutory_tax_resolution_for_jamaican_and_fallback_countries() {
     let tax_rate = SupportedCountry::tax_rate_for("Jamaica");
     let calc = BookingCalculator::new(daily_rate, 5)
         .apply_discounts(None, None)
+        .apply_early_bird(None)
         .apply_promo(None)
         .apply_taxes(tax_rate)
         .finalize();

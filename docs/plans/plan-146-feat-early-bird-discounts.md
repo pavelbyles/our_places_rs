@@ -160,7 +160,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `cargo test -p common early_bird_tests`
   - **Dependencies:** None
 
-- [ ] **Task 3: `BookingCalculator` `EarlyBirdApplied` state**
+- [x] **Task 3: `BookingCalculator` `EarlyBirdApplied` state**
   - **Scope:** M (wide but mechanical)
   - **Description:**
     - Add the `EarlyBirdApplied` marker and `Discounted::apply_early_bird(Option<AppliedEarlyBird>)`.
@@ -168,6 +168,7 @@ T29 final gates                                        ← all
     - Add the `early_bird_discount` and `early_bird` fields, and include them in `fits_booking_columns`.
     - `StayPricingInput` gains `early_bird: EarlyBirdInput` (`None` / `Match` / `Reapply`). `price_before_promo` builds the nights from `nightly_breakdown` plus the per-night extra-guest fee, and returns `EarlyBirdApplied`. `Reapply` errors propagate as `PricingError::EarlyBird`.
     - Every existing caller compiles with `EarlyBirdInput::None` or `.apply_early_bird(None)`, so behaviour doesn't change.
+    - *Build note:* the variant is named `EarlyBirdInput::NotApplicable`. `with_fees` and `with_addons` work on both `Discounted` and `EarlyBirdApplied` (a sealed `FeeStage` trait), because the hand-built change, request and hold paths attach fees before the early-bird step until T7–T9. `PricingError::EarlyBird` renders as 500 `EARLY_BIRD_PRICING_FAILED`.
   - **Files Touched:**
     - `common/src/pricing.rs`
     - `app_api/booking_api/src/apis/stay_pricing.rs`

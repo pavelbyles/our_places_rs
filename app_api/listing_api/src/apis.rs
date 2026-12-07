@@ -14,7 +14,7 @@ use common::currency::CurrencyCode;
 use common::models::{
     ListingQueryParams, ListingResponse, PriceOverride, StayTotal, UpdatedListingRequest,
 };
-use common::pricing::{StayPricingInput, fits_booking_columns, price_before_promo};
+use common::pricing::{EarlyBirdInput, StayPricingInput, fits_booking_columns, price_before_promo};
 use common::reference::SupportedCountry;
 use db_core::listing as db_listing;
 use db_core::models::{ListingWithOwner, NewListing, StructureType, UpdatedListing};
@@ -167,6 +167,7 @@ fn price_search_stay(job: &StayToPrice, stay: SearchedStay) -> Option<StayTotal>
         damage_deposit: job.damage_deposit,
         weekly_discount_percentage: job.weekly_discount_percentage,
         monthly_discount_percentage: job.monthly_discount_percentage,
+        early_bird: EarlyBirdInput::NotApplicable,
     })
     .ok()?
     .apply_promo(None)

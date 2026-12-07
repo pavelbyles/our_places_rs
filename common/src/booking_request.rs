@@ -1429,6 +1429,7 @@ mod price_snapshot_tests {
         BookingCalculator::with_subtotal(dec!(150.00), 3, dec!(450.00))
             .apply_discounts(None, None)
             .with_fees(Some(dec!(60.00)), Some(dec!(250.00)))
+            .apply_early_bird(None)
             .apply_promo(promo)
             .apply_taxes(dec!(0.15))
             .finalize()
@@ -1631,6 +1632,7 @@ mod addon_request_tests {
             .apply_discounts(None, None)
             .with_fees(Some(dec!(50.00)), None)
             .with_addons(vec![addon])
+            .apply_early_bird(None)
             .apply_promo(None)
             .apply_taxes(dec!(0.15))
             .finalize();
