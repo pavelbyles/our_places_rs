@@ -111,7 +111,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- cargo test -p booking_api booking_update_characterization`
   - **Dependencies:** None
 
-- [ ] **Task 1: One Jamaica clock, injectable into search and the hold**
+- [x] **Task 1: One Jamaica clock, injectable into search and the hold**
   - **Scope:** S
   - **Description:**
     - `common::availability::jamaica_today` delegates to `common::reference::listing_today`.
@@ -128,6 +128,7 @@ T29 final gates                                        ← all
     - [ ] The search and hold paths have no `Utc::now()` inside the pricing functions, only in the handlers.
     - [ ] The existing `stay_total_tests` and hold tests pass unchanged.
   - **Verification Command:** `cargo test -p common clock_tests && devenv shell -- cargo test -p listing_api stay_total`
+  - **Build note:** the search `today` parameter moved to T10 and the hold's `booked_on` to T9. Unused fields would fail `-D warnings`, and `#[allow]` is forbidden.
   - **Dependencies:** None
 
 ## Phase A: Domain

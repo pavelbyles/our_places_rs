@@ -46,8 +46,10 @@ const JAMAICA_UTC_OFFSET_HOURS: i64 = 5;
 const MAX_SEARCH_TEXT_CHARS: usize = 200;
 
 /// Today's date in Jamaica (UTC−5), the platform's calendar for stays.
+///
+/// Delegates to [`crate::reference::listing_today`], so the two can't drift.
 pub fn jamaica_today(now: DateTime<Utc>) -> NaiveDate {
-    (now - chrono::Duration::hours(JAMAICA_UTC_OFFSET_HOURS)).date_naive()
+    crate::reference::listing_today(now)
 }
 
 /// The instant a date starts in Jamaica (00:00 local, 05:00 UTC; Jamaica has
@@ -454,5 +456,38 @@ mod stay_input_tests {
         assert_eq!(jamaica_today(at(3)), day("2030-06-14"));
         assert_eq!(jamaica_today(at(4)), day("2030-06-14"));
         assert_eq!(jamaica_today(at(5)), day("2030-06-15"));
+    }
+
+    mod clock_tests {
+        //! One Jamaica clock (#146): `jamaica_today` and
+        //! `reference::listing_today` agree, rolling over at 05:00 UTC.
+
+        use super::*;
+        use crate::reference::listing_today;
+
+        fn at(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
+            match Utc
+                .with_ymd_and_hms(2030, 6, 15, hour, minute, second)
+                .single()
+            {
+                Some(time) => time,
+                None => panic!("bad test time"),
+            }
+        }
+
+        #[test]
+        fn both_clocks_roll_over_at_exactly_05_00_utc() {
+            assert_eq!(jamaica_today(at(4, 59, 59)), day("2030-06-14"));
+            assert_eq!(jamaica_today(at(5, 0, 0)), day("2030-06-15"));
+            assert_eq!(listing_today(at(4, 59, 59)), day("2030-06-14"));
+            assert_eq!(listing_today(at(5, 0, 0)), day("2030-06-15"));
+        }
+
+        #[test]
+        fn both_clocks_agree_around_the_rollover() {
+            for time in [at(4, 59, 59), at(5, 0, 0), at(5, 0, 1), at(23, 59, 59)] {
+                assert_eq!(jamaica_today(time), listing_today(time), "{time}");
+            }
+        }
     }
 }
