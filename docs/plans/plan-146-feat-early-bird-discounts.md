@@ -282,7 +282,7 @@ T29 final gates                                        ← all
 
 ## Phase C: Pricing Paths
 
-- [ ] **Task 8: `price_stay` matching and the quote line**
+- [x] **Task 8: `price_stay` matching and the quote line**
   - **Scope:** M
   - **Description:**
     - `StayRequest` gains `early_bird: EarlyBirdRequest`. `Match` loads `offered_for_listing(pool, …, request.today)`.
@@ -303,6 +303,11 @@ T29 final gates                                        ← all
     - [ ] A promo that passes before the early bird and fails after it is reported as refused.
     - [ ] A rule-load failure (lazy pool on `127.0.0.1:1`) returns 5xx; there's no discount-free quote.
     - [ ] The golden consumer passes every case, including the worked example.
+  - *Build notes:*
+    - `EarlyBirdRequest` is `None | Match` (`Reapply` comes with its first caller, T12). Quotes and the enquiry estimate match; holds (T9) and request submission (T11) pass `None` until they store the early bird, so a reduced price can't land without its columns.
+    - The quote endpoints read the real clock, so the golden consumer can't inject `booked_on`. It asserts every early-bird case's deadlines are still ahead, and its rules then match exactly as at `booked_on`. Cases with a `promo` go through the signed-in quote with a seeded 10% stay code. Early-bird cases skip the hold until T9.
+    - The rule-load failure test renames the rule table (500, no body total) rather than using a lazy pool, which would fail before the rule load.
+    - `common::pricing::price_before_promo_detailed` also returns the `EarlyBirdStay`, for T9's re-check.
   - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_quote_tests stay_pricing_pin`
   - **Dependencies:** T1, T3, T7
 

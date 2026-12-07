@@ -11,9 +11,11 @@ use chrono::{NaiveDate, Utc};
 use common::availability::{StayInputError, validate_stay_dates};
 use common::booking_request::RequestRefusal;
 use common::currency::CurrencyCode;
-use common::models::{StayQuotePromo, StayQuoteRefusal, StayQuoteRequest, StayQuoteResponse};
+use common::models::{
+    StayQuoteEarlyBird, StayQuotePromo, StayQuoteRefusal, StayQuoteRequest, StayQuoteResponse,
+};
 use common::pricing::{
-    BookingCalculator, EarlyBirdApplied, EarlyBirdInput, StayPricingInput, Taxed,
+    BookingCalculator, EarlyBirdApplied, EarlyBirdInput, PricingError, StayPricingInput, Taxed,
     custom_stay_total, fits_booking_columns, price_before_promo,
 };
 use common::promo::{
@@ -51,6 +53,15 @@ pub(super) struct PromoRequest<'a> {
     pub(super) on_refusal: OnRefusal,
 }
 
+/// How a stay's early-bird discount is decided (#146).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EarlyBirdRequest {
+    /// No early bird: paths that don't store one yet.
+    None,
+    /// Match the listing's offered rules for a stay booked `today`.
+    Match,
+}
+
 /// The stay to price.
 pub(super) struct StayRequest<'a> {
     /// The listing being booked.
@@ -77,6 +88,8 @@ pub(super) struct StayRequest<'a> {
     pub(super) stay_override: Option<Decimal>,
     /// Selected add-on services to validate and price into the stay breakdown.
     pub(super) addons: &'a [common::addon::SelectedAddonInput],
+    /// How the early-bird discount is decided.
+    pub(super) early_bird: EarlyBirdRequest,
 }
 
 /// Today's date for a stay being priced now.
@@ -335,6 +348,14 @@ pub(super) async fn price_stay(
         tracing::error!(listing_id = %listing.id, error = %e, "failed to load price overrides for checkout");
         ApiError::Database(e)
     })?;
+    let rules = early_bird_rules(pool, &request).await?;
+    let early_bird = match request.early_bird {
+        EarlyBirdRequest::None => EarlyBirdInput::NotApplicable,
+        EarlyBirdRequest::Match => EarlyBirdInput::Match {
+            rules: &rules,
+            booked_on: request.today,
+        },
+    };
     let discounted = price_before_promo(StayPricingInput {
         base_nightly_rate: nightly_price(listing)?,
         minimum_stay: listing.minimum_stay,
@@ -349,9 +370,14 @@ pub(super) async fn price_stay(
         damage_deposit: listing.damage_deposit,
         weekly_discount_percentage: listing.weekly_discount_percentage,
         monthly_discount_percentage: listing.monthly_discount_percentage,
-        early_bird: EarlyBirdInput::NotApplicable,
+        early_bird,
     })
-    .map_err(map_pricing_error)?;
+    .map_err(|e| {
+        if let PricingError::EarlyBird(err) = &e {
+            tracing::error!(listing_id = %listing.id, error = %err, "early-bird pricing failed");
+        }
+        map_pricing_error(e)
+    })?;
     let discounted = match request.stay_override {
         Some(base_price) => apply_stay_override(discounted, base_price, conversion_rate)
             .map_err(|refused| {
@@ -400,6 +426,24 @@ pub(super) async fn price_stay(
     })
 }
 
+/// The rules to match, loaded only when matching. A custom stay price replaces
+/// the early bird, so it needs none. A failed load is a 5xx, never a quote
+/// without the discount.
+async fn early_bird_rules(
+    pool: &PgPool,
+    request: &StayRequest<'_>,
+) -> Result<Vec<common::early_bird::EarlyBirdRule>, ApiError> {
+    if request.early_bird != EarlyBirdRequest::Match || request.stay_override.is_some() {
+        return Ok(Vec::new());
+    }
+    db_core::early_bird::offered_for_listing(pool, request.listing.id, request.today)
+        .await
+        .map_err(|e| {
+            tracing::error!(listing_id = %request.listing.id, error = %e, "failed to load early-bird rules");
+            ApiError::Database(e)
+        })
+}
+
 /// Checks the guest count a stay is priced for.
 pub(super) fn check_guest_count(listing: &Listing, number_of_persons: i32) -> Result<(), ApiError> {
     if number_of_persons > listing.max_guests {
@@ -440,6 +484,10 @@ fn quote_response(priced: PricedStay) -> StayQuoteResponse {
         effective_nightly_rate: c.actual_daily_rate,
         subtotal: c.sub_total_price,
         stay_discount: c.discount_value.unwrap_or(Decimal::ZERO),
+        early_bird: c.early_bird.as_ref().map(|terms| StayQuoteEarlyBird {
+            percent: terms.percent,
+            amount: c.early_bird_discount,
+        }),
         promo: priced.promo.as_ref().map(|promo| StayQuotePromo {
             code: promo.terms.code.clone(),
             discount: promo.stay_discount + promo.cleaning_discount,
@@ -497,6 +545,7 @@ async fn quote_stay_for_listing(
             locked_rate: None,
             stay_override: None,
             addons: &[],
+            early_bird: EarlyBirdRequest::Match,
         },
     )
     .await?;
@@ -631,6 +680,7 @@ pub(super) async fn signed_in_quote(
             locked_rate: None,
             stay_override: None,
             addons: &body.addons,
+            early_bird: EarlyBirdRequest::Match,
         },
     )
     .await?;

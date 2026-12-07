@@ -55,7 +55,7 @@ mod pure {
 mod db {
     use super::super::authz_tests::{listing, settings, user};
     use super::super::stay_pricing::{
-        OnRefusal, PromoRequest, StayRequest, load_listing, price_stay,
+        EarlyBirdRequest, OnRefusal, PromoRequest, StayRequest, load_listing, price_stay,
     };
     use super::super::stay_pricing_pin_tests::{amount, seed_case, test_db};
     use super::{Decimal, RequestRefusal, dec};
@@ -106,6 +106,7 @@ mod db {
                 locked_rate,
                 stay_override: Some(stay_price),
                 addons: &[],
+                early_bird: EarlyBirdRequest::None,
             },
         )
         .await
@@ -245,6 +246,7 @@ mod db {
                 locked_rate: None,
                 stay_override: None,
                 addons: &[],
+                early_bird: EarlyBirdRequest::None,
             },
         )
         .await

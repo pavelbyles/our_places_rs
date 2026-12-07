@@ -1,8 +1,8 @@
 //! Creating bookings (pending holds) and reading them back.
 
 use super::stay_pricing::{
-    OnRefusal, PromoRequest, StayRequest, check_guest_count, log_promo_refusal, price_stay,
-    stay_today,
+    EarlyBirdRequest, OnRefusal, PromoRequest, StayRequest, check_guest_count, log_promo_refusal,
+    price_stay, stay_today,
 };
 use super::{
     CurrencyQuery, authorize_booking_party, caller, convert_booking_amounts, display_rate,
@@ -102,6 +102,7 @@ pub(super) async fn create_booking(
             locked_rate: None,
             stay_override: None,
             addons: &req_data.addons,
+            early_bird: EarlyBirdRequest::None,
         },
     )
     .await?;

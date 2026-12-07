@@ -6,7 +6,8 @@
 
 use super::request_notifications::{RequestEvent, Subject, notify};
 use super::stay_pricing::{
-    OnRefusal, PromoRequest, StayRequest, check_guest_count, load_listing, price_stay, stay_today,
+    EarlyBirdRequest, OnRefusal, PromoRequest, StayRequest, check_guest_count, load_listing,
+    price_stay, stay_today,
 };
 use super::{
     caller, generate_confirmation_code, is_admin, is_confirmation_code_collision, not_found,
@@ -223,6 +224,7 @@ pub(super) async fn create_booking_request(
             locked_rate: None,
             stay_override: None,
             addons: &[],
+            early_bird: EarlyBirdRequest::None,
         },
     )
     .await?;
@@ -635,6 +637,7 @@ pub(super) async fn price_quote(
             locked_rate: stay.locked_rate,
             stay_override: Some(body.stay_price),
             addons: &[],
+            early_bird: EarlyBirdRequest::None,
         },
     )
     .await?;

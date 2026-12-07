@@ -329,6 +329,8 @@ mod booking_update_characterization_tests;
 #[cfg(test)]
 mod conversation_api_tests;
 #[cfg(test)]
+mod early_bird_quote_tests;
+#[cfg(test)]
 mod enquiry_api_tests;
 #[cfg(test)]
 mod listing_location_api_tests;

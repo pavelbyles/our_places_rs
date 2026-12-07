@@ -734,8 +734,18 @@ pub struct StayQuoteRefusal {
     pub message: String,
 }
 
-/// A stay's price. `subtotal - stay_discount - promo.discount + cleaning_fee +
-/// addons_subtotal + tax_amount + platform_fee + damage_deposit` equals `total_amount`.
+/// The early-bird discount on a quoted stay (#146).
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, ToSchema)]
+pub struct StayQuoteEarlyBird {
+    /// The rule's percentage, e.g. `10` for 10%.
+    pub percent: Decimal,
+    /// Amount taken off the stay.
+    pub amount: Decimal,
+}
+
+/// A stay's price. `subtotal - stay_discount - early_bird.amount - promo.discount +
+/// cleaning_fee + addons_subtotal + tax_amount + platform_fee + damage_deposit`
+/// equals `total_amount`.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, ToSchema)]
 pub struct StayQuoteResponse {
     /// Number of nights.
@@ -748,6 +758,9 @@ pub struct StayQuoteResponse {
     pub subtotal: Decimal,
     /// Weekly or monthly discount.
     pub stay_discount: Decimal,
+    /// The early-bird discount, if a rule applies.
+    #[serde(default)]
+    pub early_bird: Option<StayQuoteEarlyBird>,
     /// The promo code applied, if any.
     pub promo: Option<StayQuotePromo>,
     /// Why a code wasn't applied, if one was given.

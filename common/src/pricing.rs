@@ -615,6 +615,22 @@ pub enum EarlyBirdInput<'a> {
     Reapply(&'a EarlyBirdTerms),
 }
 
+/// A stay priced up to the promo step, with the nights the early-bird step saw.
+pub struct PricedBeforePromo {
+    /// The calculation so far.
+    pub calculator: BookingCalculator<EarlyBirdApplied>,
+    /// The stay as the early-bird step sees it, for re-checking the match later
+    /// (a hold re-runs it under the listing lock, spec D11).
+    pub early_bird_stay: EarlyBirdStay,
+}
+
+/// [`price_before_promo`], also returning the [`EarlyBirdStay`] it matched on.
+pub fn price_before_promo_detailed(
+    input: StayPricingInput<'_>,
+) -> Result<PricedBeforePromo, PricingError> {
+    price_stay_before_promo(input)
+}
+
 /// Converts and prices a stay up to the promo step, including the early bird.
 /// Quotes, holds, search totals, changes and staff edits all start here, so
 /// they can't disagree.
@@ -624,6 +640,10 @@ pub enum EarlyBirdInput<'a> {
 pub fn price_before_promo(
     input: StayPricingInput<'_>,
 ) -> Result<BookingCalculator<EarlyBirdApplied>, PricingError> {
+    price_stay_before_promo(input).map(|priced| priced.calculator)
+}
+
+fn price_stay_before_promo(input: StayPricingInput<'_>) -> Result<PricedBeforePromo, PricingError> {
     let total_days = i32::try_from((input.check_out - input.check_in).num_days())
         .map_err(|_| PricingError::InvalidDateRange)?;
     let convert = |amount: Decimal| {
@@ -666,21 +686,24 @@ pub fn price_before_promo(
         input.monthly_discount_percentage,
         input.weekly_discount_percentage,
     );
+    let stay = early_bird_stay(&discounted, &dynamic_quote, input.check_in);
     let applied = match input.early_bird {
         EarlyBirdInput::NotApplicable => None,
         EarlyBirdInput::Match { rules, booked_on } => {
-            let stay = early_bird_stay(&discounted, &dynamic_quote, input.check_in);
             crate::early_bird::select(rules, &stay, booked_on).map_err(PricingError::EarlyBird)?
         }
         EarlyBirdInput::Reapply(terms) => {
-            let stay = early_bird_stay(&discounted, &dynamic_quote, input.check_in);
             Some(crate::early_bird::reapply(terms, &stay).map_err(PricingError::EarlyBird)?)
         }
     };
-    Ok(discounted.apply_early_bird(applied).with_fees(
+    let calculator = discounted.apply_early_bird(applied).with_fees(
         Some(convert(input.cleaning_fee)),
         Some(convert(input.damage_deposit)),
-    ))
+    );
+    Ok(PricedBeforePromo {
+        calculator,
+        early_bird_stay: stay,
+    })
 }
 
 /// The stay as the early-bird step sees it: each night's converted rate plus

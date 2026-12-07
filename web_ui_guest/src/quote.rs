@@ -158,6 +158,7 @@ mod tests {
             effective_nightly_rate: dec!(142.86),
             subtotal: dec!(1000),
             stay_discount: dec!(100),
+            early_bird: None,
             promo: Some(StayQuotePromo {
                 code: "SUMMER".to_string(),
                 discount: dec!(100),
