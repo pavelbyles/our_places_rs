@@ -103,6 +103,7 @@ pub fn map_listing_details_to_response(
         host_name: details.owner_name,
         rating_summary: details.rating_summary,
         addons: Vec::new(),
+        early_bird_offers: Vec::new(),
     }
 }
 

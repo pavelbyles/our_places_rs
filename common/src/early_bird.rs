@@ -243,6 +243,27 @@ impl EarlyBirdRuleDto {
     }
 }
 
+/// What a guest sees of an offered rule: its terms only, without its id,
+/// state or timestamps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct EarlyBirdOffer {
+    /// What it offers.
+    #[serde(flatten)]
+    pub kind: EarlyBirdKind,
+    /// Percentage off.
+    #[schema(value_type = String, example = "10")]
+    pub percent: Decimal,
+}
+
+impl From<&EarlyBirdRule> for EarlyBirdOffer {
+    fn from(rule: &EarlyBirdRule) -> Self {
+        Self {
+            kind: rule.kind.clone(),
+            percent: rule.percent,
+        }
+    }
+}
+
 /// A rule edit: new terms, a pause or resume, or both.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]

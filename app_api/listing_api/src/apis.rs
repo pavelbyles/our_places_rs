@@ -471,6 +471,13 @@ async fn get_listing_by_id(
     crate::public_location::public_location(&mut response.listing, stored, &location_key);
     response.addons =
         db_core::addon::list_listing_addons(pool.get_ref(), response.listing.id, false).await?;
+    let today = common::reference::listing_today(chrono::Utc::now());
+    response.early_bird_offers =
+        db_core::early_bird::offered_for_listing(pool.get_ref(), response.listing.id, today)
+            .await?
+            .iter()
+            .map(common::early_bird::EarlyBirdOffer::from)
+            .collect();
 
     if let Some(target) = requested_currency(query.currency.as_deref())? {
         let rate = db_core::exchange_rate::get_rate_pool(
@@ -1200,6 +1207,7 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 common::early_bird::EarlyBirdRuleInput,
                 common::early_bird::EarlyBirdRuleStatus,
                 common::early_bird::EarlyBirdRuleDto,
+                common::early_bird::EarlyBirdOffer,
                 common::early_bird::UpdateEarlyBirdRuleRequest,
                 common::location::ListingLocationResponse,
                 common::location::LocationPrivacy,

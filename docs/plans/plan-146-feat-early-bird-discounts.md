@@ -551,7 +551,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- cargo test -p listing_api early_bird_tests`
   - **Dependencies:** T7
 
-- [ ] **Task 20: Public `early_bird_offers`**
+- [x] **Task 20: Public `early_bird_offers`**
   - **Scope:** S
   - **Description:** The listing detail response gains `early_bird_offers: Vec<EarlyBirdOffer>`, with offered rules only and no IDs or timestamps.
   - **Files Touched:**
@@ -559,8 +559,9 @@ T29 final gates                                        ← all
     - `common/src/models.rs`
     - `app_api/listing_api/src/early_bird_tests.rs`
   - **Acceptance Criteria:**
-    - [ ] Paused, deleted and expired rules are absent.
-    - [ ] The serialized JSON has no `id`, `rule_id` or timestamp keys.
+    - [x] Paused, deleted and expired rules are absent.
+    - [x] The serialized JSON has no `id`, `rule_id` or timestamp keys.
+  - *Build notes:* `EarlyBirdOffer` lives in `common/src/early_bird.rs`; `ListingDetails.early_bird_offers` is `serde(default)`. The detail reads offers with `offered_for_listing` at the Jamaica date (one extra query).
   - **Verification Command:** `devenv shell -- cargo test -p listing_api early_bird_offers`
   - **Dependencies:** T7
 

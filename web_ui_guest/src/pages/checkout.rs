@@ -1954,6 +1954,7 @@ mod checkout_addons_tests {
         let req_id = Uuid::now_v7();
         let listing = sample_listing(BookingMode::Instant);
         let details = ListingDetails {
+            early_bird_offers: Vec::new(),
             listing: listing.clone(),
             images: Vec::new(),
             host_name: None,
@@ -2090,6 +2091,7 @@ mod checkout_addons_tests {
                 web_client::jwt::ServiceJwt::from_secret("test-secret-key-for-unit-tests-1234")?;
             let cx = crate::l10n::test_cx(code).with(api).with(jwt);
             let details = ListingDetails {
+                early_bird_offers: Vec::new(),
                 listing: sample_listing(BookingMode::Instant),
                 images: Vec::new(),
                 host_name: None,

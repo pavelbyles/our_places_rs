@@ -493,3 +493,87 @@ async fn a_refusal_is_logged_with_the_listing_rule_and_user() {
     );
     assert!(refusal.contains(&format!("user_id={host}")), "{refusal}");
 }
+
+#[actix_web::test]
+async fn early_bird_offers_show_offered_terms_only() {
+    let db = test_db();
+    let pool = db.get_pool().await;
+    let host = user_with(&pool, "ARRAY['host']").await;
+    let listing = listing_of(&pool, host).await;
+    let app = app!(pool);
+
+    let resp = call(
+        &app,
+        Method::POST,
+        &rules_uri(listing),
+        Some(lead_time("10", 60)),
+        Some(host),
+    )
+    .await;
+    let offered: EarlyBirdRuleDto = test::read_body_json(resp).await;
+    let resp = call(
+        &app,
+        Method::POST,
+        &rules_uri(listing),
+        Some(lead_time("20", 90)),
+        Some(host),
+    )
+    .await;
+    let paused: EarlyBirdRuleDto = test::read_body_json(resp).await;
+    call(
+        &app,
+        Method::PATCH,
+        &rule_uri(listing, paused.id),
+        Some(json!({ "is_active": false })),
+        Some(host),
+    )
+    .await;
+    let resp = call(
+        &app,
+        Method::POST,
+        &rules_uri(listing),
+        Some(lead_time("30", 120)),
+        Some(host),
+    )
+    .await;
+    let deleted: EarlyBirdRuleDto = test::read_body_json(resp).await;
+    call(
+        &app,
+        Method::DELETE,
+        &rule_uri(listing, deleted.id),
+        None,
+        Some(host),
+    )
+    .await;
+    raw_deadline_rule(&pool, listing, true).await; // expired
+
+    // Anonymous: the listing detail is public.
+    let resp = call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/listings/{listing}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = test::read_body_json(resp).await;
+    let offers = body["early_bird_offers"].as_array().expect("offers");
+    assert_eq!(
+        offers,
+        &vec![json!({ "kind": "lead_time", "lead_days": 60, "percent": "10" })],
+        "only the offered rule, terms only: {body}"
+    );
+    let text = serde_json::to_string(offers).unwrap_or_default();
+    for key in [
+        "\"id\"",
+        "rule_id",
+        "created_at",
+        "updated_at",
+        "is_active",
+        "status",
+    ] {
+        assert!(!text.contains(key), "{key} leaked: {text}");
+    }
+    assert!(!text.contains(&offered.id.to_string()));
+}

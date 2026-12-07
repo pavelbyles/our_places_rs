@@ -361,6 +361,7 @@ async fn listing_addons_routes_render_and_create_catalogue_and_custom_addons()
     let cat_id = Uuid::now_v7();
     let listing = sample_listing(host_id, listing_id, "Coral Villa", now);
     let details = ListingDetails {
+        early_bird_offers: Vec::new(),
         listing: listing.clone(),
         images: Vec::new(),
         host_name: Some("Host".into()),

@@ -480,6 +480,9 @@ pub struct ListingDetails {
     /// Active add-on services offered for this listing.
     #[serde(default)]
     pub addons: Vec<crate::addon::ListingAddonDto>,
+    /// The early-bird discounts offered today (#146).
+    #[serde(default)]
+    pub early_bird_offers: Vec<crate::early_bird::EarlyBirdOffer>,
 }
 
 /// `NewListingRequest::is_active` when the caller leaves it out.

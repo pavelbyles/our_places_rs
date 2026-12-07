@@ -1856,6 +1856,7 @@ mod concierge_addons_tests {
             }
         });
         let details = ListingDetails {
+            early_bird_offers: Vec::new(),
             listing: base_listing(Some(editorial)),
             images: Vec::new(),
             host_name: None,
@@ -1937,6 +1938,7 @@ mod concierge_addons_tests {
             }
         });
         let details = ListingDetails {
+            early_bird_offers: Vec::new(),
             listing: base_listing(Some(editorial)),
             images: Vec::new(),
             host_name: None,
@@ -1982,6 +1984,7 @@ mod concierge_addons_tests {
     #[tokio::test]
     async fn listing_detail_view_renders_photo_viewer_steppers_even_with_one_listing_image() {
         let details = ListingDetails {
+            early_bird_offers: Vec::new(),
             listing: base_listing(None),
             images: vec![common::models::ListingImageResponse {
                 id: Uuid::now_v7(),
