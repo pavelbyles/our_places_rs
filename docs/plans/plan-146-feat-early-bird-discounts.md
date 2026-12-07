@@ -258,7 +258,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- cargo test -p db_core early_bird_booking_tests`
   - **Dependencies:** T2, T5
 
-- [ ] **Task 7: `db_core::early_bird` rule repository**
+- [x] **Task 7: `db_core::early_bird` rule repository**
   - **Scope:** M
   - **Description:**
     - `list_for_listing`, `offered_for_listing(executor, listing_id, today)`, and `offered_for_listings(pool, &[Uuid], today)` (`ANY($1)`).
@@ -276,6 +276,7 @@ T29 final gates                                        ← all
     - [ ] Concurrent creates at 19 rules end with exactly 20 (`join_all`, multi_thread).
     - [ ] An update or delete of another listing's rule returns `NotFound`, and so does one on a soft-deleted rule.
     - [ ] `offered_for_listings` with 50 listings is one query.
+  - *Build notes:* rules come back as `EarlyBirdRuleRecord` (the `common` rule plus `listing_id`, `is_active` and `updated_at`). `common::EarlyBirdRuleError` gains `KindImmutable` (`EARLY_BIRD_KIND_IMMUTABLE`). `DbError` also gains `EarlyBirdRuleCorrupt` (an inconsistent row → 500) and `PriceChanged` (for T9). A missing listing is `RowNotFound` (404). "One query" for a search page holds by construction (`ANY($1)`); the test checks the 50-listing result.
   - **Verification Command:** `devenv shell -- cargo test -p db_core early_bird_tests`
   - **Dependencies:** T2, T5
 

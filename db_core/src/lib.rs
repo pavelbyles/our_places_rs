@@ -21,8 +21,12 @@ pub mod conversation;
 mod conversation_tests;
 /// Currency exchange rates and conversions.
 pub mod currency;
+/// Early-bird discount rules per listing (#146).
+pub mod early_bird;
 #[cfg(test)]
 mod early_bird_migration_tests;
+#[cfg(test)]
+mod early_bird_tests;
 /// Transactional email outbox storage and lifecycle management.
 pub mod email_outbox;
 /// Unified database error types.

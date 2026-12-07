@@ -197,6 +197,9 @@ pub enum EarlyBirdRuleError {
     /// The window ended before today, so it can never apply.
     #[error("The discounted nights have already passed.")]
     WindowEnded,
+    /// An edit tried to change a rule's kind; delete it and create a new one.
+    #[error("A rule's type can't be changed. Delete it and add a new one.")]
+    KindImmutable,
 }
 
 impl EarlyBirdRuleError {
@@ -208,6 +211,7 @@ impl EarlyBirdRuleError {
             Self::InvalidLeadDays => "EARLY_BIRD_INVALID_LEAD_DAYS",
             Self::InvalidWindow => "EARLY_BIRD_INVALID_WINDOW",
             Self::WindowEnded => "EARLY_BIRD_WINDOW_ENDED",
+            Self::KindImmutable => "EARLY_BIRD_KIND_IMMUTABLE",
         }
     }
 }
@@ -545,6 +549,10 @@ mod early_bird_tests {
             assert_eq!(
                 EarlyBirdRuleError::WindowEnded.code(),
                 "EARLY_BIRD_WINDOW_ENDED"
+            );
+            assert_eq!(
+                EarlyBirdRuleError::KindImmutable.code(),
+                "EARLY_BIRD_KIND_IMMUTABLE"
             );
         }
     }

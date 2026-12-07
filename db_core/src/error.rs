@@ -78,6 +78,21 @@ pub enum DbError {
     /// A code with this string already exists, in any case.
     #[error("A promo code with this value already exists")]
     PromoCodeExists,
+    /// The listing already has the maximum number of early-bird rules (422).
+    #[error("This listing already has the maximum number of early-bird rules")]
+    EarlyBirdRuleLimit,
+    /// No live early-bird rule with this id on this listing (404).
+    #[error("Early-bird rule not found")]
+    EarlyBirdRuleNotFound,
+    /// An early-bird rule was refused (400).
+    #[error("Early-bird rule refused: {0}")]
+    EarlyBird(common::early_bird::EarlyBirdRuleError),
+    /// A stored early-bird rule row breaks its own CHECKs (500).
+    #[error("Stored early-bird rule {0} is invalid")]
+    EarlyBirdRuleCorrupt(uuid::Uuid),
+    /// The early-bird match changed between pricing and the hold (409, #146 D11).
+    #[error("The price changed while booking")]
+    PriceChanged,
     /// The promo code has already been deactivated.
     #[error("This promo code has already been deactivated")]
     PromoAlreadyDeactivated,
