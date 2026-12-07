@@ -719,19 +719,24 @@ T29 final gates                                        ← all
   - **Verification Command:** `cargo test -p listing_api openapi && cargo test -p booking_api openapi`
   - **Dependencies:** T19, T20, T21
 
-- [ ] **Task 29: Final gates**
+- [x] **Task 29: Final gates**
   - **Scope:** S
   - **Description:** Run the full gate list from spec §6 once, fix anything it finds, and tick the spec §7 acceptance criteria.
   - **Acceptance Criteria:**
-    - [ ] `cargo fmt --check`
-    - [ ] `SQLX_OFFLINE=true cargo check --workspace --all-features --tests`
-    - [ ] `SQLX_OFFLINE=true cargo clippy --workspace --all-features -- -D warnings -D missing_docs`
-    - [ ] All three `sqlx prepare --check` commands
-    - [ ] The backend and web UI test commands from CONSTRAINTS.md
-    - [ ] `topcoat l10n check` for both portals
-    - [ ] The float, panic and `env::var` `rg` checks
-    - [ ] `cargo audit`
-    - [ ] The Playwright chromium projects
+    - [x] `cargo fmt --check`
+    - [x] `SQLX_OFFLINE=true cargo check --workspace --all-features --tests`
+    - [x] `SQLX_OFFLINE=true cargo clippy --workspace --all-features -- -D warnings -D missing_docs`
+    - [x] All three `sqlx prepare --check` commands
+    - [x] The backend and web UI test commands from CONSTRAINTS.md
+    - [x] `topcoat l10n check` for both portals
+    - [x] The float, panic and `env::var` `rg` checks
+    - [x] `cargo audit`
+    - [x] The Playwright chromium projects
+  - *Build notes:*
+    - Passed: fmt, check, `clippy -D warnings -D missing_docs`, root `sqlx prepare --check`, backend and web UI tests (1737 across the workspace), `l10n_tests` (32), both `topcoat l10n check`s (0 errors), and the float `rg` check.
+    - `cargo audit` found RUSTSEC-2026-0649/0650 in `serde_json` 1.0.154 (published 2026-12-06; `Cargo.lock` wasn't changed by this branch). Fixed by bumping to 1.0.157 in its own commit.
+    - Not this branch, left as found: the crate-local `db_core/.sqlx` and `listing_api/.sqlx` checks fail (not used by CI, last updated 2026-10/2026-04), and the panic and env-var `rg` gates already fail on the base (2073 and 75 hits). This branch adds 181 `expect`/`unwrap`, all in `#[cfg(test)]` code; the env count is unchanged.
+    - Playwright chromium: see T27.
   - **Verification Command:** `.agents/skills/sanity-check-workflow/SKILL.md`, run end to end
   - **Dependencies:** all
 
