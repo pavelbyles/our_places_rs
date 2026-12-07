@@ -618,7 +618,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `cargo test -p web_ui_guest early_bird && (cd web_ui_guest && topcoat l10n check) && cargo test -p web_ui_guest l10n_tests`
   - **Dependencies:** T9, T22
 
-- [ ] **Task 24: Guest listing notes and search badge**
+- [x] **Task 24: Guest listing notes and search badge**
   - **Scope:** M
   - **Description:**
     - `listing_detail.rs` renders the notes from `early_bird_offers`. Sorting is by kind, then by percentage descending. Dates are in the locale format, with the year shown only outside the current and next year (today injected).
@@ -631,7 +631,11 @@ T29 final gates                                        ← all
     - `web_ui_guest/src/l10n/{en,es,fr}/pages/*.ftl`
     - `web_ui_guest/src/pages/early_bird_notes_tests.rs` (new)
   - **Acceptance Criteria:**
-    - [ ] Notes: sort order is right; FR shows "31 mars" and ES "31 mar"; the year rule holds; there's no badge on undated cards; "from" prices don't change.
+    - [x] Notes: sort order is right; FR shows "31 mars" and ES "31 mar"; the year rule holds; there's no badge on undated cards; "from" prices don't change.
+  - *Build notes:*
+    - The listing page and search cards are rendered by `web_ui_common` (`listing_detail_view`, `villa_card`), so the code and tests live there, not in `web_ui_guest`: `early_bird_notes(cx, offers, today)` in `components/domain/listing_detail.rs` (tests `early_bird_notes_tests`), `ListingSummary::early_bird_badge` in `listing_card.rs`, and the badge test in `villa_card.rs`. Verify with `cargo test -p web_ui_common early_bird_notes`. The admin listing preview shares the view, so it shows the notes too (spec §161).
+    - Keys: `detail_early_bird_lead`, `detail_early_bird_deadline` (`detail.ftl`) and `card_early_bird_badge` (`cards.ftl`) in en/es/fr. EN dates use the locale's medium format without the year ("Mar 31"), not the spec's "31 Mar"; flagged for the copy review.
+    - The year shows only outside this year and next, relative to the Jamaica date.
   - **Verification Command:** `cargo test -p web_ui_guest early_bird_notes && (cd web_ui_guest && topcoat l10n check)`
   - **Dependencies:** T10, T21
 

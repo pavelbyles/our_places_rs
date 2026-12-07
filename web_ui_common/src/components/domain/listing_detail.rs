@@ -33,6 +33,8 @@ use crate::components::suite_card::{SuiteCardPhoto, suites_grid};
 use crate::l10n::money::{MoneyStyle, format_money};
 use crate::l10n::{active_or_en, plain, t};
 use crate::map_config::map_config;
+use chrono::{Datelike, NaiveDate};
+use common::early_bird::{EarlyBirdKind, EarlyBirdOffer};
 
 /// Maximum gallery tiles shown in the hero grid.
 pub const GALLERY_TILES: usize = 5;
@@ -559,6 +561,65 @@ pub fn gallery_layout(count: usize) -> (&'static str, Vec<(&'static str, &'stati
     (SECTION, tiles)
 }
 
+/// One guest note per offered early-bird rule (#146): lead-time rules first,
+/// then deadline rules, each by percentage, highest first. Dates are in the
+/// guest's language, with the year only outside this year and next (`today`
+/// is the Jamaica date).
+pub fn early_bird_notes(cx: &Cx, offers: &[EarlyBirdOffer], today: NaiveDate) -> Vec<String> {
+    let locale = active_or_en(cx);
+    let day = |date: NaiveDate| note_date(locale, date, today);
+    let mut sorted: Vec<&EarlyBirdOffer> = offers.iter().collect();
+    sorted.sort_by(|a, b| {
+        let rank = |o: &EarlyBirdOffer| match o.kind {
+            EarlyBirdKind::LeadTime { .. } => 0,
+            EarlyBirdKind::BookingDeadline { .. } => 1,
+        };
+        rank(a).cmp(&rank(b)).then(b.percent.cmp(&a.percent))
+    });
+    sorted
+        .into_iter()
+        .map(|offer| {
+            let percent =
+                crate::components::domain::price_breakdown::percent_text(locale, offer.percent);
+            match offer.kind {
+                EarlyBirdKind::LeadTime { lead_days } => plain(
+                    cx,
+                    t!(detail_early_bird_lead, days: lead_days, percent: percent),
+                ),
+                EarlyBirdKind::BookingDeadline {
+                    book_by,
+                    window_start,
+                    window_end,
+                } => plain(
+                    cx,
+                    t!(
+                        detail_early_bird_deadline,
+                        book_by: day(book_by),
+                        percent: percent,
+                        from: day(window_start),
+                        to: day(window_end)
+                    ),
+                ),
+            }
+        })
+        .collect()
+}
+
+/// A note's date: "Mar 31" (en), "31 mar" (es), "31 mars" (fr), with the
+/// year only when it isn't this year or next.
+fn note_date(locale: common::locale::SupportedLocale, date: NaiveDate, today: NaiveDate) -> String {
+    let full = crate::l10n::fmt::date(locale, date, topcoat::l10n::DateTimeStyle::Medium);
+    if date.year() == today.year() || date.year() == today.year() + 1 {
+        let year = date.year().to_string();
+        full.replace(&format!(", {year}"), "")
+            .replace(&format!(" {year}"), "")
+            .trim()
+            .to_string()
+    } else {
+        full
+    }
+}
+
 /// Shared listing detail presentation used by both `web_ui_guest` (`CtaMode::Live`)
 /// and `web_ui_admin` preview (`CtaMode::Preview`).
 #[component]
@@ -597,6 +658,11 @@ pub async fn listing_detail_view(
             .price_text(cx)
             .unwrap_or_else(|unavailable| unavailable)
     };
+    let early_bird_notes = early_bird_notes(
+        cx,
+        &details.early_bird_offers,
+        common::reference::listing_today(chrono::Utc::now()),
+    );
     let max_guests = listing.max_guests.max(1);
     let default_guests = default_guests.clamp(1, max_guests);
     let rating = details
@@ -1141,6 +1207,13 @@ pub async fn listing_detail_view(
                                     <span class="text-muted-foreground">" " (t!(card_per_night))</span>
                                 }
                             </p>
+                            if !early_bird_notes.is_empty() {
+                                <ul id="early-bird-notes" class="space-y-1 text-sm">
+                                    for note in early_bird_notes {
+                                        <li>(note)</li>
+                                    }
+                                </ul>
+                            }
                             if listing.booking_mode == BookingMode::Request {
                                 <span
                                     id="listing-approval-badge"
@@ -1856,7 +1929,10 @@ mod concierge_addons_tests {
             }
         });
         let details = ListingDetails {
-            early_bird_offers: Vec::new(),
+            early_bird_offers: vec![common::early_bird::EarlyBirdOffer {
+                kind: common::early_bird::EarlyBirdKind::LeadTime { lead_days: 60 },
+                percent: dec!(10),
+            }],
             listing: base_listing(Some(editorial)),
             images: Vec::new(),
             host_name: None,
@@ -1913,6 +1989,8 @@ mod concierge_addons_tests {
         .await;
 
         assert!(out.contains(r#"data-testid="services-addons""#), "{out}");
+        assert!(out.contains(r#"id="early-bird-notes""#), "{out}");
+        assert!(out.contains("Book 60+ days ahead: 10% off"), "{out}");
         assert!(out.contains("J$15,850.00 per trip"), "{out}");
         assert!(out.contains("Private Chef"), "{out}");
         assert!(out.contains("Quote on request"), "{out}");
@@ -2021,5 +2099,119 @@ mod concierge_addons_tests {
         assert!(out.contains(r#"id="photo-viewer""#), "{out}");
         assert!(out.contains(r#"data-lightbox-step="-1""#), "{out}");
         assert!(out.contains(r#"data-lightbox-step="1""#), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod early_bird_notes_tests {
+    //! The guest notes for a listing's early-bird offers (#146).
+
+    use super::early_bird_notes;
+    use chrono::NaiveDate;
+    use common::early_bird::{EarlyBirdKind, EarlyBirdOffer};
+    use rust_decimal::Decimal;
+    use topcoat::context::Cx;
+
+    fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap_or(NaiveDate::MIN)
+    }
+
+    fn lead(days: i32, percent: i64) -> EarlyBirdOffer {
+        EarlyBirdOffer {
+            kind: EarlyBirdKind::LeadTime { lead_days: days },
+            percent: Decimal::from(percent),
+        }
+    }
+
+    fn deadline(
+        book_by: NaiveDate,
+        from: NaiveDate,
+        to: NaiveDate,
+        percent: i64,
+    ) -> EarlyBirdOffer {
+        EarlyBirdOffer {
+            kind: EarlyBirdKind::BookingDeadline {
+                book_by,
+                window_start: from,
+                window_end: to,
+            },
+            percent: Decimal::from(percent),
+        }
+    }
+
+    fn cx(locale: &str) -> Cx {
+        match locale {
+            "fr" => Cx::new().with(topcoat::l10n::locale!("fr")),
+            "es" => Cx::new().with(topcoat::l10n::locale!("es")),
+            _ => Cx::new().with(topcoat::l10n::locale!("en")),
+        }
+    }
+
+    /// Fluent isolates arguments with invisible marks; compare the words.
+    fn clean(text: &str) -> String {
+        text.chars()
+            .filter(|c| !matches!(c, '\u{2068}' | '\u{2069}'))
+            .map(|c| {
+                if c == '\u{a0}' || c == '\u{202f}' {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn early_bird_notes_sort_by_kind_then_percent() {
+        let today = day(2026, 12, 7);
+        let offers = [
+            deadline(day(2027, 3, 31), day(2027, 12, 20), day(2028, 1, 5), 15),
+            lead(30, 5),
+            deadline(day(2027, 2, 1), day(2027, 6, 1), day(2027, 6, 30), 20),
+            lead(90, 10),
+        ];
+        let notes: Vec<String> = early_bird_notes(&cx("en"), &offers, today)
+            .iter()
+            .map(|n| clean(n))
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                "Book 90+ days ahead: 10% off",
+                "Book 30+ days ahead: 5% off",
+                "Book by Feb 1: 20% off nights Jun 1 – Jun 30",
+                "Book by Mar 31: 15% off nights Dec 20 – Jan 5, 2028",
+            ]
+        );
+    }
+
+    #[test]
+    fn early_bird_notes_dates_follow_the_language_and_the_year_rule() {
+        let today = day(2026, 12, 7);
+        let offers = [deadline(
+            day(2027, 3, 31),
+            day(2027, 12, 20),
+            day(2028, 1, 5),
+            10,
+        )];
+        let fr = clean(&early_bird_notes(&cx("fr"), &offers, today)[0]);
+        assert!(fr.contains("31 mars"), "{fr}");
+        assert!(
+            !fr.contains("2027"),
+            "this year and next have no year: {fr}"
+        );
+        assert!(fr.contains("2028"), "two years out shows the year: {fr}");
+        let es = clean(&early_bird_notes(&cx("es"), &offers, today)[0]);
+        assert!(es.contains("31 mar"), "{es}");
+        assert!(!es.contains("31 mar 2027"), "{es}");
+
+        // From 2027 on, 2028 is "next year" and loses its year too.
+        let later = clean(&early_bird_notes(&cx("en"), &offers, day(2027, 1, 2))[0]);
+        assert!(!later.contains("2028"), "{later}");
+    }
+
+    #[test]
+    fn early_bird_notes_are_empty_without_offers() {
+        assert!(early_bird_notes(&cx("en"), &[], day(2026, 12, 7)).is_empty());
     }
 }

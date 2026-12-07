@@ -128,3 +128,5 @@ suite_view_photo_n = Ver la foto { $number } de { $total } de { $suite } a tama�
 suite_previous_photo = Foto anterior de la suite
 suite_next_photo = Foto siguiente de la suite
 suite_show_all = Ver las { $total } suites
+detail_early_bird_lead = Reserva con { $days }+ días de antelación: { $percent } % de descuento
+detail_early_bird_deadline = Reserva antes del { $book_by }: { $percent } % de descuento en las noches del { $from } al { $to }
