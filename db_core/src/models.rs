@@ -482,8 +482,20 @@ pub struct UpdatedBooking {
     pub early_bird_terms: Option<common::early_bird::EarlyBirdTerms>,
     /// Early-bird discount after repricing; see `early_bird_terms`.
     pub early_bird_discount: Decimal,
+    /// The saved early-bird terms a same-dates repricing re-applied, read
+    /// before the booking lock. The update re-reads them under the lock and
+    /// refuses with `PriceChanged` if they differ (#146). `None` skips it.
+    #[serde(skip)]
+    pub expected_early_bird: Option<ExpectedEarlyBird>,
     /// When true, a transition to `Cancelled` is host-initiated (100% refund, zero retained payout).
     pub host_cancellation: bool,
+}
+
+/// The early-bird terms a repricing assumed the booking still has (#146).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExpectedEarlyBird {
+    /// The saved terms, or `None` when the booking had none.
+    pub terms: Option<common::early_bird::EarlyBirdTerms>,
 }
 
 /// Immutable audit log entry capturing booking status transitions.

@@ -346,6 +346,7 @@ async fn complete_stays_through(
         let update_params = db_core::models::UpdatedBooking {
             early_bird_terms: None,
             early_bird_discount: rust_decimal::Decimal::ZERO,
+            expected_early_bird: None,
             status: Some(BookingStatus::Completed),
             metadata: None,
             door_access_code: None,

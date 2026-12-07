@@ -2,7 +2,9 @@
 
 use super::booking_policy::{BookingRole, authorize_update};
 use super::notifications::dispatch_booking_status_notifications;
+use super::stay_pricing::stay_today;
 use super::{authorize_booking_party, is_admin, map_pricing_error, nightly_price, require_admin};
+use super::{booking_exchange_rate, change_early_bird};
 use crate::settings::TaxSettings;
 use actix_web::{HttpRequest, HttpResponse, Responder, web};
 use api_core::auth::Claims;
@@ -13,10 +15,12 @@ use api_core::{
     models::{BookingResponse, map_booking_with_addons_to_response},
 };
 use chrono::{NaiveDate, Utc};
-use common::pricing::BookingCalculator;
+use common::pricing::{PricingError, StayPricingInput, price_before_promo};
 use db_core::booking as db_booking;
 use db_core::listing as db_listing;
-use db_core::models::{Booking, BookingMetadata, BookingStatus, FeeItem, UpdatedBooking, User};
+use db_core::models::{
+    Booking, BookingMetadata, BookingStatus, ExpectedEarlyBird, FeeItem, UpdatedBooking, User,
+};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -196,15 +200,6 @@ fn check_term_change(old_booking: &Booking, body: &UpdatedBookingRequest) -> Res
     Ok(())
 }
 
-/// `amount` in the booking's payment currency, given the rate it was booked at.
-fn in_payment_currency(amount: Decimal, conversion_rate: Decimal) -> Decimal {
-    if conversion_rate != Decimal::ONE {
-        (amount * conversion_rate).round_dp(2)
-    } else {
-        amount
-    }
-}
-
 /// Reprices a booking for its new dates and guest count. Only the pricing
 /// fields of the result are set.
 async fn reprice(
@@ -231,11 +226,9 @@ async fn reprice(
         ));
     }
 
-    let conversion_rate = old_booking.exchange_rate;
-    let base_nightly_rate =
-        in_payment_currency(nightly_price(&listing_details.listing)?, conversion_rate);
-
-    let raw_overrides = db_listing::get_active_overrides_for_dates(
+    let conversion_rate = booking_exchange_rate(old_booking)?;
+    let listing = &listing_details.listing;
+    let overrides = db_listing::get_active_overrides_for_dates(
         pool,
         old_booking.listing_id,
         new_check_in,
@@ -247,50 +240,50 @@ async fn reprice(
         ApiError::Database(e)
     })?;
 
-    let converted_overrides: Vec<common::models::PriceOverride> = raw_overrides
-        .into_iter()
-        .map(|mut ovr| {
-            ovr.nightly_rate = in_payment_currency(ovr.nightly_rate, conversion_rate);
-            ovr
-        })
-        .collect();
-
-    let dynamic_quote = common::pricing::calculate_dynamic_quote(
-        base_nightly_rate,
-        listing_details.listing.minimum_stay,
-        &converted_overrides,
-        new_check_in,
-        new_check_out,
-    )
-    .map_err(map_pricing_error)?;
-
     let tax_rate = if old_booking.tax_rate > Decimal::ZERO {
         old_booking.tax_rate
     } else {
-        common::reference::SupportedCountry::tax_rate_for(&listing_details.listing.country)
+        common::reference::SupportedCountry::tax_rate_for(&listing.country)
     };
 
-    let clean_fee = in_payment_currency(listing_details.listing.cleaning_fee, conversion_rate);
-    let dmg_deposit = in_payment_currency(listing_details.listing.damage_deposit, conversion_rate);
-    let extra_guest_fee =
-        in_payment_currency(listing_details.listing.extra_guest_fee, conversion_rate);
-
-    let days = (new_check_out - new_check_in).num_days() as i32;
-    let discounted = BookingCalculator::with_subtotal(
-        dynamic_quote.effective_daily_rate,
-        days,
-        dynamic_quote.subtotal,
-    )
-    .with_extra_guests(
-        new_persons,
-        listing_details.listing.guests_included,
-        extra_guest_fee,
-    )
-    .apply_discounts(
-        listing_details.listing.monthly_discount_percentage,
-        listing_details.listing.weekly_discount_percentage,
-    )
-    .with_fees(Some(clean_fee), Some(dmg_deposit));
+    // Changed dates are matched as booked on the edit date (D2, D12, D14).
+    let dates_changed =
+        new_check_in != old_booking.date_from || new_check_out != old_booking.date_to;
+    let today = stay_today();
+    let rules = if dates_changed {
+        db_core::early_bird::offered_for_listing(pool, old_booking.listing_id, today)
+            .await
+            .map_err(|e| {
+                tracing::error!(booking_id = %old_booking.id, error = ?e, "could not load early-bird rules for repricing");
+                ApiError::Database(e)
+            })?
+    } else {
+        Vec::new()
+    };
+    let discounted = price_before_promo(StayPricingInput {
+        base_nightly_rate: nightly_price(listing)?,
+        minimum_stay: listing.minimum_stay,
+        overrides: &overrides,
+        rate: conversion_rate,
+        check_in: new_check_in,
+        check_out: new_check_out,
+        number_of_persons: new_persons,
+        guests_included: listing.guests_included,
+        extra_guest_fee: listing.extra_guest_fee,
+        cleaning_fee: listing.cleaning_fee,
+        damage_deposit: listing.damage_deposit,
+        weekly_discount_percentage: listing.weekly_discount_percentage,
+        monthly_discount_percentage: listing.monthly_discount_percentage,
+        early_bird: change_early_bird(old_booking, dates_changed, &rules, today),
+    })
+    .map_err(|e| {
+        if let PricingError::EarlyBird(err) = &e {
+            tracing::error!(booking_id = %old_booking.id, error = %err, "repricing early bird failed");
+        }
+        map_pricing_error(e)
+    })?;
+    let clean_fee = discounted.cleaning_fee;
+    let dmg_deposit = discounted.damage_deposit;
 
     let promo_terms = old_booking.promo_terms.as_ref().map(|terms| &terms.0);
     let promo_outcome = common::promo::reevaluate(
@@ -329,7 +322,6 @@ async fn reprice(
     };
 
     let calculator = discounted
-        .apply_early_bird(None)
         .apply_promo(promo_terms.filter(|_| promo_outcome.is_kept()))
         .apply_taxes_with_addons(tax_rate, existing_addons)
         .finalize();
@@ -367,6 +359,13 @@ async fn reprice(
         promo_stay_discount: Some(calculator.promo_stay_discount),
         promo_cleaning_discount: Some(calculator.promo_cleaning_discount),
         clear_promo: matches!(promo_outcome, common::promo::PromoOutcome::Lost { .. }),
+        early_bird_terms: calculator.early_bird.clone(),
+        early_bird_discount: calculator.early_bird_discount,
+        // Unchanged dates re-applied the saved terms read before the lock;
+        // the update refuses if the locked row no longer has them.
+        expected_early_bird: (!dates_changed).then(|| ExpectedEarlyBird {
+            terms: old_booking.early_bird_terms.as_ref().map(|t| t.0.clone()),
+        }),
         ..UpdatedBooking::default()
     })
 }

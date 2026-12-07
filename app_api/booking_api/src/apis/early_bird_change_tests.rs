@@ -25,8 +25,8 @@ macro_rules! app {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($pool.clone()))
-                .app_data(web::Data::new(super::authz_tests::settings()))
-                .app_data(web::Data::new(super::authz_tests::tax_settings()))
+                .app_data(web::Data::new(crate::apis::authz_tests::settings()))
+                .app_data(web::Data::new(crate::apis::authz_tests::tax_settings()))
                 .app_data(web::Data::new(gateway))
                 .configure(crate::apis::configure_routes),
         )
@@ -425,4 +425,104 @@ async fn a_booking_without_a_usable_exchange_rate_is_refused() {
     );
     assert_eq!(status, 422, "{body}");
     assert_eq!(body["code"], "BOOKING_EXCHANGE_RATE_INVALID");
+}
+
+mod early_bird_staff_edit {
+    //! `PATCH /api/v1/bookings/{id}` as an admin reprices through
+    //! `price_before_promo` with the same early-bird rules as a change.
+
+    use super::*;
+
+    fn edit(admin: Uuid, id: &str, body: serde_json::Value) -> actix_http::Request {
+        test::TestRequest::patch()
+            .uri(&format!("/api/v1/bookings/{id}"))
+            .insert_header(("Accept", "application/json"))
+            .insert_header(bearer(admin))
+            .set_json(body)
+            .to_request()
+    }
+
+    #[tokio::test]
+    async fn changed_dates_match_again_and_a_cleared_match_writes_null() {
+        let s = scene().await;
+        let id_rule = rule(&s.pool, s.villa, "10").await;
+        let app = app!(s.pool);
+        let id = confirmed_booking(&app, &s, hold("2030-08-01", "2030-08-04")).await;
+        sqlx::query("UPDATE listing_early_bird_rule SET is_active = false WHERE id = $1")
+            .bind(id_rule)
+            .execute(&s.pool)
+            .await
+            .expect("pause rule");
+
+        let (status, body) = call!(
+            app,
+            edit(s.admin, &id, serde_json::json!({ "date_to": "2030-08-05" }))
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(stored_early_bird(&s.pool, &id).await, (None, dec!(0)));
+        let terms: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT early_bird_terms FROM booking WHERE id = $1")
+                .bind(Uuid::parse_str(&id).expect("uuid"))
+                .fetch_one(&s.pool)
+                .await
+                .expect("terms");
+        assert_eq!(terms, None);
+    }
+
+    #[tokio::test]
+    async fn changed_dates_can_gain_an_early_bird() {
+        let s = scene().await;
+        let app = app!(s.pool);
+        let id = confirmed_booking(&app, &s, hold("2030-08-01", "2030-08-04")).await;
+        let gained = rule(&s.pool, s.villa, "10").await;
+
+        let (status, body) = call!(
+            app,
+            edit(s.admin, &id, serde_json::json!({ "date_to": "2030-08-05" }))
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            stored_early_bird(&s.pool, &id).await,
+            (Some(gained), dec!(80.00))
+        );
+    }
+
+    #[tokio::test]
+    async fn unchanged_dates_reapply_the_saved_terms() {
+        let s = scene().await;
+        let id_rule = rule(&s.pool, s.villa, "10").await;
+        let app = app!(s.pool);
+        let id = confirmed_booking(&app, &s, hold("2030-08-01", "2030-08-04")).await;
+        delete_rule(&s.pool, id_rule).await;
+
+        let (status, body) = call!(
+            app,
+            edit(s.admin, &id, serde_json::json!({ "number_of_persons": 3 }))
+        );
+        assert_eq!(status, 200, "{body}");
+        // 600 + 75 for the third guest, 10% off.
+        assert_eq!(
+            stored_early_bird(&s.pool, &id).await,
+            (Some(id_rule), dec!(67.50))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_booking_without_a_usable_exchange_rate_is_refused() {
+        let s = scene().await;
+        let app = app!(s.pool);
+        let id = confirmed_booking(&app, &s, hold("2030-08-01", "2030-08-04")).await;
+        sqlx::query("UPDATE booking SET exchange_rate = 0 WHERE id = $1")
+            .bind(Uuid::parse_str(&id).expect("uuid"))
+            .execute(&s.pool)
+            .await
+            .expect("zero the rate");
+
+        let (status, body) = call!(
+            app,
+            edit(s.admin, &id, serde_json::json!({ "date_to": "2030-08-05" }))
+        );
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(body["code"], "BOOKING_EXCHANGE_RATE_INVALID");
+    }
 }

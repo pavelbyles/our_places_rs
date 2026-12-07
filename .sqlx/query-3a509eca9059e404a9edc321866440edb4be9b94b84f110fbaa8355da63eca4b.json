@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, listing_id, status as \"status: BookingStatus\", date_from, date_to, number_of_persons,\n            COALESCE(expires_at > clock_timestamp(), FALSE) as \"hold_active!\", promo_code_id\n        FROM booking WHERE id = $1 FOR UPDATE",
+  "query": "SELECT id, listing_id, status as \"status: BookingStatus\", date_from, date_to, number_of_persons,\n            COALESCE(expires_at > clock_timestamp(), FALSE) as \"hold_active!\", promo_code_id,\n            early_bird_terms as \"early_bird_terms: Json<common::early_bird::EarlyBirdTerms>\"\n        FROM booking WHERE id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -54,6 +54,11 @@
         "ordinal": 7,
         "name": "promo_code_id",
         "type_info": "Uuid"
+      },
+      {
+        "ordinal": 8,
+        "name": "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>",
+        "type_info": "Jsonb"
       }
     ],
     "parameters": {
@@ -69,8 +74,9 @@
       false,
       false,
       null,
+      true,
       true
     ]
   },
-  "hash": "1bc7db0a1fdfea72b1627b099a0f8f9493f7ef336a4b57adad58ea6a8195b386"
+  "hash": "3a509eca9059e404a9edc321866440edb4be9b94b84f110fbaa8355da63eca4b"
 }

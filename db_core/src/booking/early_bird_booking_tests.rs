@@ -329,3 +329,48 @@ async fn the_expiry_function_writes_the_same_history_as_rust() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_same_dates_repricing_on_stale_terms_is_refused_under_the_lock() {
+    let test_db = test_db();
+    let pool = test_db.get_pool().await;
+    let hold = early_bird_hold(&pool).await;
+    update_booking(
+        &pool,
+        hold.id,
+        &set_status(BookingStatus::Confirmed),
+        &supplier(),
+    )
+    .await
+    .unwrap();
+    let saved = hold.early_bird_terms.as_ref().map(|t| t.0.clone());
+    let stale = saved.clone().map(|terms| EarlyBirdTerms {
+        percent: dec!(15),
+        ..terms
+    });
+    let repriced = |expected: Option<EarlyBirdTerms>| UpdatedBooking {
+        number_of_persons: Some(3),
+        replace_discounts: true,
+        early_bird_terms: saved.clone(),
+        early_bird_discount: dec!(40.00),
+        expected_early_bird: Some(crate::models::ExpectedEarlyBird { terms: expected }),
+        ..Default::default()
+    };
+
+    let refused = update_booking(&pool, hold.id, &repriced(stale), &supplier()).await;
+    assert!(
+        matches!(refused, Err(crate::error::DbError::PriceChanged)),
+        "{refused:?}"
+    );
+    let refused = update_booking(&pool, hold.id, &repriced(None), &supplier()).await;
+    assert!(
+        matches!(refused, Err(crate::error::DbError::PriceChanged)),
+        "{refused:?}"
+    );
+
+    let updated = update_booking(&pool, hold.id, &repriced(saved.clone()), &supplier())
+        .await
+        .unwrap();
+    assert_eq!(updated.number_of_persons, 3);
+    assert_eq!(updated.early_bird_terms.map(|t| t.0), saved);
+}

@@ -24,6 +24,7 @@ pub async fn update_booking(
     let mut tx = pool.begin().await?;
 
     let current = lock_booking(&mut tx, id).await?;
+    check_early_bird_unchanged(id, &current, updated_booking)?;
     let change = BookingChange::new(&current, updated_booking);
     check_change_allowed(&mut tx, id, &current, updated_booking, &change).await?;
     keep_promo_use_on_confirmation(&mut tx, id, &current, updated_booking).await?;
@@ -59,6 +60,23 @@ struct CurrentBooking {
     number_of_persons: i32,
     hold_active: bool,
     promo_code_id: Option<Uuid>,
+    early_bird_terms: Option<common::early_bird::EarlyBirdTerms>,
+}
+
+/// A same-dates repricing re-applied the terms it read before the lock. If
+/// the locked row's terms differ, the price is stale: refuse it (#146).
+fn check_early_bird_unchanged(
+    id: Uuid,
+    current: &CurrentBooking,
+    updated: &UpdatedBooking,
+) -> Result<()> {
+    match &updated.expected_early_bird {
+        Some(expected) if expected.terms != current.early_bird_terms => {
+            tracing::warn!(booking_id = %id, "early-bird terms changed before the repricing applied");
+            Err(crate::error::DbError::PriceChanged)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Locks the booking's listing, then the booking row, and reads the booking.
@@ -80,7 +98,8 @@ async fn lock_booking(conn: &mut PgConnection, id: Uuid) -> Result<CurrentBookin
     // have waited on the listing lock while the hold ran out and a rival took its dates.
     let row = sqlx::query!(
         r#"SELECT id, listing_id, status as "status: BookingStatus", date_from, date_to, number_of_persons,
-            COALESCE(expires_at > clock_timestamp(), FALSE) as "hold_active!", promo_code_id
+            COALESCE(expires_at > clock_timestamp(), FALSE) as "hold_active!", promo_code_id,
+            early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>"
         FROM booking WHERE id = $1 FOR UPDATE"#,
         id
     )
@@ -95,6 +114,7 @@ async fn lock_booking(conn: &mut PgConnection, id: Uuid) -> Result<CurrentBookin
         number_of_persons: row.number_of_persons,
         hold_active: row.hold_active,
         promo_code_id: row.promo_code_id,
+        early_bird_terms: row.early_bird_terms.map(|terms| terms.0),
     })
 }
 

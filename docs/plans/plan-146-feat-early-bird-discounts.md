@@ -415,7 +415,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_change_tests booking_update_characterization reservation_change`
   - **Dependencies:** T0, T3, T6, T7
 
-- [ ] **Task 13: Staff edits through `price_before_promo`**
+- [x] **Task 13: Staff edits through `price_before_promo`**
   - **Scope:** S
   - **Description:**
     - `booking_updates::reprice` uses `price_before_promo`, and `in_payment_currency` is removed.
@@ -426,8 +426,11 @@ T29 final gates                                        ← all
     - `db_core/src/booking/update.rs`
     - `app_api/booking_api/src/apis/early_bird_change_tests.rs`
   - **Acceptance Criteria:**
-    - [ ] T0's staff-edit tests pass unchanged.
-    - [ ] Dates changed → matched again; dates unchanged → re-applied from the locked row. A cleared match writes NULL/0.
+    - [x] T0's staff-edit tests pass unchanged.
+    - [x] Dates changed → matched again; dates unchanged → re-applied from the locked row. A cleared match writes NULL/0.
+  - *Build notes:*
+    - `reprice` runs in the handler before the transaction, so it can't re-apply terms read under the lock. Instead `UpdatedBooking.expected_early_bird` carries the saved terms it re-applied; `update_booking` reads `early_bird_terms` in `lock_booking` and refuses with `PriceChanged` (409) if they differ. The applied terms are therefore always the locked row's.
+    - Changed dates match at `stay_today()` (the edit date). Reuses T12's `booking_exchange_rate` and `change_early_bird`.
   - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_staff_edit booking_update_characterization`
   - **Dependencies:** T0, T12
 
