@@ -1376,6 +1376,8 @@ mod tests {
         let date_to = NaiveDate::from_ymd_opt(2027, 4, 4).unwrap_or(NaiveDate::MIN);
 
         let booking = BookingResponse {
+            early_bird_percent: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             id: booking_id,
             confirmation_code: "OP12345".into(),
             guest_id: Uuid::from_u128(103),

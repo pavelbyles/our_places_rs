@@ -508,7 +508,7 @@ T29 final gates                                        ← all
   - **Verification Command:** `cargo test -p email_worker early_bird && cargo test -p common email`
   - **Dependencies:** T6, T9
 
-- [ ] **Task 18: Booking response and display currency**
+- [x] **Task 18: Booking response and display currency**
   - **Scope:** S
   - **Description:** The booking response DTOs carry the early-bird fields, and `apis/mod.rs` converts `early_bird_discount` the same way as `discount_value`.
   - **Files Touched:**
@@ -516,7 +516,9 @@ T29 final gates                                        ← all
     - `app_api/booking_api/src/apis/mod.rs`
     - `app_api/booking_api/src/apis/tests.rs`
   - **Acceptance Criteria:**
-    - [ ] A booking response in another display currency converts E correctly.
+    - [x] A booking response in another display currency converts E correctly.
+  - *Build notes:*
+    - `BookingResponse` gains `early_bird_percent` (from the saved terms) and `early_bird_discount`; the mapping is in `api_core/src/models.rs`. The test is `apis::early_bird_display_tests` in `apis/mod.rs` (reusing the notification fixtures), not `apis/tests.rs`.
   - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_display`
   - **Dependencies:** T6
 

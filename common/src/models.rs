@@ -409,6 +409,13 @@ pub struct BookingResponse {
     /// The whole promo discount.
     #[serde(default)]
     pub promo_discount: Decimal,
+    /// The early-bird percentage, when the booking has an early bird (#146).
+    #[serde(default)]
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount, already reflected in the totals. Zero when
+    /// there is none.
+    #[serde(default)]
+    pub early_bird_discount: Decimal,
     /// Pre-tax subtotal of snapshotted add-on services in `currency`.
     #[serde(default)]
     pub addons_subtotal: Decimal,

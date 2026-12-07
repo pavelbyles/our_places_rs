@@ -287,6 +287,11 @@ pub fn map_booking_with_addons_to_response(
             .as_ref()
             .map(|terms| terms.0.code.clone()),
         promo_discount: booking.promo_stay_discount + booking.promo_cleaning_discount,
+        early_bird_percent: booking
+            .early_bird_terms
+            .as_ref()
+            .map(|terms| terms.0.percent),
+        early_bird_discount: booking.early_bird_discount,
         addons_subtotal: booking.addons_subtotal,
         taxable_addons_subtotal: booking.taxable_addons_subtotal,
         addons,

@@ -573,6 +573,8 @@ async fn request_quote_submits_addon_quotes_and_booking_change_quotes_pending_ho
     let listing = sample_listing(host_id, listing_id, "Sea Breeze", now);
 
     let booking = BookingResponse {
+        early_bird_percent: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         id: booking_id,
         confirmation_code: "OP88888".into(),
         guest_id: Uuid::now_v7(),

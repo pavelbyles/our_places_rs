@@ -999,7 +999,7 @@ pub(super) async fn dispatch_reservation_change_declined_notification(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use chrono::{NaiveDate, Utc};
     use common::promo::{PromoDiscountType, PromoScope, PromoTerms};
@@ -1009,7 +1009,7 @@ mod tests {
     use uuid::Uuid;
 
     /// The worked example, with or without its 10% promo on the stay and cleaning.
-    pub(super) fn booking(with_promo: bool) -> Booking {
+    pub(in crate::apis) fn booking(with_promo: bool) -> Booking {
         let (terms, stay, cleaning, tax, platform, total) = if with_promo {
             (
                 Some(Json(PromoTerms {
@@ -1106,7 +1106,7 @@ mod tests {
     }
 
     /// The worked booking with a 10% lead-time early bird of `amount`.
-    fn early_bird_booking(amount: Decimal) -> Booking {
+    pub(in crate::apis) fn early_bird_booking(amount: Decimal) -> Booking {
         Booking {
             early_bird_rule_id: Some(Uuid::nil()),
             early_bird_terms: Some(sqlx::types::Json(common::early_bird::EarlyBirdTerms {

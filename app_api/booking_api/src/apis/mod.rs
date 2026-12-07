@@ -182,6 +182,7 @@ fn convert_booking_amounts(booking: &mut BookingResponse, rate: Decimal, target:
     booking.damage_deposit = booking.damage_deposit.map(|f| (f * rate).round_dp(2));
     booking.platform_fee = booking.platform_fee.map(|f| (f * rate).round_dp(2));
     booking.promo_discount = (booking.promo_discount * rate).round_dp(2);
+    booking.early_bird_discount = (booking.early_bird_discount * rate).round_dp(2);
     booking.addons_subtotal = (booking.addons_subtotal * rate).round_dp(2);
     booking.taxable_addons_subtotal = (booking.taxable_addons_subtotal * rate).round_dp(2);
     for addon in &mut booking.addons {
@@ -190,6 +191,37 @@ fn convert_booking_amounts(booking: &mut BookingResponse, rate: Decimal, target:
         addon.line_tax = (addon.line_tax * rate).round_dp(2);
     }
     booking.currency = target.trim().to_ascii_uppercase();
+}
+
+#[cfg(test)]
+mod early_bird_display_tests {
+    //! The early-bird discount in another display currency (#146).
+
+    use super::convert_booking_amounts;
+    use super::notifications::tests::early_bird_booking;
+    use api_core::models::map_booking_to_response;
+    use rust_decimal_macros::dec;
+
+    #[test]
+    fn early_bird_display_converts_the_discount_like_the_other_amounts() {
+        let mut response = map_booking_to_response(early_bird_booking(dec!(90)));
+        assert_eq!(response.early_bird_percent, Some(dec!(10)));
+        assert_eq!(response.early_bird_discount, dec!(90));
+
+        convert_booking_amounts(&mut response, dec!(160.25), "jmd");
+
+        assert_eq!(response.early_bird_discount, dec!(14422.50));
+        assert_eq!(response.early_bird_percent, Some(dec!(10)));
+        assert_eq!(response.currency, "JMD");
+    }
+
+    #[test]
+    fn early_bird_display_is_zero_without_an_early_bird() {
+        let mut response = map_booking_to_response(super::notifications::tests::booking(false));
+        convert_booking_amounts(&mut response, dec!(160), "JMD");
+        assert_eq!(response.early_bird_percent, None);
+        assert_eq!(response.early_bird_discount, dec!(0));
+    }
 }
 
 /// Queues a transactional email and hands it to the email worker.
