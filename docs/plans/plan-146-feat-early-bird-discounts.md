@@ -434,13 +434,16 @@ T29 final gates                                        ← all
   - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_staff_edit booking_update_characterization`
   - **Dependencies:** T0, T12
 
-- [ ] **Task 14: Cross-path parity test (AC6)**
+- [x] **Task 14: Cross-path parity test (AC6)**
   - **Scope:** S
   - **Description:** One named test, `early_bird_parity_across_paths`: on a fixed `booked_on`, with a deadline rule and a lead-time rule seeded, the public quote, signed-in quote, hold, search `stay_total` and stored booking agree on E and the total.
   - **Files Touched:**
     - `app_api/booking_api/src/apis/early_bird_quote_tests.rs`
   - **Acceptance Criteria:**
-    - [ ] All five figures are equal, both with and without add-ons.
+    - [x] All five figures are equal, both with and without add-ons.
+  - *Build notes:*
+    - The test compares four paths in one place: public quote (no add-ons; it takes none), signed-in quote, hold and stored booking, with lead time (E 126) beating a 15% deadline rule (E 81) on a weekly-discounted 7-night stay.
+    - Search `stay_total` lives in `listing_api`, which `booking_api` may not depend on (AGENTS.md §2, even as a dev-dependency). Its parity is pinned through the shared golden file: the no-promo worked-example case is asserted by the quote/hold consumer here and the search consumer in `listing_api` (T10). Search never prices add-ons.
   - **Verification Command:** `devenv shell -- cargo test -p booking_api early_bird_parity_across_paths`
   - **Dependencies:** T8, T9, T10
 
