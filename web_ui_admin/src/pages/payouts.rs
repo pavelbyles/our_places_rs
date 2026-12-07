@@ -113,6 +113,7 @@ pub async fn payouts_table(
                         <th scope="col" class="p-3 text-right">"Gross"</th>
                         <th scope="col" class="p-3 text-right">"Cleaning fee"</th>
                         <th scope="col" class="p-3 text-right">"Add-ons"</th>
+                        <th scope="col" class="p-3 text-right">"Early bird"</th>
                         <th scope="col" class="p-3">"Promo"</th>
                         <th scope="col" class="p-3 text-right">"Net"</th>
                         <th scope="col" class="p-3">"Status"</th>
@@ -125,7 +126,7 @@ pub async fn payouts_table(
                     if entries.is_empty() {
                         <tr>
                             <td
-                                colspan="10"
+                                colspan="11"
                                 class="p-6 text-center text-muted-foreground"
                             >
                                 "No payouts yet."
@@ -155,6 +156,16 @@ pub async fn payouts_table(
                                 data-payout-addons=""
                             >
                                 (money(&e.currency, e.addons_subtotal))
+                            </td>
+                            <td
+                                class="p-3 text-right tabular-nums"
+                                data-payout-early-bird=""
+                            >
+                                (if e.early_bird_discount_amount > rust_decimal::Decimal::ZERO {
+                                    format!("-{}", money(&e.currency, e.early_bird_discount_amount))
+                                } else {
+                                    String::new()
+                                })
                             </td>
                             <td class="p-3" data-payout-promo="">
                                 (e
@@ -302,7 +313,7 @@ pub async fn override_status(
 pub async fn export_payouts(cx: &Cx) -> Result<Response> {
     let user = host_or_admin(cx).await?;
     let mut csv = String::from(
-        "reservation,listing,host,currency,gross,platform_fee,tax_withheld,net,status,cleaning_fee,addons_subtotal,promo_code,promo_discount\r\n",
+        "reservation,listing,host,currency,gross,platform_fee,tax_withheld,net,status,cleaning_fee,addons_subtotal,promo_code,promo_discount,early_bird_discount\r\n",
     );
     for e in ledger(cx, &user).await? {
         let row = [
@@ -319,6 +330,7 @@ pub async fn export_payouts(cx: &Cx) -> Result<Response> {
             format!("{:.2}", e.addons_subtotal),
             e.promo_code.clone().unwrap_or_default(),
             format!("{:.2}", e.promo_discount_amount),
+            format!("{:.2}", e.early_bird_discount_amount),
         ];
         csv.push_str(
             &row.iter()
@@ -350,15 +362,9 @@ mod tests {
         assert!(parse_status("bogus").is_none());
     }
 
-    #[tokio::test]
-    async fn payouts_table_shows_addons_subtotal_and_escapes_names() {
-        use chrono::Utc;
+    fn sample_entry(now: chrono::DateTime<chrono::Utc>) -> PayoutLedgerEntry {
         use rust_decimal::Decimal;
-        use topcoat::view::{ViewExt, view};
-
-        let cx = &Cx::default();
-        let now = Utc::now();
-        let entry = PayoutLedgerEntry {
+        PayoutLedgerEntry {
             early_bird_discount_amount: rust_decimal::Decimal::ZERO,
             id: Uuid::nil(),
             booking_id: Uuid::nil(),
@@ -386,7 +392,52 @@ mod tests {
             payout_date: None,
             created_at: now,
             updated_at: now,
+        }
+    }
+
+    async fn table_html(entry: PayoutLedgerEntry) -> String {
+        let cx = &Cx::default();
+        use topcoat::view::{ViewExt, view};
+        match view! { payouts_table(entries: vec![entry], is_admin: false) }
+            .first()
+            .await
+        {
+            Ok(h) => h.render(cx),
+            Err(e) => panic!("render failed: {e}"),
+        }
+    }
+
+    /// #146: the ledger's early-bird column, blank without a discount.
+    #[tokio::test]
+    async fn early_bird_admin_views_ledger_column() {
+        let now = chrono::Utc::now();
+        let plain = table_html(sample_entry(now)).await;
+        assert!(plain.contains("Early bird"), "{plain}");
+        assert!(
+            plain.contains(r#"data-payout-early-bird=""></td>"#),
+            "{plain}"
+        );
+        let early = PayoutLedgerEntry {
+            early_bird_discount_amount: rust_decimal::Decimal::new(6000, 2),
+            ..sample_entry(now)
         };
+        let out = table_html(early).await;
+        let cell = out
+            .split(r#"data-payout-early-bird="">"#)
+            .nth(1)
+            .and_then(|rest| rest.split("</td>").next())
+            .unwrap_or_default();
+        assert!(cell.starts_with('-') && cell.contains("60.00"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn payouts_table_shows_addons_subtotal_and_escapes_names() {
+        use chrono::Utc;
+        use topcoat::view::{ViewExt, view};
+
+        let cx = &Cx::default();
+        let now = Utc::now();
+        let entry = sample_entry(now);
         let out = match view! { payouts_table(entries: vec![entry], is_admin: false) }
             .first()
             .await

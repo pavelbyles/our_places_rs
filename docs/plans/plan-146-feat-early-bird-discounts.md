@@ -667,14 +667,17 @@ T29 final gates                                        ← all
   - **Verification Command:** `cargo test -p web_ui_admin --test early_bird_rules && (cd web_ui_admin && topcoat l10n check)`
   - **Dependencies:** T21
 
-- [ ] **Task 26: Admin booking detail and ledger view**
+- [x] **Task 26: Admin booking detail and ledger view**
   - **Scope:** S
   - **Description:** The admin booking detail shows the early-bird line. The ledger table and the CSV download show the column.
   - **Files Touched:**
     - `web_ui_admin/src/pages/bookings/*`
     - `web_ui_admin/src/pages/payouts.rs`
   - **Acceptance Criteria:**
-    - [ ] A render test covers both views with E > 0 and E = 0.
+    - [x] A render test covers both views with E > 0 and E = 0.
+  - *Build notes:*
+    - The detail dialog shows "Early bird (p%)" before the promo row, only when E > 0. The ledger table has an "Early bird" column (blank when E = 0), and the CSV adds `early_bird_discount` as its last column.
+    - Tests: `early_bird_admin_views_detail_row` (`bookings/detail.rs`) and `early_bird_admin_views_ledger_column` (`payouts.rs`). The fixtures were moved into `sample_booking` and `sample_entry` helpers.
   - **Verification Command:** `cargo test -p web_ui_admin early_bird_admin_views`
   - **Dependencies:** T15, T22
 
