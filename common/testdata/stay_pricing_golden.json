@@ -47,5 +47,30 @@
     "overrides": [],
     "check_in": "2030-08-01", "check_out": "2030-08-04", "guests": 1, "currency": "JMD", "rate": "156.370000",
     "expected": { "nights": 3, "subtotal": "57911.64", "stay_discount": "0", "cleaning_fee": "5211.81", "tax": "9468.52", "platform_fee": "2895.58", "damage_deposit": "0.00", "total": "75487.55" }
+  },
+  {
+    "name": "early bird: spec 1.4 worked example (lead time beats deadline, then a stay promo)",
+    "listing": { "price_per_night": "1000.00", "cleaning_fee": "200.00", "damage_deposit": "500.00", "guests_included": 1, "extra_guest_fee": "0.00", "weekly": "10", "monthly": null },
+    "overrides": [],
+    "check_in": "2030-12-18", "check_out": "2030-12-28", "guests": 1, "currency": "USD", "rate": null,
+    "booked_on": "2030-01-01",
+    "early_bird_rules": [
+      { "kind": "lead_time", "lead_days": 90, "percent": "10" },
+      { "kind": "booking_deadline", "book_by": "2030-03-31", "window_start": "2030-12-20", "window_end": "2030-12-23", "percent": "15" }
+    ],
+    "promo": { "percent": "10", "scope": "stay" },
+    "expected": { "nights": 10, "subtotal": "10000.00", "stay_discount": "1000.00", "early_bird_discount": "900.00", "promo_stay_discount": "810.00", "cleaning_fee": "200.00", "tax": "1123.50", "platform_fee": "364.50", "damage_deposit": "500.00", "total": "9478.00" }
+  },
+  {
+    "name": "early bird: spec 1.4 worked example without the promo",
+    "listing": { "price_per_night": "1000.00", "cleaning_fee": "200.00", "damage_deposit": "500.00", "guests_included": 1, "extra_guest_fee": "0.00", "weekly": "10", "monthly": null },
+    "overrides": [],
+    "check_in": "2030-12-18", "check_out": "2030-12-28", "guests": 1, "currency": "USD", "rate": null,
+    "booked_on": "2030-01-01",
+    "early_bird_rules": [
+      { "kind": "lead_time", "lead_days": 90, "percent": "10" },
+      { "kind": "booking_deadline", "book_by": "2030-03-31", "window_start": "2030-12-20", "window_end": "2030-12-23", "percent": "15" }
+    ],
+    "expected": { "nights": 10, "subtotal": "10000.00", "stay_discount": "1000.00", "early_bird_discount": "900.00", "cleaning_fee": "200.00", "tax": "1245.00", "platform_fee": "405.00", "damage_deposit": "500.00", "total": "10450.00" }
   }
 ]

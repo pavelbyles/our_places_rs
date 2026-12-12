@@ -46,6 +46,7 @@ pub async fn villa_card(
     let specs = villa_specs(cx, &listing);
     let price = listing.price_text(cx);
     let stay_lines = listing.stay_total_lines(cx);
+    let early_bird_badge = listing.early_bird_badge(cx);
     let ListingSummary {
         name,
         image_url,
@@ -154,6 +155,14 @@ pub async fn villa_card(
                     None => {
 
                     }
+                }
+                if let Some(badge) = early_bird_badge {
+                    <span
+                        data-early-bird-badge=""
+                        class="inline-flex rounded-full border border-border px-2 py-0.5 text-xs font-medium"
+                    >
+                        (badge)
+                    </span>
                 }
             </div>
         </article>
@@ -345,5 +354,50 @@ mod villa_card_price_tests {
             summary(Some("JMD")).price_text(&Cx::new().with(topcoat::l10n::locale!("en"))),
             Err("Price unavailable in JMD".to_string())
         );
+    }
+
+    /// #146: the badge shows only on a dated card whose total has an early
+    /// bird, and the "from" price is the same either way.
+    #[tokio::test]
+    async fn early_bird_notes_badge_only_on_dated_cards() {
+        let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
+        let total = |early_bird_percent| common::models::StayTotal {
+            nights: 7,
+            total_amount: rust_decimal::Decimal::from(1287),
+            damage_deposit: rust_decimal::Decimal::ZERO,
+            currency: "TTD".into(),
+            early_bird_percent,
+        };
+        let dated = ListingSummary {
+            stay_total: Some(total(Some(rust_decimal::Decimal::from(10)))),
+            stay_searched: true,
+            ..summary(None)
+        };
+        let nightly = dated.price_text(cx).unwrap_or_default();
+        let out = html(view! { villa_card(listing: dated) }, cx).await;
+        assert!(out.contains("data-early-bird-badge"), "{out}");
+        assert!(out.contains(&nightly), "the from price is unchanged: {out}");
+        assert!(out.contains("Early bird −10%"), "{out}");
+
+        let plain_total = ListingSummary {
+            stay_total: Some(total(None)),
+            stay_searched: true,
+            ..summary(None)
+        };
+        let out = html(view! { villa_card(listing: plain_total) }, cx).await;
+        assert!(!out.contains("data-early-bird-badge"), "{out}");
+
+        let undated = html(view! { villa_card(listing: summary(None)) }, cx).await;
+        assert!(!undated.contains("data-early-bird-badge"), "{undated}");
+        assert!(undated.contains(&nightly), "{undated}");
+
+        let cx = &Cx::new().with(topcoat::l10n::locale!("fr"));
+        let fr = ListingSummary {
+            stay_total: Some(total(Some(rust_decimal::Decimal::new(125, 1)))),
+            stay_searched: true,
+            ..summary(None)
+        };
+        let out = html(view! { villa_card(listing: fr) }, cx).await;
+        assert!(out.contains("Réservation anticipée −12,5 %"), "{out}");
     }
 }

@@ -823,6 +823,112 @@ impl TopcoatApiClient {
         .await
     }
 
+    /// A listing's early-bird rules, paused and expired ones included
+    /// (`listing_api` `GET /api/v1/listings/{id}/early-bird-rules`).
+    pub async fn list_early_bird_rules(
+        &self,
+        jwt: &str,
+        listing_id: Uuid,
+    ) -> Result<Vec<common::early_bird::EarlyBirdRuleDto>, UserCallError> {
+        let url = format!(
+            "{}/api/v1/listings/{listing_id}/early-bird-rules",
+            self.listing_api_url
+        );
+        get_api_json(&self.client, &url, &listing_api_audience(), Some(jwt)).await
+    }
+
+    /// Adds an early-bird rule to a listing
+    /// (`listing_api` `POST /api/v1/listings/{id}/early-bird-rules`).
+    pub async fn create_early_bird_rule(
+        &self,
+        jwt: &str,
+        listing_id: Uuid,
+        req: &common::early_bird::EarlyBirdRuleInput,
+    ) -> Result<common::early_bird::EarlyBirdRuleDto, UserCallError> {
+        let url = format!(
+            "{}/api/v1/listings/{listing_id}/early-bird-rules",
+            self.listing_api_url
+        );
+        send_api_json(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &listing_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Edits, pauses or resumes a rule
+    /// (`listing_api` `PATCH /api/v1/listings/{id}/early-bird-rules/{rule_id}`).
+    pub async fn update_early_bird_rule(
+        &self,
+        jwt: &str,
+        listing_id: Uuid,
+        rule_id: Uuid,
+        req: &common::early_bird::UpdateEarlyBirdRuleRequest,
+    ) -> Result<common::early_bird::EarlyBirdRuleDto, UserCallError> {
+        let url = format!(
+            "{}/api/v1/listings/{listing_id}/early-bird-rules/{rule_id}",
+            self.listing_api_url
+        );
+        send_api_json(
+            &self.client,
+            reqwest::Method::PATCH,
+            &url,
+            &listing_api_audience(),
+            Some(jwt),
+            req,
+        )
+        .await
+    }
+
+    /// Pauses (`active = false`) or resumes a rule; see
+    /// [`Self::update_early_bird_rule`].
+    pub async fn toggle_early_bird_rule(
+        &self,
+        jwt: &str,
+        listing_id: Uuid,
+        rule_id: Uuid,
+        active: bool,
+    ) -> Result<common::early_bird::EarlyBirdRuleDto, UserCallError> {
+        let req = common::early_bird::UpdateEarlyBirdRuleRequest {
+            terms: None,
+            is_active: Some(active),
+        };
+        self.update_early_bird_rule(jwt, listing_id, rule_id, &req)
+            .await
+    }
+
+    /// Deletes a rule
+    /// (`listing_api` `DELETE /api/v1/listings/{id}/early-bird-rules/{rule_id}`).
+    pub async fn delete_early_bird_rule(
+        &self,
+        jwt: &str,
+        listing_id: Uuid,
+        rule_id: Uuid,
+    ) -> Result<(), UserCallError> {
+        let url = format!(
+            "{}/api/v1/listings/{listing_id}/early-bird-rules/{rule_id}",
+            self.listing_api_url
+        );
+        let request = service_request(
+            &self.client,
+            reqwest::Method::DELETE,
+            &url,
+            &listing_api_audience(),
+            Some(jwt),
+        )
+        .await?;
+        let response = request.send().await?;
+        if response.status().as_u16() == 204 {
+            Ok(())
+        } else {
+            decode_api::<serde_json::Value>(response).await.map(|_| ())
+        }
+    }
+
     /// Quotes a stay (including promo code and selected `addons`) for the signed-in guest
     /// (`booking_api` `POST /api/v1/bookings/quote`).
     pub async fn signed_in_quote(
@@ -1920,6 +2026,42 @@ mod get_listing_by_id_at_tests {
     }
 
     #[tokio::test]
+    async fn early_bird_offers_parse_and_default_to_none() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let server = MockServer::start().await;
+        let mut with_offers = details_json();
+        with_offers["early_bird_offers"] = serde_json::json!([
+            { "kind": "lead_time", "lead_days": 60, "percent": "10" }
+        ]);
+        Mock::given(method("GET"))
+            .and(path("/api/v1/listings/villa-azure"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(with_offers))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/listings/villa-old"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(details_json()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client_for(&server);
+
+        let details = client.get_listing_by_id("villa-azure", None).await?;
+        assert_eq!(
+            details.early_bird_offers,
+            vec![common::early_bird::EarlyBirdOffer {
+                kind: common::early_bird::EarlyBirdKind::LeadTime { lead_days: 60 },
+                percent: rust_decimal::Decimal::TEN,
+            }]
+        );
+        // A listing service from before #146 sends no offers.
+        let old = client.get_listing_by_id("villa-old", None).await?;
+        assert!(old.early_bird_offers.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn get_listing_by_id_at_encodes_the_slug() {
         let server = MockServer::start().await;
         // A crafted path value must not smuggle query parameters upstream.
@@ -2400,6 +2542,120 @@ mod addon_client_tests {
             .await;
         assert!(matches!(missing, Err(UserCallError::NotFound)));
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn early_bird_rules_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+        use common::early_bird::{
+            EarlyBirdKind, EarlyBirdRuleInput, EarlyBirdRuleStatus, UpdateEarlyBirdRuleRequest,
+        };
+        let server = MockServer::start().await;
+        let client = client_for(&server);
+        let listing_id = Uuid::now_v7();
+        let rule_id = Uuid::now_v7();
+        let base = format!("/api/v1/listings/{listing_id}/early-bird-rules");
+        let one = format!("{base}/{rule_id}");
+        let ts = sample_timestamp();
+        let rule = |status: &str, active: bool| {
+            serde_json::json!({
+                "id": rule_id, "kind": "booking_deadline", "book_by": "2027-01-31",
+                "window_start": "2027-06-01", "window_end": "2027-06-30", "percent": "12.5",
+                "is_active": active, "status": status, "created_at": ts, "updated_at": ts
+            })
+        };
+
+        Mock::given(method("GET"))
+            .and(path(base.clone()))
+            .and(header(
+                "authorization",
+                format!("Bearer {ID_TOKEN}").as_str(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(vec![rule("expired", false)]))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let listed = client.list_early_bird_rules(JWT, listing_id).await?;
+        assert_eq!(listed[0].status, EarlyBirdRuleStatus::Expired);
+        assert_eq!(listed[0].percent, dec!(12.5));
+        assert_eq!(
+            listed[0].kind,
+            EarlyBirdKind::BookingDeadline {
+                book_by: sample_date(2027, 1, 31),
+                window_start: sample_date(2027, 6, 1),
+                window_end: sample_date(2027, 6, 30),
+            }
+        );
+
+        let create = EarlyBirdRuleInput {
+            kind: EarlyBirdKind::LeadTime { lead_days: 60 },
+            percent: dec!(10),
+        };
+        Mock::given(method("POST"))
+            .and(path(base.clone()))
+            .and(body_json(
+                serde_json::json!({ "kind": "lead_time", "lead_days": 60, "percent": "10" }),
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(rule("active", true)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            client
+                .create_early_bird_rule(JWT, listing_id, &create)
+                .await?
+                .id,
+            rule_id
+        );
+
+        Mock::given(method("PATCH"))
+            .and(path(one.clone()))
+            .and(body_json(
+                serde_json::json!({ "terms": null, "is_active": false }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(rule("paused", false)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let paused = client
+            .toggle_early_bird_rule(JWT, listing_id, rule_id, false)
+            .await?;
+        assert_eq!(paused.status, EarlyBirdRuleStatus::Paused);
+
+        let edit = UpdateEarlyBirdRuleRequest {
+            terms: Some(create.clone()),
+            is_active: None,
+        };
+        Mock::given(method("PATCH"))
+            .and(path(one.clone()))
+            .and(body_json(serde_json::json!({
+                "terms": { "kind": "lead_time", "lead_days": 60, "percent": "10" },
+                "is_active": null
+            })))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "code": "EARLY_BIRD_KIND_IMMUTABLE",
+                "message": "A rule's type can't be changed."
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let refused = client
+            .update_early_bird_rule(JWT, listing_id, rule_id, &edit)
+            .await;
+        assert!(
+            matches!(&refused, Err(UserCallError::Api(r)) if r.code == "EARLY_BIRD_KIND_IMMUTABLE"),
+            "{refused:?}"
+        );
+
+        Mock::given(method("DELETE"))
+            .and(path(one))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        client
+            .delete_early_bird_rule(JWT, listing_id, rule_id)
+            .await?;
         Ok(())
     }
 

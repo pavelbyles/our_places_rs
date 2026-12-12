@@ -36,6 +36,7 @@ change_note = Note pour votre hôte (facultatif)
 change_preview = Voir le nouveau prix
 change_submit = Demander la modification
 change_new_total = Nouveau total : { $amount }
+change_early_bird_line = Réduction réservation anticipée : { $previous } avant, { $proposed } après la modification
 change_addons_subtotal = Sous-total des services : { $amount }
 change_addons_delta = (écart sur les services : { $amount })
 change_balance_due = Solde dû : { $amount }

@@ -33,6 +33,38 @@ pub async fn create_booking(
         .map(|(booking, _)| booking)
 }
 
+/// Re-runs the early-bird match on the priced stay against the rules offered
+/// now. A different rule or amount means the guest's price moved: nothing is
+/// written and the guest re-quotes (spec D11).
+async fn recheck_early_bird(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    new_booking: &NewBooking,
+) -> Result<()> {
+    let Some(check) = &new_booking.early_bird_check else {
+        return Ok(());
+    };
+    let rules =
+        crate::early_bird::offered_for_listing(&mut **tx, new_booking.listing_id, check.booked_on)
+            .await?;
+    let now = common::early_bird::select(&rules, &check.stay, check.booked_on)
+        .map_err(crate::error::DbError::EarlyBirdPricing)?
+        .map(|applied| (applied.terms, applied.amount));
+    let priced = new_booking
+        .early_bird_terms
+        .clone()
+        .map(|terms| (terms, new_booking.early_bird_discount));
+    if now == priced {
+        return Ok(());
+    }
+    tracing::warn!(
+        listing_id = %new_booking.listing_id,
+        priced = ?priced.as_ref().map(|(t, e)| (t.rule_id, e)),
+        now = ?now.as_ref().map(|(t, e)| (t.rule_id, e)),
+        "early-bird match changed before the hold"
+    );
+    Err(crate::error::DbError::PriceChanged)
+}
+
 async fn resolve_locked_booking_addons(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     new_booking: &NewBooking,
@@ -85,6 +117,7 @@ async fn resolve_locked_booking_addons(
         .map_or(Decimal::ZERO, |p| p.cleaning_discount);
     let accommodation_net = new_booking.sub_total_price
         - new_booking.discount_value.unwrap_or(Decimal::ZERO)
+        - new_booking.early_bird_discount
         - promo_stay_discount;
     let cleaning_net = new_booking.cleaning_fee - promo_cleaning_discount;
 
@@ -95,6 +128,7 @@ async fn resolve_locked_booking_addons(
     )
     .apply_discounts(None, None)
     .with_fees(Some(cleaning_net), Some(new_booking.damage_deposit))
+    .apply_early_bird(None)
     .apply_promo(None)
     .apply_taxes_with_addons(new_booking.tax_rate, calculated_addons)
     .finalize();
@@ -129,6 +163,9 @@ async fn resolve_locked_booking_addons(
         tax_rate: new_booking.tax_rate,
         exchange_rate: locked_rate,
         promo: new_booking.promo.clone(),
+        early_bird_terms: new_booking.early_bird_terms.clone(),
+        early_bird_discount: new_booking.early_bird_discount,
+        early_bird_check: new_booking.early_bird_check.clone(),
         addons_subtotal: calculator.addons_subtotal,
         taxable_addons_subtotal: calculator.taxable_addons_subtotal,
         addons: calculator.addons,
@@ -172,6 +209,10 @@ pub async fn create_booking_superseding(
             common::booking_request::RequestRefusal::BookingModeNotAllowed,
         ));
     }
+
+    // The early-bird match is re-run under the listing lock, which every rule
+    // write takes first, so the price can't change between here and the commit.
+    recheck_early_bird(&mut tx, new_booking).await?;
 
     // Re-validate and price selected add-ons under the listing lock so host edits,
     // deactivations, cross-listing substitutions, or drift are caught atomically.
@@ -290,7 +331,7 @@ pub(crate) async fn cancel_guest_holds(
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,
@@ -334,10 +375,11 @@ pub(crate) async fn insert_hold(
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             created_at, updated_at, expires_at,
             promo_code_id, promo_terms, promo_stay_discount, promo_cleaning_discount,
-            addons_subtotal, taxable_addons_subtotal
+            addons_subtotal, taxable_addons_subtotal,
+            early_bird_rule_id, early_bird_terms, early_bird_discount
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-            NOW() + make_interval(mins => $27), $28, $29, $30, $31, $32, $33)
+            NOW() + make_interval(mins => $27), $28, $29, $30, $31, $32, $33, $34, $35, $36)
         RETURNING id, confirmation_code, guest_id, listing_id, status as "status: BookingStatus", 
             date_from, date_to, currency, daily_rate, number_of_persons, total_days,
             sub_total_price, discount_value, tax_value, fee_breakdown as "fee_breakdown: Json<Vec<FeeItem>>",
@@ -346,7 +388,7 @@ pub(crate) async fn insert_hold(
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,
@@ -382,7 +424,10 @@ pub(crate) async fn insert_hold(
         promo.map_or(Decimal::ZERO, |p| p.stay_discount),
         promo.map_or(Decimal::ZERO, |p| p.cleaning_discount),
         new_booking.addons_subtotal,
-        new_booking.taxable_addons_subtotal
+        new_booking.taxable_addons_subtotal,
+        new_booking.early_bird_terms.as_ref().map(|t| t.rule_id),
+        new_booking.early_bird_terms.as_ref().map(Json) as _,
+        new_booking.early_bird_discount
     )
     .fetch_one(&mut **tx)
     .await?;
@@ -437,7 +482,7 @@ pub async fn expire_stale_holds(pool: &PgPool) -> Result<Vec<Booking>> {
             b.door_access_code,
             b.cleaning_fee, b.damage_deposit, b.platform_fee, b.tax_rate, b.exchange_rate,
             b.promo_code_id, b.promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            b.promo_stay_discount, b.promo_cleaning_discount,
+            b.promo_stay_discount, b.promo_cleaning_discount, b.early_bird_rule_id, b.early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", b.early_bird_discount,
             b.addons_subtotal, b.taxable_addons_subtotal,
             b.created_at, b.updated_at
         "#
@@ -478,7 +523,7 @@ pub async fn transfer_booking_guest(
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,

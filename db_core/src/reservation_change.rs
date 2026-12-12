@@ -733,7 +733,7 @@ async fn lock_listing_booking_promo(
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking
@@ -1298,7 +1298,7 @@ async fn lock_quote_change_entities(
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking
@@ -1402,6 +1402,7 @@ async fn compute_quoted_change_pricing(
     )
     .apply_discounts(None, None)
     .with_fees(Some(base_snap.cleaning_net), Some(base_snap.damage_deposit))
+    .apply_early_bird(None)
     .apply_promo(None)
     .apply_taxes_with_addons(tax_rate, resolved.calculated_addons)
     .finalize();
@@ -1932,7 +1933,10 @@ async fn apply_approved_change_tx(
             promo_stay_discount = $19,
             promo_cleaning_discount = $20,
             addons_subtotal = $21,
-            taxable_addons_subtotal = $22
+            taxable_addons_subtotal = $22,
+            early_bird_rule_id = $23,
+            early_bird_terms = $24,
+            early_bird_discount = $25
         WHERE id = $17
         RETURNING id, confirmation_code, guest_id, listing_id, status as "status: BookingStatus",
             date_from, date_to, currency, daily_rate, number_of_persons, total_days,
@@ -1942,7 +1946,7 @@ async fn apply_approved_change_tx(
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,
@@ -1967,7 +1971,10 @@ async fn apply_approved_change_tx(
         snap.promo_stay_discount,
         snap.promo_cleaning_discount,
         snap.addons_subtotal,
-        snap.taxable_addons_subtotal
+        snap.taxable_addons_subtotal,
+        snap.early_bird.as_ref().map(|terms| terms.rule_id),
+        snap.early_bird.as_ref().map(Json) as _,
+        snap.early_bird_discount
     )
     .fetch_one(&mut **tx)
     .await?;
@@ -2066,6 +2073,7 @@ async fn apply_approved_change_tx(
         updated_booking.accommodation_net(),
         updated_booking.cleaning_net(),
         updated_booking.promo_stay_discount + updated_booking.promo_cleaning_discount,
+        updated_booking.early_bird_discount,
     )
     .await?;
 
@@ -2547,6 +2555,9 @@ mod tests {
         let booking = crate::booking::create_booking(
             &pool,
             &NewBooking {
+                early_bird_check: None,
+                early_bird_terms: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 confirmation_code: code.clone(),
                 guest_id,
                 listing_id: listing.id,
@@ -2604,6 +2615,8 @@ mod tests {
 
         let today_jm = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
         let snapshot = ReservationChangePricingSnapshot {
+            early_bird: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             daily_rate: dec!(200.00),
             total_days: 5,
             extra_guests: 2,
@@ -2765,6 +2778,8 @@ mod promo_tests {
 
     fn snapshot(retained: bool) -> ReservationChangePricingSnapshot {
         ReservationChangePricingSnapshot {
+            early_bird: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             daily_rate: dec!(200.00),
             total_days: 3,
             extra_guests: 0,
@@ -3256,6 +3271,9 @@ mod addon_tests {
         let booking = crate::booking::create_booking(
             pool,
             &NewBooking {
+                early_bird_check: None,
+                early_bird_terms: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 confirmation_code: code,
                 guest_id,
                 listing_id: listing.id,
@@ -3358,6 +3376,8 @@ mod addon_tests {
         let today_jm = NaiveDate::from_ymd_opt(2030, 9, 1).expect("date");
 
         let snapshot = ReservationChangePricingSnapshot {
+            early_bird: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             daily_rate: booking.daily_rate,
             total_days: booking.total_days,
             extra_guests: 0,

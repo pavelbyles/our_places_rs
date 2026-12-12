@@ -19,6 +19,7 @@ fn test_booking_calculator_state_machine() {
 
     // Discounted -> Taxed (15% tax)
     let taxed = discounted
+        .apply_early_bird(None)
         .apply_promo(None)
         .apply_taxes(Decimal::new(15, 2));
     assert_eq!(taxed.tax_value.unwrap(), Decimal::new(135, 0));
@@ -62,6 +63,7 @@ fn test_booking_calculator_with_seasonal_override() {
 
     let calc = BookingCalculator::with_subtotal(quote.effective_daily_rate, 5, quote.subtotal)
         .apply_discounts(None, None)
+        .apply_early_bird(None)
         .apply_promo(None)
         .apply_taxes(Decimal::new(15, 2))
         .finalize();
@@ -114,6 +116,9 @@ fn test_user_bookings_response_mapping() {
     use uuid::Uuid;
 
     let booking = Booking {
+        early_bird_rule_id: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         id: Uuid::new_v4(),
         confirmation_code: "CONF-TEST123".to_string(),
         guest_id: Uuid::new_v4(),
@@ -191,6 +196,9 @@ fn test_listing_bookings_response_mapping_all_statuses() {
 
     for (status, expected_str) in statuses {
         let booking = Booking {
+            early_bird_rule_id: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             id: Uuid::new_v4(),
             confirmation_code: "CONF-STATUS".to_string(),
             guest_id: Uuid::new_v4(),
@@ -294,6 +302,7 @@ fn test_statutory_tax_resolution_for_jamaican_and_fallback_countries() {
     let tax_rate = SupportedCountry::tax_rate_for("Jamaica");
     let calc = BookingCalculator::new(daily_rate, 5)
         .apply_discounts(None, None)
+        .apply_early_bird(None)
         .apply_promo(None)
         .apply_taxes(tax_rate)
         .finalize();
@@ -501,7 +510,7 @@ async fn test_get_booking_documents_and_authorization() {
                 door_access_code,
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-                promo_stay_discount, promo_cleaning_discount,
+                promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
                 addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
@@ -870,7 +879,7 @@ async fn test_booking_date_change_api() {
                 door_access_code,
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-                promo_stay_discount, promo_cleaning_discount,
+                promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
                 addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
@@ -930,7 +939,7 @@ async fn test_booking_date_change_api() {
                 door_access_code,
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-                promo_stay_discount, promo_cleaning_discount,
+                promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
                 addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
@@ -1501,7 +1510,7 @@ async fn test_complete_stays_cron() {
                 door_access_code,
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-                promo_stay_discount, promo_cleaning_discount,
+                promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
                 addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
@@ -1699,6 +1708,9 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
 
     let booking_id = Uuid::new_v4();
     let mut booking = Booking {
+        early_bird_rule_id: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         id: booking_id,
         confirmation_code: "CONF1234".to_string(),
         guest_id: Uuid::new_v4(),
@@ -1735,6 +1747,8 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
 
     // Case 1: Booking with discount
     let payload_with_discount = BookingConfirmationGuestPayload {
+        early_bird_percent: None,
+        early_bird_discount: None,
         booking_id: booking.id,
         confirmation_code: booking.confirmation_code.clone(),
         listing_name: "Villa Azure".to_string(),
@@ -1766,6 +1780,8 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
     // Case 2: Booking without discount (None)
     booking.discount_value = None;
     let payload_no_discount = BookingConfirmationGuestPayload {
+        early_bird_percent: None,
+        early_bird_discount: None,
         booking_id: booking.id,
         confirmation_code: booking.confirmation_code.clone(),
         listing_name: "Villa Azure".to_string(),
@@ -1896,6 +1912,9 @@ async fn test_unavailable_ranges_endpoint() {
         db_core::booking::create_booking(
             &pool,
             &db_core::models::NewBooking {
+                early_bird_check: None,
+                early_bird_terms: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 confirmation_code: Uuid::now_v7().simple().to_string()[22..].to_uppercase(),
                 guest_id,
                 listing_id: listing.id,
@@ -2373,6 +2392,9 @@ async fn test_confirmation_code_collision_is_detected() {
     .unwrap();
 
     let booking = |guest_id: Uuid, month: u32| db_core::models::NewBooking {
+        early_bird_check: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: "DUPLICATE1".to_string(),
         guest_id,
         listing_id: listing.id,

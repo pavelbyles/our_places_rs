@@ -112,7 +112,7 @@ pub fn load_template(filename: &str) -> String {
 /// booking without a code shows nothing extra.
 fn promo_table_row(code: &str, discount: &str, currency: &str) -> String {
     if code.is_empty() {
-        return String::new();
+        return String::default();
     }
     format!(
         r#"<tr style="border-bottom: 1px solid #f1f5f9;"><td style="padding: 8px 0;">Includes promo discount ({})</td><td style="padding: 8px 0; text-align: right;">-{} {}</td></tr>"#,
@@ -122,10 +122,48 @@ fn promo_table_row(code: &str, discount: &str, currency: &str) -> String {
     )
 }
 
+/// The early-bird label, `Includes early-bird discount (10%)`.
+fn early_bird_label(payload: &serde_json::Value) -> String {
+    let percent = val(payload, "early_bird_percent");
+    match percent.parse::<rust_decimal::Decimal>() {
+        Ok(p) => format!("Includes early-bird discount ({}%)", p.normalize()),
+        Err(_) => "Includes early-bird discount".to_string(),
+    }
+}
+
+/// The early-bird row for an email's price table (#146). Empty when the stay
+/// has no early-bird discount, including a payload queued before it existed.
+fn early_bird_table_row(payload: &serde_json::Value) -> String {
+    let discount = amt(payload, "early_bird_discount");
+    if discount.is_empty() {
+        return String::default();
+    }
+    format!(
+        r#"<tr style="border-bottom: 1px solid #f1f5f9;"><td style="padding: 8px 0;">{}</td><td style="padding: 8px 0; text-align: right;">-{} {}</td></tr>"#,
+        escape_html(&early_bird_label(payload)),
+        escape_html(&val(payload, "currency")),
+        escape_html(&discount)
+    )
+}
+
+/// The early-bird line for a simple email. Empty without a discount.
+fn early_bird_paragraph(payload: &serde_json::Value) -> String {
+    let discount = amt(payload, "early_bird_discount");
+    if discount.is_empty() {
+        return String::default();
+    }
+    format!(
+        "<p>{}: -{} {}</p>",
+        escape_html(&early_bird_label(payload)),
+        escape_html(&val(payload, "currency")),
+        escape_html(&discount)
+    )
+}
+
 /// A host's payout line. Empty with no figure, so no blank amount is shown.
 fn payout_paragraph(label: &str, amount: &str, currency: &str) -> String {
     if amount.is_empty() {
-        return String::new();
+        return String::default();
     }
     format!(
         r#"<p style="margin: 0;"><strong>{label}:</strong> {} {}</p>"#,
@@ -137,7 +175,7 @@ fn payout_paragraph(label: &str, amount: &str, currency: &str) -> String {
 /// The promo line for a simple email. Empty when there's no promo.
 fn promo_paragraph(code: &str, discount: &str, currency: &str) -> String {
     if code.is_empty() {
-        return String::new();
+        return String::default();
     }
     format!(
         "<p>Includes promo discount ({}): -{} {}</p>",
@@ -391,6 +429,7 @@ fn render_booking_confirmation_guest(payload: &serde_json::Value) -> String {
         .replace("{{platform_fee}}", &amt(payload, "platform_fee"))
         .replace("{{damage_deposit}}", &amt(payload, "damage_deposit"))
         .replace("{{receipt_url}}", &val(payload, "receipt_url"))
+        .replace("{{early_bird_line}}", &early_bird_table_row(payload))
         .replace(
             "{{promo_line}}",
             &promo_table_row(
@@ -412,6 +451,7 @@ fn render_booking_confirmation_host(payload: &serde_json::Value) -> String {
                 &val(payload, "currency"),
             ),
         )
+        .replace("{{early_bird_line}}", &early_bird_paragraph(payload))
         .replace(
             "{{promo_line}}",
             &promo_paragraph(
@@ -431,7 +471,8 @@ fn render_booking_confirmation_host(payload: &serde_json::Value) -> String {
 }
 
 fn render_booking_updated_guest(payload: &serde_json::Value) -> String {
-    let template = load_template("booking_updated_guest.html");
+    let template = load_template("booking_updated_guest.html")
+        .replace("{{early_bird_line}}", &early_bird_paragraph(payload));
     let balance_due_raw = amt(payload, "balance_due");
     let balance_due_disp = if balance_due_raw.is_empty() {
         zero_amt(payload)
@@ -461,6 +502,7 @@ fn render_booking_updated_host(payload: &serde_json::Value) -> String {
                 &val(payload, "currency"),
             ),
         )
+        .replace("{{early_bird_line}}", &early_bird_paragraph(payload))
         .replace(
             "{{promo_line}}",
             &promo_paragraph(
@@ -480,7 +522,8 @@ fn render_booking_updated_host(payload: &serde_json::Value) -> String {
 }
 
 fn render_booking_cancelled_guest(payload: &serde_json::Value) -> String {
-    let template = load_template("booking_cancelled_guest.html");
+    let template = load_template("booking_cancelled_guest.html")
+        .replace("{{early_bird_line}}", &early_bird_paragraph(payload));
     let refund_pct_raw = val(payload, "refund_pct");
     let refund_pct_disp = if let Ok(dec) = refund_pct_raw.parse::<rust_decimal::Decimal>() {
         if dec <= rust_decimal::Decimal::ONE && dec >= rust_decimal::Decimal::ZERO {

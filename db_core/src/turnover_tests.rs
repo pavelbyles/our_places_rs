@@ -723,6 +723,9 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
     let b1 = crate::booking::create_booking(
         &pool,
         &NewBooking {
+            early_bird_check: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             confirmation_code: format!("HK{}", &Uuid::now_v7().simple().to_string()[24..32])
                 .to_uppercase(),
             guest_id: guest,
@@ -810,6 +813,8 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
 
     let extended_to = to1 + Duration::days(2);
     let snap = ReservationChangePricingSnapshot {
+        early_bird: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         daily_rate: dec!(200.00),
         total_days: 5,
         extra_guests: 0,
@@ -901,6 +906,9 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
     let b2 = crate::booking::create_booking(
         &pool,
         &NewBooking {
+            early_bird_check: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             confirmation_code: format!("HK{}", &Uuid::now_v7().simple().to_string()[24..32])
                 .to_uppercase(),
             guest_id: guest,

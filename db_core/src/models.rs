@@ -258,6 +258,12 @@ pub struct Booking {
     pub promo_stay_discount: Decimal,
     /// Promo discount taken from the cleaning fee.
     pub promo_cleaning_discount: Decimal,
+    /// Early-bird rule applied to this booking, if any (#146).
+    pub early_bird_rule_id: Option<Uuid>,
+    /// Immutable copy of the early-bird rule's terms.
+    pub early_bird_terms: Option<Json<common::early_bird::EarlyBirdTerms>>,
+    /// Early-bird discount taken from the stay, after weekly or monthly.
+    pub early_bird_discount: Decimal,
     /// Pre-tax subtotal of snapshotted add-on services in `currency`.
     pub addons_subtotal: Decimal,
     /// Pre-tax subtotal of taxable add-on services in `currency`.
@@ -270,10 +276,12 @@ pub struct Booking {
 }
 
 impl Booking {
-    /// Net accommodation price after weekly or monthly discounts and any promo.
+    /// Net accommodation price after weekly or monthly discounts, any early
+    /// bird and any promo.
     pub fn accommodation_net(&self) -> Decimal {
         self.sub_total_price
             - self.discount_value.unwrap_or(Decimal::ZERO)
+            - self.early_bird_discount
             - self.promo_stay_discount
     }
 
@@ -373,6 +381,17 @@ pub struct NewBooking {
     /// The promo code this booking redeems, if any.
     #[serde(default)]
     pub promo: Option<NewBookingPromo>,
+    /// The early-bird terms applied, if any. The rule id is `terms.rule_id`.
+    #[serde(default)]
+    pub early_bird_terms: Option<common::early_bird::EarlyBirdTerms>,
+    /// The early-bird discount taken from the stay.
+    #[serde(default)]
+    pub early_bird_discount: Decimal,
+    /// What the stay was matched on, so the hold can re-run the match under
+    /// the listing lock (spec D11). `None` skips the check: a request's
+    /// accepted price is honoured as it is (D1).
+    #[serde(skip)]
+    pub early_bird_check: Option<EarlyBirdCheck>,
     /// Pre-tax subtotal of add-on services in `currency`.
     #[serde(default)]
     pub addons_subtotal: Decimal,
@@ -385,6 +404,15 @@ pub struct NewBooking {
     /// Guest-selected add-on inputs to re-validate and price under the listing lock.
     #[serde(default)]
     pub selected_addons: Vec<common::addon::SelectedAddonInput>,
+}
+
+/// The inputs an instant hold's early-bird match was made on (#146 D11).
+#[derive(Debug, Clone)]
+pub struct EarlyBirdCheck {
+    /// The Jamaica date the stay was priced as booked on.
+    pub booked_on: chrono::NaiveDate,
+    /// The nights, subtotal and post-length-discount amount that were priced.
+    pub stay: common::early_bird::EarlyBirdStay,
 }
 
 /// A promo code being redeemed by a new booking.
@@ -448,8 +476,26 @@ pub struct UpdatedBooking {
     pub promo_cleaning_discount: Option<Decimal>,
     /// Removes the promo and frees its use, because the new stay doesn't qualify.
     pub clear_promo: bool,
+    /// Early-bird terms after repricing. Written outright, with
+    /// `early_bird_discount`, when `replace_discounts` is true: `None` clears
+    /// them. Ignored otherwise.
+    pub early_bird_terms: Option<common::early_bird::EarlyBirdTerms>,
+    /// Early-bird discount after repricing; see `early_bird_terms`.
+    pub early_bird_discount: Decimal,
+    /// The saved early-bird terms a same-dates repricing re-applied, read
+    /// before the booking lock. The update re-reads them under the lock and
+    /// refuses with `PriceChanged` if they differ (#146). `None` skips it.
+    #[serde(skip)]
+    pub expected_early_bird: Option<ExpectedEarlyBird>,
     /// When true, a transition to `Cancelled` is host-initiated (100% refund, zero retained payout).
     pub host_cancellation: bool,
+}
+
+/// The early-bird terms a repricing assumed the booking still has (#146).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExpectedEarlyBird {
+    /// The saved terms, or `None` when the booking had none.
+    pub terms: Option<common::early_bird::EarlyBirdTerms>,
 }
 
 /// Immutable audit log entry capturing booking status transitions.
@@ -500,6 +546,12 @@ pub struct BookingHistory {
     pub addons_snapshot: Json<Vec<common::addon::BookingAddonSnapshot>>,
     /// Pre-tax add-on services subtotal at the time of this transition.
     pub addons_subtotal: Decimal,
+    /// Early-bird rule applied at the time of this transition.
+    pub early_bird_rule_id: Option<Uuid>,
+    /// Early-bird terms at the time of this transition.
+    pub early_bird_terms: Option<Json<common::early_bird::EarlyBirdTerms>>,
+    /// Early-bird discount at the time of this transition.
+    pub early_bird_discount: Decimal,
 
     /// User who performed the change.
     pub changed_by_id: Option<Uuid>,
@@ -616,6 +668,10 @@ pub struct NewTaxDocument {
     pub promo_code: Option<String>,
     /// The whole promo discount. Already reflected in the net amounts.
     pub promo_discount: Decimal,
+    /// The early-bird percentage, when the stay had one (#146).
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount. Already reflected in the net amounts.
+    pub early_bird_discount: Decimal,
 }
 
 /// Row entity representation of a compliance tax document in PostgreSQL.
@@ -697,6 +753,10 @@ pub struct TaxDocumentRow {
     pub promo_code: Option<String>,
     /// The whole promo discount. Already reflected in the net amounts.
     pub promo_discount: Decimal,
+    /// The early-bird percentage, when the stay had one (#146).
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount. Already reflected in the net amounts.
+    pub early_bird_discount: Decimal,
     /// When this was created.
     pub created_at: DateTime<Utc>,
 }
@@ -750,6 +810,8 @@ impl From<TaxDocumentRow> for common::tax_document::TaxDocumentResponse {
             line_items,
             promo_code: r.promo_code,
             promo_discount: r.promo_discount,
+            early_bird_percent: r.early_bird_percent,
+            early_bird_discount: r.early_bird_discount,
             addons_subtotal,
             created_at: r.created_at,
         }
@@ -1457,6 +1519,8 @@ pub struct DbPayoutLedgerEntry {
     pub addons_subtotal: Decimal,
     /// The promo discount the host funded, in this row's currency.
     pub promo_discount_amount: Decimal,
+    /// The early-bird discount the host funded, in this row's currency (#146).
+    pub early_bird_discount_amount: Decimal,
     /// The promo code the booking redeemed, if any.
     pub promo_code: Option<String>,
     /// Payout status.
@@ -1494,6 +1558,7 @@ impl From<DbPayoutLedgerEntry> for common::payout::PayoutLedgerEntry {
             net_payout_amount: e.net_payout_amount,
             cleaning_fee_amount: e.cleaning_fee_amount,
             promo_discount_amount: e.promo_discount_amount,
+            early_bird_discount_amount: e.early_bird_discount_amount,
             addons_subtotal: e.addons_subtotal,
             promo_code: e.promo_code,
             status: e.status,
@@ -1869,12 +1934,18 @@ impl DbBookingRequest {
     /// The `pending` booking this request becomes when the guest takes up the
     /// offer, priced exactly as `snapshot` (the request's own, or its current
     /// quote's).
+    ///
+    /// The early bird is copied as frozen: callers check it first with
+    /// `StayPriceSnapshot::checked_early_bird`.
     pub fn to_new_booking(
         &self,
         snapshot: &common::booking_request::StayPriceSnapshot,
         confirmation_code: String,
     ) -> NewBooking {
         NewBooking {
+            early_bird_check: None,
+            early_bird_terms: snapshot.early_bird.clone(),
+            early_bird_discount: snapshot.early_bird_discount,
             confirmation_code,
             guest_id: self.guest_id,
             listing_id: self.listing_id,
@@ -1942,6 +2013,9 @@ mod tests {
     #[test]
     fn test_booking_accommodation_net_with_and_without_discount() {
         let mut booking = Booking {
+            early_bird_rule_id: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             id: Uuid::new_v4(),
             confirmation_code: "ABCDEF12".to_string(),
             guest_id: Uuid::new_v4(),
@@ -2018,6 +2092,8 @@ mod request_model_tests {
 
     fn snapshot() -> StayPriceSnapshot {
         StayPriceSnapshot {
+            early_bird: None,
+            early_bird_discount: Decimal::ZERO,
             currency: "EUR".to_string(),
             exchange_rate: dec!(0.920000),
             daily_rate: dec!(92.86),

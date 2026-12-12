@@ -95,6 +95,11 @@ pub struct CheckoutForm {
     /// The guest's enquiry this request follows from, if any.
     #[serde(default)]
     pub enquiry_id: Option<Uuid>,
+    /// `"1"` once the page was re-quoted after a `PRICE_CHANGED` refusal, so a
+    /// second one stops instead of re-quoting again (#146). A string, since
+    /// the form's flattened fields can't parse a bool.
+    #[serde(default)]
+    pub price_rechecked: String,
     /// Dynamic add-on selector fields (`addon_selected_<uuid>`,
     /// `addon_qty_<uuid>`, `addon_date_<uuid>`, `addon_note_<uuid>`,
     /// `addon_expected_price_<uuid>`, `addon_expected_taxable_<uuid>`).
@@ -278,6 +283,8 @@ struct CheckoutView {
     enquiry_id: Option<Uuid>,
     addons: Vec<CheckoutAddonRow>,
     has_quote_on_request: bool,
+    /// The page was re-quoted after a `PRICE_CHANGED` refusal.
+    price_rechecked: bool,
 }
 
 fn build_addon_rows(
@@ -608,6 +615,9 @@ async fn checkout_view(cx: &Cx, v: CheckoutView) -> Result<impl View> {
                                 name="enquiry_id"
                                 value=(enquiry.to_string())
                             />
+                        }
+                        if v.price_rechecked {
+                            <input type="hidden" name="price_rechecked" value="1" />
                         }
                         <h2 class="font-serif text-2xl">(t!(checkout_step_details))</h2>
                         <div class="grid gap-4 sm:grid-cols-2">
@@ -1063,6 +1073,7 @@ async fn build_view(
         enquiry_id: None,
         addons: addon_rows,
         has_quote_on_request: has_quote_req,
+        price_rechecked: false,
     }
 }
 
@@ -1223,7 +1234,11 @@ pub async fn checkout_submit(
     } else if !repricing && form.intent.is_empty() {
         match place_booking(cx, &ctx, &form, view_data.max_guests).await {
             Ok(()) => return Err(see_other(path(cx, "/bookings?new_booking=true")).into()),
-            Err(message) => view_data.error = Some(message),
+            Err(HoldRefusal::Message(message)) => view_data.error = Some(message),
+            Err(HoldRefusal::PriceChanged) => {
+                let rechecked = form.price_rechecked == "1";
+                view_data = price_changed_view(cx, &ctx, view_data, rechecked).await;
+            }
         }
     }
     Ok(view! { checkout_view(v: view_data) })
@@ -1262,17 +1277,57 @@ fn validate_client_addons(
     .map_err(|e| addon_validation_message(cx, &e))
 }
 
-/// Validates the stay and asks `booking_api` for a hold. `Err` carries the
-/// message to show the guest.
+/// Why a hold wasn't placed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HoldRefusal {
+    /// 409 `PRICE_CHANGED`: the price moved between the quote and the hold,
+    /// e.g. an early-bird rule changed (#146).
+    PriceChanged,
+    /// Anything else, as the message to show the guest.
+    Message(String),
+}
+
+/// After a `PRICE_CHANGED` refusal. The first time, the stay is re-quoted
+/// once so the guest sees the new total and confirms again; a second time,
+/// nothing is re-quoted and the guest is told to try again later.
+async fn price_changed_view(
+    cx: &Cx,
+    ctx: &CheckoutStayContext<'_>,
+    view: CheckoutView,
+    already_rechecked: bool,
+) -> CheckoutView {
+    let listing_id = ctx.details.listing.id;
+    if already_rechecked {
+        tracing::warn!(%listing_id, guest_id = %ctx.guest.user_id, "checkout price changed again; not re-quoting");
+        return CheckoutView {
+            error: Some(plain(cx, t!(checkout_price_changed_again))),
+            ..view
+        };
+    }
+    tracing::info!(%listing_id, guest_id = %ctx.guest.user_id, "checkout price changed; re-quoting once");
+    let (breakdown, promo_refusal, no_quote) = quote_checkout(cx, ctx, &view.promo_code).await;
+    CheckoutView {
+        breakdown,
+        promo_refusal,
+        no_quote,
+        error: Some(plain(cx, t!(checkout_price_changed))),
+        price_rechecked: true,
+        ..view
+    }
+}
+
+/// Validates the stay and asks `booking_api` for a hold.
 async fn place_booking(
     cx: &Cx,
     ctx: &CheckoutStayContext<'_>,
     form: &CheckoutForm,
     max_guests: u32,
-) -> std::result::Result<(), String> {
-    let (check_in, check_out) = ctx.stay.ok_or_else(|| dates_error(cx))?;
+) -> std::result::Result<(), HoldRefusal> {
+    let (check_in, check_out) = ctx
+        .stay
+        .ok_or_else(|| HoldRefusal::Message(dates_error(cx)))?;
     if form.guests == 0 || form.guests > max_guests {
-        return Err(guests_error(cx, max_guests));
+        return Err(HoldRefusal::Message(guests_error(cx, max_guests)));
     }
     validate_client_addons(
         cx,
@@ -1281,7 +1336,8 @@ async fn place_booking(
         check_in,
         check_out,
         false,
-    )?;
+    )
+    .map_err(HoldRefusal::Message)?;
     let request = NewBookingRequest {
         guest_id: ctx.guest.user_id,
         listing_id: ctx.details.listing.id,
@@ -1309,16 +1365,22 @@ async fn place_booking(
     };
     let token = service_token(cx, ctx.guest).map_err(|_| {
         tracing::error!(guest_id = %ctx.guest.user_id, "booking not placed: could not mint the guest's API token");
-        plain(cx, t!(checkout_error_booking))
+        HoldRefusal::Message(plain(cx, t!(checkout_error_booking)))
     })?;
     match get_api_client(cx).create_booking_as(&token, &request).await {
         Ok(booking) => {
             tracing::info!(booking_id = %booking.id, "booking hold placed");
             Ok(())
         }
+        Err(UserCallError::Api(rejection)) if rejection.code == "PRICE_CHANGED" => {
+            tracing::info!(listing_id = %ctx.details.listing.id, "booking rejected: the price changed");
+            Err(HoldRefusal::PriceChanged)
+        }
         Err(e) => {
             tracing::info!("booking rejected: {e}");
-            Err(user_call_error_message(cx, &e, max_guests, false))
+            Err(HoldRefusal::Message(user_call_error_message(
+                cx, &e, max_guests, false,
+            )))
         }
     }
 }
@@ -1799,6 +1861,8 @@ mod checkout_addons_tests {
         let check_out = day(2030, 8, 5);
         let breakdown = GuestStayQuote {
             breakdown: PriceBreakdown {
+                early_bird_percent: None,
+                early_bird_discount: None,
                 nights: 4,
                 effective_nightly_rate: dec!(200.00),
                 subtotal: dec!(800.00),
@@ -1833,6 +1897,7 @@ mod checkout_addons_tests {
         };
 
         let view_data = CheckoutView {
+            price_rechecked: false,
             summary: ListingSummary::from(&listing),
             slug: "sea-grape".to_string(),
             max_guests: 6,
@@ -1954,6 +2019,7 @@ mod checkout_addons_tests {
         let req_id = Uuid::now_v7();
         let listing = sample_listing(BookingMode::Instant);
         let details = ListingDetails {
+            early_bird_offers: Vec::new(),
             listing: listing.clone(),
             images: Vec::new(),
             host_name: None,
@@ -2043,6 +2109,7 @@ mod checkout_addons_tests {
             promo_code: String::default(),
             intent: String::default(),
             enquiry_id: None,
+            price_rechecked: String::default(),
             fields,
         };
         let ctx = CheckoutStayContext {
@@ -2090,6 +2157,7 @@ mod checkout_addons_tests {
                 web_client::jwt::ServiceJwt::from_secret("test-secret-key-for-unit-tests-1234")?;
             let cx = crate::l10n::test_cx(code).with(api).with(jwt);
             let details = ListingDetails {
+                early_bird_offers: Vec::new(),
                 listing: sample_listing(BookingMode::Instant),
                 images: Vec::new(),
                 host_name: None,
@@ -2115,6 +2183,7 @@ mod checkout_addons_tests {
                 promo_code: String::default(),
                 intent: String::default(),
                 enquiry_id: None,
+                price_rechecked: String::default(),
                 fields: BTreeMap::new(),
             };
             let ctx = CheckoutStayContext {
@@ -2126,7 +2195,10 @@ mod checkout_addons_tests {
                 selected_addons: &[],
             };
             let refused = place_booking(&cx, &ctx, &form, 6).await;
-            messages.push(refused.err().unwrap_or_default());
+            messages.push(match refused {
+                Err(HoldRefusal::Message(message)) => message,
+                other => format!("{other:?}"),
+            });
             let received = server.received_requests().await.unwrap_or_default();
             bodies.push(received.into_iter().map(|r| r.body).collect::<Vec<_>>());
         }
@@ -2145,5 +2217,115 @@ mod checkout_addons_tests {
             ]
         );
         Ok(())
+    }
+
+    /// #146: a 409 `PRICE_CHANGED` re-quotes exactly once and shows the new
+    /// total; a second one doesn't re-quote and says to try again later.
+    #[tokio::test]
+    async fn a_price_change_requotes_once_then_stops()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/bookings/quote"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "nights": 4,
+                "currency": "USD",
+                "effective_nightly_rate": "150.00",
+                "subtotal": "600.00",
+                "stay_discount": "0.00",
+                "early_bird": { "percent": "10", "amount": "60.00" },
+                "promo": null,
+                "promo_refusal": null,
+                "cleaning_fee": "0.00",
+                "tax_amount": "81.00",
+                "platform_fee": "27.00",
+                "damage_deposit": "0.00",
+                "total_amount": "648.00"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let api = TopcoatApiClient::new(
+            AuthenticatedClient::with_token_provider(Arc::new(DummyToken)),
+            server.uri(),
+            server.uri(),
+            server.uri(),
+        );
+        let jwt = web_client::jwt::ServiceJwt::from_secret("test-secret-key-for-unit-tests-1234")?;
+        let cx = crate::l10n::test_cx("en").with(api).with(jwt);
+        let details = ListingDetails {
+            early_bird_offers: Vec::new(),
+            listing: sample_listing(BookingMode::Instant),
+            images: Vec::new(),
+            host_name: None,
+            rating_summary: None,
+            addons: Vec::new(),
+        };
+        let guest = GuestSession {
+            user_id: Uuid::nil(),
+            email: "guest@example.com".to_string(),
+            name: "Guest User".to_string(),
+        };
+        let ctx = CheckoutStayContext {
+            details: &details,
+            guest: &guest,
+            stay: Some((day(2030, 8, 1), day(2030, 8, 5))),
+            guests: 2,
+            currency: "USD",
+            selected_addons: &[],
+        };
+        let stale = build_view_without_quote(&ctx);
+
+        let first = price_changed_view(&cx, &ctx, stale.clone(), false).await;
+        assert!(first.price_rechecked);
+        assert_eq!(
+            first.error.as_deref(),
+            Some(
+                "The price for these dates just changed. Please review the new total and confirm again."
+            )
+        );
+        let quoted = first.breakdown.as_ref().map(|q| &q.breakdown);
+        assert_eq!(quoted.map(|b| b.total_amount), Some(dec!(648.00)));
+        assert_eq!(
+            quoted.and_then(|b| b.early_bird_discount),
+            Some(dec!(60.00))
+        );
+
+        let second = price_changed_view(&cx, &ctx, first, true).await;
+        assert_eq!(
+            second.error.as_deref(),
+            Some("The price for these dates keeps changing. Please try again in a few minutes.")
+        );
+        // The mock's `.expect(1)` fails the test on a second quote call.
+        server.verify().await;
+        Ok(())
+    }
+
+    /// A checkout page as it was before the hold was refused, with no quote.
+    fn build_view_without_quote(ctx: &CheckoutStayContext<'_>) -> CheckoutView {
+        CheckoutView {
+            summary: ListingSummary::from(&ctx.details.listing),
+            slug: ctx.details.listing.slug.clone(),
+            max_guests: 6,
+            stay: ctx.stay,
+            guests: ctx.guests,
+            currency: ctx.currency.to_string(),
+            breakdown: None,
+            no_quote: None,
+            first_name: "Guest".to_string(),
+            last_name: "User".to_string(),
+            email: ctx.guest.email.clone(),
+            phone: String::default(),
+            arrival_time: String::default(),
+            message: String::default(),
+            error: None,
+            promo_code: String::default(),
+            promo_refusal: None,
+            mode: BookingMode::Instant,
+            enquiry_id: None,
+            addons: Vec::new(),
+            has_quote_on_request: false,
+            price_rechecked: false,
+        }
     }
 }

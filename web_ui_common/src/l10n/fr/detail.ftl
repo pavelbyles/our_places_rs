@@ -128,3 +128,5 @@ suite_view_photo_n = Afficher la photo { $number } sur { $total } de { $suite } 
 suite_previous_photo = Photo précédente de la suite
 suite_next_photo = Photo suivante de la suite
 suite_show_all = Voir les { $total } suites
+detail_early_bird_lead = Réservez { $days } jours ou plus à l'avance : { $percent } % de réduction
+detail_early_bird_deadline = Réservez avant le { $book_by } : { $percent } % de réduction sur les nuits du { $from } au { $to }

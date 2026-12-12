@@ -105,6 +105,7 @@ fn is_db_domain_conflict(err: &DbError) -> bool {
             | DbError::BookingNotModifiable(_)
             | DbError::ChangeRequestAlreadyPending
             | DbError::HoldExpired
+            | DbError::PriceChanged
             | DbError::CalendarFeedLimit
             | DbError::CalendarFeedDuplicate
             | DbError::CalendarBlockManagedByFeed
@@ -121,8 +122,13 @@ fn db_error_status_code(err: &DbError) -> StatusCode {
         return StatusCode::CONFLICT;
     }
     match err {
-        DbError::Sqlx(sqlx::Error::RowNotFound) => StatusCode::NOT_FOUND,
-        DbError::ValidationError(_) | DbError::StayInput(_) => StatusCode::BAD_REQUEST,
+        DbError::Sqlx(sqlx::Error::RowNotFound) | DbError::EarlyBirdRuleNotFound => {
+            StatusCode::NOT_FOUND
+        }
+        DbError::ValidationError(_) | DbError::StayInput(_) | DbError::EarlyBird(_) => {
+            StatusCode::BAD_REQUEST
+        }
+        DbError::EarlyBirdRuleLimit => StatusCode::UNPROCESSABLE_ENTITY,
         DbError::LockContention(_) => StatusCode::SERVICE_UNAVAILABLE,
         DbError::CalendarSyncRateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
         DbError::Forbidden(_) | DbError::TurnoverTransitionForbidden(_) => StatusCode::FORBIDDEN,
@@ -142,6 +148,11 @@ impl ResponseError for ApiError {
     fn status_code(&self) -> StatusCode {
         match self {
             ApiError::Database(err) => db_error_status_code(err),
+            // An early-bird failure is server-side (corrupt saved terms or an
+            // overflow), never a guest's fault and never "no discount".
+            ApiError::StayPricing(common::pricing::PricingError::EarlyBird(_)) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
             ApiError::ValidationError(_) | ApiError::StayPricing(_) => StatusCode::BAD_REQUEST,
             ApiError::AddonValidation(err) => {
                 StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::BAD_REQUEST)
@@ -189,6 +200,33 @@ impl ResponseError for ApiError {
                     "message": err.to_string(),
                 }))
             }
+            ApiError::Database(DbError::EarlyBird(err)) => {
+                HttpResponse::BadRequest().json(serde_json::json!({
+                    "code": err.code(),
+                    "message": err.to_string(),
+                }))
+            }
+            ApiError::Database(DbError::EarlyBirdRuleLimit) => {
+                HttpResponse::UnprocessableEntity().json(serde_json::json!({
+                    "code": "EARLY_BIRD_RULE_LIMIT",
+                    "message": format!(
+                        "A listing can have at most {} early-bird rules. Delete one to add another.",
+                        common::early_bird::MAX_RULES_PER_LISTING
+                    ),
+                }))
+            }
+            ApiError::Database(DbError::EarlyBirdRuleNotFound) => {
+                HttpResponse::NotFound().json(serde_json::json!({
+                    "code": "EARLY_BIRD_RULE_NOT_FOUND",
+                    "message": "That early-bird rule doesn't exist.",
+                }))
+            }
+            ApiError::Database(DbError::PriceChanged) => {
+                HttpResponse::Conflict().json(serde_json::json!({
+                    "code": "PRICE_CHANGED",
+                    "message": "The price for these dates has changed. Please review the new total."
+                }))
+            }
             ApiError::Database(DbError::HoldExpired) => {
                 HttpResponse::Conflict().json(serde_json::json!({
                     "code": "HOLD_EXPIRED",
@@ -207,13 +245,22 @@ impl ResponseError for ApiError {
                 HttpResponse::UnprocessableEntity()
                     .json(serde_json::json!({ "code": code, "message": message }))
             }
+            ApiError::StayPricing(common::pricing::PricingError::EarlyBird(e))
+            | ApiError::Database(DbError::EarlyBirdPricing(e)) => {
+                tracing::error!(error = %e, "early-bird pricing failed");
+                HttpResponse::InternalServerError().json(serde_json::json!({
+                    "code": "EARLY_BIRD_PRICING_FAILED",
+                    "message": "This stay can't be priced right now."
+                }))
+            }
             ApiError::StayPricing(refused) => {
                 tracing::warn!(code = refused.code(), %refused, "stay refused");
                 let required = match refused {
                     common::pricing::PricingError::MinNightsNotMet { required, .. } => {
                         Some(*required)
                     }
-                    common::pricing::PricingError::InvalidDateRange => None,
+                    common::pricing::PricingError::InvalidDateRange
+                    | common::pricing::PricingError::EarlyBird(_) => None,
                 };
                 HttpResponse::BadRequest().json(serde_json::json!({
                     "code": refused.code(),
@@ -690,6 +737,25 @@ mod error_mapping_tests {
                 ApiError::AddonValidation(common::addon::AddonValidationError::AmountOverflow),
                 StatusCode::BAD_REQUEST,
                 "ADDON_AMOUNT_OVERFLOW",
+            ),
+            (
+                ApiError::StayPricing(PricingError::EarlyBird(
+                    common::early_bird::EarlyBirdError::CorruptTerms,
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "EARLY_BIRD_PRICING_FAILED",
+            ),
+            (
+                ApiError::Database(DbError::EarlyBirdPricing(
+                    common::early_bird::EarlyBirdError::CorruptTerms,
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "EARLY_BIRD_PRICING_FAILED",
+            ),
+            (
+                ApiError::Database(DbError::PriceChanged),
+                StatusCode::CONFLICT,
+                "PRICE_CHANGED",
             ),
         ];
 

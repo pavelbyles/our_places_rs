@@ -28,6 +28,9 @@ where
             door_access_code,
             addons_snapshot as "addons_snapshot: Json<Vec<BookingAddonSnapshot>>",
             addons_subtotal,
+            early_bird_rule_id,
+            early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>",
+            early_bird_discount,
             changed_by_id, change_reason, created_at
         FROM booking_history
         WHERE booking_id = $1
@@ -58,9 +61,10 @@ pub(crate) async fn record_booking_history(
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             change_reason, changed_by_id,
             promo_code_id, promo_terms, promo_stay_discount, promo_cleaning_discount,
-            addons_snapshot, addons_subtotal
+            addons_snapshot, addons_subtotal,
+            early_bird_rule_id, early_bird_terms, early_bird_discount
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35)
         RETURNING id
         "#,
         booking.id,
@@ -94,7 +98,10 @@ pub(crate) async fn record_booking_history(
         booking.promo_stay_discount,
         booking.promo_cleaning_discount,
         Json(&addons) as _,
-        booking.addons_subtotal
+        booking.addons_subtotal,
+        booking.early_bird_rule_id,
+        booking.early_bird_terms.as_ref().map(|t| Json(&t.0)) as _,
+        booking.early_bird_discount
     )
     .fetch_one(&mut **tx)
     .await?;

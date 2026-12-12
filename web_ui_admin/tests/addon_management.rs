@@ -361,6 +361,7 @@ async fn listing_addons_routes_render_and_create_catalogue_and_custom_addons()
     let cat_id = Uuid::now_v7();
     let listing = sample_listing(host_id, listing_id, "Coral Villa", now);
     let details = ListingDetails {
+        early_bird_offers: Vec::new(),
         listing: listing.clone(),
         images: Vec::new(),
         host_name: Some("Host".into()),
@@ -573,6 +574,8 @@ async fn request_quote_submits_addon_quotes_and_booking_change_quotes_pending_ho
     let listing = sample_listing(host_id, listing_id, "Sea Breeze", now);
 
     let booking = BookingResponse {
+        early_bird_percent: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         id: booking_id,
         confirmation_code: "OP88888".into(),
         guest_id: Uuid::now_v7(),
@@ -667,6 +670,8 @@ async fn request_quote_submits_addon_quotes_and_booking_change_quotes_pending_ho
         proposed_net_payout: Decimal::new(90000, 2),
         host_payout_delta: Decimal::ZERO,
         pricing_snapshot: ReservationChangePricingSnapshot {
+            early_bird: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             daily_rate: Decimal::new(30000, 2),
             total_days: 3,
             extra_guests: 0,
@@ -792,6 +797,7 @@ async fn payouts_page_and_csv_include_addons_subtotal() -> Result<(), Box<dyn st
     let cookie = sign_in_as(&api, &base, &client, host_id, "host", now).await?;
 
     let entry = PayoutLedgerEntry {
+        early_bird_discount_amount: rust_decimal::Decimal::ZERO,
         id: Uuid::now_v7(),
         booking_id: Uuid::now_v7(),
         booking_confirmation_code: Some("OP777".into()),

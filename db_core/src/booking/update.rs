@@ -24,6 +24,7 @@ pub async fn update_booking(
     let mut tx = pool.begin().await?;
 
     let current = lock_booking(&mut tx, id).await?;
+    check_early_bird_unchanged(id, &current, updated_booking)?;
     let change = BookingChange::new(&current, updated_booking);
     check_change_allowed(&mut tx, id, &current, updated_booking, &change).await?;
     keep_promo_use_on_confirmation(&mut tx, id, &current, updated_booking).await?;
@@ -59,6 +60,23 @@ struct CurrentBooking {
     number_of_persons: i32,
     hold_active: bool,
     promo_code_id: Option<Uuid>,
+    early_bird_terms: Option<common::early_bird::EarlyBirdTerms>,
+}
+
+/// A same-dates repricing re-applied the terms it read before the lock. If
+/// the locked row's terms differ, the price is stale: refuse it (#146).
+fn check_early_bird_unchanged(
+    id: Uuid,
+    current: &CurrentBooking,
+    updated: &UpdatedBooking,
+) -> Result<()> {
+    match &updated.expected_early_bird {
+        Some(expected) if expected.terms != current.early_bird_terms => {
+            tracing::warn!(booking_id = %id, "early-bird terms changed before the repricing applied");
+            Err(crate::error::DbError::PriceChanged)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Locks the booking's listing, then the booking row, and reads the booking.
@@ -80,7 +98,8 @@ async fn lock_booking(conn: &mut PgConnection, id: Uuid) -> Result<CurrentBookin
     // have waited on the listing lock while the hold ran out and a rival took its dates.
     let row = sqlx::query!(
         r#"SELECT id, listing_id, status as "status: BookingStatus", date_from, date_to, number_of_persons,
-            COALESCE(expires_at > clock_timestamp(), FALSE) as "hold_active!", promo_code_id
+            COALESCE(expires_at > clock_timestamp(), FALSE) as "hold_active!", promo_code_id,
+            early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>"
         FROM booking WHERE id = $1 FOR UPDATE"#,
         id
     )
@@ -95,6 +114,7 @@ async fn lock_booking(conn: &mut PgConnection, id: Uuid) -> Result<CurrentBookin
         number_of_persons: row.number_of_persons,
         hold_active: row.hold_active,
         promo_code_id: row.promo_code_id,
+        early_bird_terms: row.early_bird_terms.map(|terms| terms.0),
     })
 }
 
@@ -271,7 +291,10 @@ async fn write_booking_update(
             promo_code_id = CASE WHEN $22 THEN NULL ELSE promo_code_id END,
             promo_terms = CASE WHEN $22 THEN NULL ELSE promo_terms END,
             promo_stay_discount = CASE WHEN $22 THEN 0 ELSE COALESCE($23, promo_stay_discount) END,
-            promo_cleaning_discount = CASE WHEN $22 THEN 0 ELSE COALESCE($24, promo_cleaning_discount) END
+            promo_cleaning_discount = CASE WHEN $22 THEN 0 ELSE COALESCE($24, promo_cleaning_discount) END,
+            early_bird_rule_id = CASE WHEN $21 THEN $25 ELSE early_bird_rule_id END,
+            early_bird_terms = CASE WHEN $21 THEN $26 ELSE early_bird_terms END,
+            early_bird_discount = CASE WHEN $21 THEN $27 ELSE early_bird_discount END
         WHERE id = $19
         RETURNING id, confirmation_code, guest_id, listing_id, status as "status: BookingStatus", 
             date_from, date_to, currency, daily_rate, number_of_persons, total_days,
@@ -281,7 +304,7 @@ async fn write_booking_update(
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         "#,
@@ -308,7 +331,10 @@ async fn write_booking_update(
         updated_booking.replace_discounts,
         updated_booking.clear_promo,
         updated_booking.promo_stay_discount,
-        updated_booking.promo_cleaning_discount
+        updated_booking.promo_cleaning_discount,
+        updated_booking.early_bird_terms.as_ref().map(|t| t.rule_id),
+        updated_booking.early_bird_terms.as_ref().map(Json) as _,
+        updated_booking.early_bird_discount
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -384,6 +410,7 @@ async fn start_host_payout(
             gross_amount,
             (booking.cleaning_net() * terms.exchange_rate).round_dp(2),
             (promo_discount * terms.exchange_rate).round_dp(2),
+            (booking.early_bird_discount * terms.exchange_rate).round_dp(2),
             (booking.addons_subtotal * terms.exchange_rate).round_dp(2),
         ),
     )
@@ -407,6 +434,7 @@ async fn revise_confirmed_terms(
         booking.accommodation_net(),
         booking.cleaning_net(),
         booking.promo_stay_discount + booking.promo_cleaning_discount,
+        booking.early_bird_discount,
     )
     .await
 }
@@ -471,6 +499,7 @@ async fn settle_cancellation(
             retained_gross,
             Decimal::ZERO,
             Decimal::ZERO,
+            Decimal::ZERO,
             retained_addons_host,
         ),
     )
@@ -519,6 +548,7 @@ impl HostPayoutTerms {
         gross_amount: Decimal,
         cleaning_fee_amount: Decimal,
         promo_discount_amount: Decimal,
+        early_bird_discount_amount: Decimal,
         addons_subtotal_amount: Decimal,
     ) -> PayoutRecord<PendingPayout> {
         let (platform_fee_amount, net_payout_amount) = common::pricing::calculate_host_payout(
@@ -540,6 +570,7 @@ impl HostPayoutTerms {
             net_payout_amount,
             cleaning_fee_amount,
             promo_discount_amount,
+            early_bird_discount_amount,
             addons_subtotal: addons_subtotal_amount,
         })
     }

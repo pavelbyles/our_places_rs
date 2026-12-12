@@ -595,7 +595,7 @@ paths:
         "400":
           description: Validation error, or INVALID_STAY_DATES for dates in the past or a stay over the limit
         "409":
-          description: DATE_UNAVAILABLE, when the dates or the gap around another booking conflict
+          description: DATE_UNAVAILABLE, when the dates or the gap around another booking conflict; PRICE_CHANGED, when the price changed since the quote (e.g. an early-bird rule changed) and the guest must re-quote
         "500":
           description: Internal server error
 
@@ -1955,6 +1955,136 @@ paths:
           description: "Not listing owner or admin"
         "404":
           description: "Listing or add-on not found"
+  /api/v1/listings/{id}/early-bird-rules:
+    get:
+      summary: "List a listing's early-bird rules with their status (owner or admin)"
+      operationId: listEarlyBirdRules
+      tags:
+        - early-bird
+      x-google-backend: listing-backend
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: string
+            format: uuid
+          required: true
+      responses:
+        "200":
+          description: "Live rules: kind (lead_time or booking_deadline), its fields, percent, is_active and status (active, paused or expired)"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+        "401":
+          description: "Missing or invalid token"
+        "404":
+          description: "Listing not found, or not the caller's"
+    post:
+      summary: "Add an early-bird rule (owner or admin; at most 20 per listing)"
+      operationId: createEarlyBirdRule
+      tags:
+        - early-bird
+      x-google-backend: listing-backend
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: string
+            format: uuid
+          required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "kind plus lead_days, or book_by, window_start and window_end; percent as a decimal string above 0 and below 100"
+      responses:
+        "201":
+          description: "Created rule"
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: "EARLY_BIRD_* code for invalid terms (percent, lead days, window order, an already expired rule)"
+        "401":
+          description: "Missing or invalid token"
+        "404":
+          description: "Listing not found, or not the caller's"
+        "422":
+          description: "EARLY_BIRD_RULE_LIMIT: the listing already has 20 rules"
+  /api/v1/listings/{id}/early-bird-rules/{rule_id}:
+    patch:
+      summary: "Edit a rule's terms (same kind) and/or pause or resume it (owner or admin)"
+      operationId: updateEarlyBirdRule
+      tags:
+        - early-bird
+      x-google-backend: listing-backend
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: string
+            format: uuid
+          required: true
+        - in: path
+          name: rule_id
+          schema:
+            type: string
+            format: uuid
+          required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "terms (a rule as on create) and/or is_active"
+      responses:
+        "200":
+          description: "Updated rule"
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: "EARLY_BIRD_* code, e.g. EARLY_BIRD_KIND_IMMUTABLE"
+        "401":
+          description: "Missing or invalid token"
+        "404":
+          description: "EARLY_BIRD_RULE_NOT_FOUND, or the listing isn't the caller's"
+        "422":
+          description: "VALIDATION_ERROR: neither terms nor is_active given"
+    delete:
+      summary: "Remove a rule (soft delete; bookings keep their copy)"
+      operationId: deleteEarlyBirdRule
+      tags:
+        - early-bird
+      x-google-backend: listing-backend
+      parameters:
+        - in: path
+          name: id
+          schema:
+            type: string
+            format: uuid
+          required: true
+        - in: path
+          name: rule_id
+          schema:
+            type: string
+            format: uuid
+          required: true
+      responses:
+        "204":
+          description: "Removed"
+        "401":
+          description: "Missing or invalid token"
+        "404":
+          description: "EARLY_BIRD_RULE_NOT_FOUND, or the listing isn't the caller's"
   /api/v1/bookings/{id}/change-requests/{request_id}/quote:
     post:
       summary: "Host quotes quote-on-request add-ons on a pending reservation change"
@@ -2218,6 +2348,10 @@ components:
           description: The refundable deposit included in the total.
         currency:
           type: string
+        early_bird_percent:
+          type: string
+          nullable: true
+          description: The early-bird percentage in the total, if any (#146).
     ListingResponse:
       type: object
       properties:
@@ -2436,6 +2570,13 @@ components:
         updated_at:
           type: string
           format: date-time
+        early_bird_percent:
+          type: string
+          nullable: true
+          description: The applied early-bird rule's percentage, if any (#146).
+        early_bird_discount:
+          type: string
+          description: The early-bird discount in the booking's currency; "0" without one.
 
     FeeItem:
       type: object

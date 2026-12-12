@@ -129,3 +129,5 @@ suite_view_photo_n = View { $suite } photo { $number } of { $total } full size
 suite_previous_photo = Previous suite photo
 suite_next_photo = Next suite photo
 suite_show_all = Show all { $total } suites
+detail_early_bird_lead = Book { $days }+ days ahead: { $percent }% off
+detail_early_bird_deadline = Book by { $book_by }: { $percent }% off nights { $from } – { $to }

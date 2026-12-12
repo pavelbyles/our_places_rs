@@ -4,6 +4,7 @@ bd_nights = { $rate } × { $count ->
    *[other] { $count } noches
 }
 bd_discount = Descuento aplicado
+bd_early_bird = Descuento por reserva anticipada ({ $percent } %)
 bd_promo = Código promocional { $code }
 bd_cleaning = Tarifa de limpieza
 bd_addon_line = { $name } (×{ $quantity } { $unit } · { $tax })

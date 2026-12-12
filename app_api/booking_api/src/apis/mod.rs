@@ -85,6 +85,52 @@ fn nightly_price(listing: &db_core::models::Listing) -> Result<Decimal, ApiError
     })
 }
 
+/// The booking's locked payment-currency rate, for repricing a change or a
+/// staff edit (#146 D10). A zero or negative rate is legacy or corrupt data:
+/// it is refused, never replaced by a freshly fetched rate.
+fn booking_exchange_rate(booking: &db_core::models::Booking) -> Result<Decimal, ApiError> {
+    (booking.exchange_rate > Decimal::ZERO)
+        .then_some(booking.exchange_rate)
+        .ok_or_else(|| {
+            tracing::error!(
+                booking_id = %booking.id,
+                exchange_rate = %booking.exchange_rate,
+                "booking has no usable exchange rate; refusing to reprice"
+            );
+            ApiError::Unprocessable {
+                code: "BOOKING_EXCHANGE_RATE_INVALID",
+                message: "This booking can't be repriced because its exchange rate is missing."
+                    .to_string(),
+            }
+        })
+}
+
+/// How a booking change or staff edit decides its early bird (spec D2):
+/// changed dates match the offered `rules` as booked today (D12, D14);
+/// unchanged dates re-apply the saved terms, and a booking without terms
+/// gains none.
+fn change_early_bird<'a>(
+    booking: &'a db_core::models::Booking,
+    dates_changed: bool,
+    rules: &'a [common::early_bird::EarlyBirdRule],
+    today: chrono::NaiveDate,
+) -> common::pricing::EarlyBirdInput<'a> {
+    use common::pricing::EarlyBirdInput;
+    if dates_changed {
+        EarlyBirdInput::Match {
+            rules,
+            booked_on: today,
+        }
+    } else {
+        booking
+            .early_bird_terms
+            .as_ref()
+            .map_or(EarlyBirdInput::NotApplicable, |terms| {
+                EarlyBirdInput::Reapply(&terms.0)
+            })
+    }
+}
+
 /// Whether `err` is a unique violation on `booking.confirmation_code`.
 fn is_confirmation_code_collision(err: &db_core::error::DbError) -> bool {
     matches!(err, db_core::error::DbError::Sqlx(e)
@@ -136,6 +182,7 @@ fn convert_booking_amounts(booking: &mut BookingResponse, rate: Decimal, target:
     booking.damage_deposit = booking.damage_deposit.map(|f| (f * rate).round_dp(2));
     booking.platform_fee = booking.platform_fee.map(|f| (f * rate).round_dp(2));
     booking.promo_discount = (booking.promo_discount * rate).round_dp(2);
+    booking.early_bird_discount = (booking.early_bird_discount * rate).round_dp(2);
     booking.addons_subtotal = (booking.addons_subtotal * rate).round_dp(2);
     booking.taxable_addons_subtotal = (booking.taxable_addons_subtotal * rate).round_dp(2);
     for addon in &mut booking.addons {
@@ -144,6 +191,37 @@ fn convert_booking_amounts(booking: &mut BookingResponse, rate: Decimal, target:
         addon.line_tax = (addon.line_tax * rate).round_dp(2);
     }
     booking.currency = target.trim().to_ascii_uppercase();
+}
+
+#[cfg(test)]
+mod early_bird_display_tests {
+    //! The early-bird discount in another display currency (#146).
+
+    use super::convert_booking_amounts;
+    use super::notifications::tests::early_bird_booking;
+    use api_core::models::map_booking_to_response;
+    use rust_decimal_macros::dec;
+
+    #[test]
+    fn early_bird_display_converts_the_discount_like_the_other_amounts() {
+        let mut response = map_booking_to_response(early_bird_booking(dec!(90)));
+        assert_eq!(response.early_bird_percent, Some(dec!(10)));
+        assert_eq!(response.early_bird_discount, dec!(90));
+
+        convert_booking_amounts(&mut response, dec!(160.25), "jmd");
+
+        assert_eq!(response.early_bird_discount, dec!(14422.50));
+        assert_eq!(response.early_bird_percent, Some(dec!(10)));
+        assert_eq!(response.currency, "JMD");
+    }
+
+    #[test]
+    fn early_bird_display_is_zero_without_an_early_bird() {
+        let mut response = map_booking_to_response(super::notifications::tests::booking(false));
+        convert_booking_amounts(&mut response, dec!(160), "JMD");
+        assert_eq!(response.early_bird_percent, None);
+        assert_eq!(response.early_bird_discount, dec!(0));
+    }
 }
 
 /// Queues a transactional email and hands it to the email worker.
@@ -325,7 +403,15 @@ async fn authorize_booking_party(
 #[cfg(test)]
 mod authz_tests;
 #[cfg(test)]
+mod booking_update_characterization_tests;
+#[cfg(test)]
 mod conversation_api_tests;
+#[cfg(test)]
+mod early_bird_change_tests;
+#[cfg(test)]
+mod early_bird_hold_tests;
+#[cfg(test)]
+mod early_bird_quote_tests;
 #[cfg(test)]
 mod enquiry_api_tests;
 #[cfg(test)]

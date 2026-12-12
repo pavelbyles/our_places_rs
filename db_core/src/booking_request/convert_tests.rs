@@ -563,3 +563,98 @@ async fn request_convert_quoted_addons_snapshot_into_booking_addon_and_history()
         Some("Gluten free")
     );
 }
+
+/// A snapshot with a 10% lead-time early bird on rule `rule_id`.
+fn early_bird_snapshot(rule_id: Uuid, percent: Decimal) -> StayPriceSnapshot {
+    StayPriceSnapshot {
+        early_bird: Some(common::early_bird::EarlyBirdTerms {
+            rule_id,
+            kind: common::early_bird::EarlyBirdKind::LeadTime { lead_days: 30 },
+            percent,
+        }),
+        early_bird_discount: dec!(30.00),
+        discounted_subtotal: dec!(270.00),
+        platform_fee: dec!(13.50),
+        tax_value: Some(dec!(40.50)),
+        total_price: dec!(324.00),
+        ..snapshot()
+    }
+}
+
+async fn early_bird_rule(pool: &PgPool, villa: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO listing_early_bird_rule (listing_id, kind, percent, lead_days)
+         VALUES ($1, 'lead_time', 10, 30) RETURNING id",
+    )
+    .bind(villa)
+    .fetch_one(pool)
+    .await
+    .expect("rule")
+}
+
+#[tokio::test]
+async fn request_convert_honours_the_snapshot_early_bird_after_the_rule_is_deleted() {
+    let test_db = migrated_db();
+    let pool = test_db.get_pool().await;
+    let offer = accepted(&pool, snapshot()).await;
+    let rule = early_bird_rule(&pool, offer.villa).await;
+    sqlx::query("UPDATE booking_request SET price_snapshot = $2 WHERE id = $1")
+        .bind(offer.id)
+        .bind(sqlx::types::Json(early_bird_snapshot(rule, dec!(10))))
+        .execute(&pool)
+        .await
+        .expect("set snapshot");
+    sqlx::query("UPDATE listing_early_bird_rule SET deleted_at = NOW() WHERE id = $1")
+        .bind(rule)
+        .execute(&pool)
+        .await
+        .expect("delete rule");
+
+    let converted = convert_offer_to_hold(&pool, &checkout(offer.id, offer.guest, None))
+        .await
+        .expect("convert");
+    let b = &converted.booking;
+    assert_eq!(b.early_bird_rule_id, Some(rule));
+    assert_eq!(b.early_bird_discount, dec!(30.00));
+    assert_eq!(b.accommodation_net(), dec!(270.00));
+    assert_eq!(b.total_price, dec!(324.00));
+}
+
+#[tokio::test]
+async fn request_convert_refuses_corrupt_snapshot_early_bird_terms() {
+    let test_db = migrated_db();
+    let pool = test_db.get_pool().await;
+    let offer = accepted(&pool, snapshot()).await;
+    let rule = early_bird_rule(&pool, offer.villa).await;
+    let corrupt = [
+        early_bird_snapshot(rule, dec!(150)),
+        StayPriceSnapshot {
+            early_bird_discount: dec!(301.00),
+            ..early_bird_snapshot(rule, dec!(10))
+        },
+        StayPriceSnapshot {
+            early_bird: None,
+            ..early_bird_snapshot(rule, dec!(10))
+        },
+    ];
+    for bad in corrupt {
+        sqlx::query("UPDATE booking_request SET price_snapshot = $2 WHERE id = $1")
+            .bind(offer.id)
+            .bind(sqlx::types::Json(&bad))
+            .execute(&pool)
+            .await
+            .expect("set snapshot");
+
+        let result = convert_offer_to_hold(&pool, &checkout(offer.id, offer.guest, None)).await;
+        assert!(
+            matches!(
+                result,
+                Err(DbError::EarlyBirdPricing(
+                    common::early_bird::EarlyBirdError::CorruptTerms
+                ))
+            ),
+            "{bad:?}: {result:?}"
+        );
+        assert_eq!(bookings_on(&pool, offer.villa).await, 0);
+    }
+}

@@ -11,10 +11,11 @@ use api_core::{error::ApiError, pagination, settings::Settings};
 use chrono::NaiveDate;
 use common::availability::{StaySearch, jamaica_today, parse_stay_search};
 use common::currency::CurrencyCode;
+use common::early_bird::EarlyBirdRule;
 use common::models::{
     ListingQueryParams, ListingResponse, PriceOverride, StayTotal, UpdatedListingRequest,
 };
-use common::pricing::{StayPricingInput, fits_booking_columns, price_before_promo};
+use common::pricing::{EarlyBirdInput, StayPricingInput, fits_booking_columns, price_before_promo};
 use common::reference::SupportedCountry;
 use db_core::listing as db_listing;
 use db_core::models::{ListingWithOwner, NewListing, StructureType, UpdatedListing};
@@ -120,6 +121,7 @@ struct StayToPrice {
     monthly_discount_percentage: Option<Decimal>,
     country: String,
     overrides: Vec<PriceOverride>,
+    early_bird_rules: Vec<EarlyBirdRule>,
     rate: Decimal,
     currency: String,
 }
@@ -130,6 +132,8 @@ struct SearchedStay {
     check_in: NaiveDate,
     check_out: NaiveDate,
     guests: i32,
+    /// Today in Jamaica: early-bird rules match as if booked today.
+    today: NaiveDate,
 }
 
 /// Search totals, and the listings that couldn't be priced.
@@ -167,6 +171,10 @@ fn price_search_stay(job: &StayToPrice, stay: SearchedStay) -> Option<StayTotal>
         damage_deposit: job.damage_deposit,
         weekly_discount_percentage: job.weekly_discount_percentage,
         monthly_discount_percentage: job.monthly_discount_percentage,
+        early_bird: EarlyBirdInput::Match {
+            rules: &job.early_bird_rules,
+            booked_on: stay.today,
+        },
     })
     .ok()?
     .apply_promo(None)
@@ -177,6 +185,7 @@ fn price_search_stay(job: &StayToPrice, stay: SearchedStay) -> Option<StayTotal>
         total_amount: calculator.total_price,
         damage_deposit: calculator.damage_deposit,
         currency: job.currency.clone(),
+        early_bird_percent: calculator.early_bird.as_ref().map(|terms| terms.percent),
     })
 }
 
@@ -204,8 +213,8 @@ fn totals_or_none(result: Result<PricedStays, tokio::task::JoinError>) -> Priced
 /// Totals for a page of search results. Works from the database rows, because
 /// `convert_search_prices` overwrites the response's prices and currency.
 ///
-/// A failed override load fails the request: pricing without overrides would
-/// be a guess. A listing with no rate to `target` gets no total, and
+/// A failed override or early-bird rule load fails the request: pricing
+/// without them would be a guess. A listing with no rate to `target` gets no total, and
 /// `convert_search_prices` flags it. The loop runs on a blocking thread, because
 /// a stay can be years long and a host sets the number of overrides.
 async fn search_stay_totals(
@@ -216,13 +225,24 @@ async fn search_stay_totals(
     target: Option<&CurrencyCode>,
 ) -> Result<HashMap<Uuid, StayTotal>, ApiError> {
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
-    let mut overrides =
-        db_listing::get_active_overrides_for_listings(pool, &ids, stay.check_in, stay.check_out)
-            .await
-            .map_err(|e| {
-                tracing::error!(error = ?e, "could not load overrides for search totals");
-                ApiError::Database(e)
-            })?;
+    let (mut overrides, mut early_bird_rules) = tokio::try_join!(
+        async {
+            db_listing::get_active_overrides_for_listings(pool, &ids, stay.check_in, stay.check_out)
+                .await
+                .map_err(|e| {
+                    tracing::error!(error = ?e, "could not load overrides for search totals");
+                    ApiError::Database(e)
+                })
+        },
+        async {
+            db_core::early_bird::offered_for_listings(pool, &ids, stay.today)
+                .await
+                .map_err(|e| {
+                    tracing::error!(error = ?e, "could not load early-bird rules for search totals");
+                    ApiError::Database(e)
+                })
+        },
+    )?;
     let jobs: Vec<StayToPrice> = rows
         .iter()
         .filter_map(|row| {
@@ -242,6 +262,7 @@ async fn search_stay_totals(
                 monthly_discount_percentage: row.monthly_discount_percentage,
                 country: row.country.clone(),
                 overrides: overrides.remove(&row.id).unwrap_or_default(),
+                early_bird_rules: early_bird_rules.remove(&row.id).unwrap_or_default(),
                 rate,
                 currency: target.map_or_else(|| row.base_currency.clone(), ToString::to_string),
             })
@@ -317,11 +338,8 @@ pub async fn get_listings(
         }
     }
 
-    let search = read_stay_search(
-        &query,
-        chrono::Utc::now(),
-        settings.application.max_stay_nights,
-    )?;
+    let now = chrono::Utc::now();
+    let search = read_stay_search(&query, now, settings.application.max_stay_nights)?;
     let (check_in, check_out) = search.dates.unzip();
 
     // Set default values for pagination if they are not provided.
@@ -376,6 +394,7 @@ pub async fn get_listings(
                 check_in,
                 check_out,
                 guests: search.guests.unwrap_or(1),
+                today: jamaica_today(now),
             };
             search_stay_totals(pool.get_ref(), &rows, stay, rates.as_ref(), target.as_ref()).await?
         }
@@ -452,6 +471,13 @@ async fn get_listing_by_id(
     crate::public_location::public_location(&mut response.listing, stored, &location_key);
     response.addons =
         db_core::addon::list_listing_addons(pool.get_ref(), response.listing.id, false).await?;
+    let today = common::reference::listing_today(chrono::Utc::now());
+    response.early_bird_offers =
+        db_core::early_bird::offered_for_listing(pool.get_ref(), response.listing.id, today)
+            .await?
+            .iter()
+            .map(common::early_bird::EarlyBirdOffer::from)
+            .collect();
 
     if let Some(target) = requested_currency(query.currency.as_deref())? {
         let rate = db_core::exchange_rate::get_rate_pool(
@@ -1158,6 +1184,10 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             crate::addons::list_listing_addons,
             crate::addons::create_listing_addon,
             crate::addons::update_listing_addon,
+            crate::early_bird::list_rules,
+            crate::early_bird::create_rule,
+            crate::early_bird::update_rule,
+            crate::early_bird::delete_rule,
         ),
         components(
             schemas(
@@ -1173,6 +1203,12 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 common::addon::ListingAddonDto,
                 common::addon::CreateListingAddonRequest,
                 common::addon::UpdateListingAddonRequest,
+                common::early_bird::EarlyBirdKind,
+                common::early_bird::EarlyBirdRuleInput,
+                common::early_bird::EarlyBirdRuleStatus,
+                common::early_bird::EarlyBirdRuleDto,
+                common::early_bird::EarlyBirdOffer,
+                common::early_bird::UpdateEarlyBirdRuleRequest,
                 common::location::ListingLocationResponse,
                 common::location::LocationPrivacy,
                 common::location::LocationPrecision,
@@ -1209,7 +1245,8 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             (name = "listings", description = "Listing management endpoints"),
             (name = "reviews", description = "Review and rating endpoints"),
             (name = "calendar", description = "iCal calendar sync: feeds, blocks, conflicts and export"),
-            (name = "addons", description = "Add-on catalogue and listing add-on management endpoints")
+            (name = "addons", description = "Add-on catalogue and listing add-on management endpoints"),
+            (name = "early-bird", description = "A listing's early-bird discount rules")
         ),
     )]
     struct ApiDoc;
@@ -1319,7 +1356,8 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                     .wrap(from_fn(content_negotiation_middleware)),
             )
             .configure(crate::calendar::configure_listing_routes)
-            .configure(crate::addons::configure_listing_routes),
+            .configure(crate::addons::configure_listing_routes)
+            .configure(crate::early_bird::configure_listing_routes),
     );
 
     crate::reviews::configure_routes(cfg);

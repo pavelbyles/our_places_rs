@@ -1020,6 +1020,23 @@ async fn quote_preview(
             q.proposed_number_of_persons,
         )
     });
+    // #146: the early bird before and after the change, when either has one.
+    let early_bird_text = quote
+        .as_ref()
+        .filter(|q| {
+            q.previous_early_bird_discount > Decimal::ZERO
+                || q.proposed_early_bird_discount > Decimal::ZERO
+        })
+        .map(|q| {
+            plain(
+                cx,
+                t!(
+                    change_early_bird_line,
+                    previous: money(cx, &q.currency, q.previous_early_bird_discount),
+                    proposed: money(cx, &q.currency, q.proposed_early_bird_discount)
+                ),
+            )
+        });
     let promo_lost = quote
         .as_ref()
         .and_then(|q| q.promo_outcome.lost_reason())
@@ -1050,6 +1067,9 @@ async fn quote_preview(
                 <p>
                     (plain(cx, t!(change_new_total, amount: money(cx, &q.currency, q.proposed_total_price))))
                 </p>
+                if let Some(early_bird) = early_bird_text {
+                    <p id="change-early-bird" class="text-muted-foreground">(early_bird)</p>
+                }
                 if let Some(sub) = addons_subtotal_text {
                     <p class="text-muted-foreground">
                         (plain(cx, t!(change_addons_subtotal, amount: sub)))
@@ -1422,6 +1442,8 @@ mod booking_change_addons_tests {
             proposed_net_payout: dec!(765.00),
             host_payout_delta: dec!(225.00),
             pricing_snapshot: ReservationChangePricingSnapshot {
+                early_bird: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 daily_rate: dec!(200.00),
                 total_days: 3,
                 extra_guests: 0,
@@ -1523,10 +1545,11 @@ mod booking_change_addons_tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn quote_preview_shows_addons_delta_balance_due_and_host_quote_notice()
-    -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let q = ReservationChangeQuoteResponse {
+    /// A change quote: 3 nights become 4, with an add-on and a host quote.
+    fn sample_change_quote() -> ReservationChangeQuoteResponse {
+        ReservationChangeQuoteResponse {
+            previous_early_bird_discount: rust_decimal::Decimal::ZERO,
+            proposed_early_bird_discount: rust_decimal::Decimal::ZERO,
             booking_id: Uuid::now_v7(),
             previous_date_from: day(2030, 8, 1),
             previous_date_to: day(2030, 8, 4),
@@ -1546,6 +1569,8 @@ mod booking_change_addons_tests {
             proposed_net_payout: dec!(810.00),
             host_payout_delta: dec!(270.00),
             pricing_snapshot: ReservationChangePricingSnapshot {
+                early_bird: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 daily_rate: dec!(200.00),
                 total_days: 4,
                 extra_guests: 0,
@@ -1577,7 +1602,62 @@ mod booking_change_addons_tests {
             addons_delta: Vec::new(),
             requires_host_quote: true,
             expires_at_date: day(2030, 7, 30),
+        }
+    }
+
+    #[tokio::test]
+    async fn quote_preview_shows_the_early_bird_before_and_after_in_each_language()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let with = ReservationChangeQuoteResponse {
+            previous_early_bird_discount: dec!(60.00),
+            proposed_early_bird_discount: dec!(0.00),
+            ..sample_change_quote()
         };
+        for (locale, expected) in [
+            (
+                "en",
+                "Early-bird discount: US$60.00 before, US$0.00 after the change",
+            ),
+            (
+                "es",
+                "Descuento por reserva anticipada: 60,00\u{a0}US$ antes, 0,00\u{a0}US$ después del cambio",
+            ),
+            (
+                "fr",
+                "Réduction réservation anticipée : 60,00\u{a0}$US avant, 0,00\u{a0}$US après la modification",
+            ),
+        ] {
+            let cx = &crate::l10n::test_cx(locale);
+            let q = with.clone();
+            let html = view! {
+                quote_preview(quote: Some(q), previous_addons_subtotal: dec!(100.00), error: None)
+            }
+            .first()
+            .await
+            .map_err(|e| format!("render failed: {e}"))?
+            .render(cx);
+            assert!(html.contains(r#"id="change-early-bird""#), "{html}");
+            let text = html.replace("&nbsp;", "\u{a0}");
+            assert!(text.contains(expected), "{locale}: {html}");
+        }
+
+        let cx = &crate::l10n::test_cx("en");
+        let none = sample_change_quote();
+        let html = view! {
+            quote_preview(quote: Some(none), previous_addons_subtotal: dec!(100.00), error: None)
+        }
+        .first()
+        .await
+        .map_err(|e| format!("render failed: {e}"))?
+        .render(cx);
+        assert!(!html.contains("change-early-bird"), "{html}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn quote_preview_shows_addons_delta_balance_due_and_host_quote_notice()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let q = sample_change_quote();
         let cx = &crate::l10n::test_cx("en");
         let first = q.clone();
         let html = view! {
@@ -1659,6 +1739,8 @@ mod booking_change_addons_tests {
             proposed_net_payout: dec!(765.00),
             host_payout_delta: dec!(225.00),
             pricing_snapshot: ReservationChangePricingSnapshot {
+                early_bird: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 daily_rate: dec!(200.00),
                 total_days: 3,
                 extra_guests: 0,

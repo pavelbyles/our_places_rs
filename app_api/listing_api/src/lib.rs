@@ -15,6 +15,10 @@ mod authz_tests;
 pub mod calendar;
 #[cfg(test)]
 mod calendar_tests;
+/// Early-bird rule routes.
+pub mod early_bird;
+#[cfg(test)]
+mod early_bird_tests;
 /// The location offset key, loaded at startup.
 pub mod location_key;
 /// Public coordinates and the echo guard.

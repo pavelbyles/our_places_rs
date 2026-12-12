@@ -672,6 +672,15 @@ impl ValidListing {
 /// One owner choice for admins: (user ID, label).
 pub type OwnerOption = (String, String);
 
+/// The pricing page's early-bird section (#146), from the edit form's
+/// `/admin/listings/{id}/edit` action.
+fn pricing_section_href(action: &str) -> String {
+    format!(
+        "{}/pricing#early-bird-rules",
+        action.strip_suffix("/edit").unwrap_or(action)
+    )
+}
+
 /// The studio form. `owners` is empty for hosts (they own what they make).
 #[component]
 pub async fn listing_form(
@@ -707,6 +716,7 @@ pub async fn listing_form(
     // The create endpoint has no booking mode, so new listings start as
     // instant and the mode is set when editing.
     let editing = action != "/admin/listings";
+    let pricing_href = pricing_section_href(&action);
     let money_fields = [
         num(
             "price_per_night",
@@ -1081,6 +1091,13 @@ pub async fn listing_form(
                 class="grid gap-4 rounded-xl border border-border p-6 sm:grid-cols-3"
             >
                 <legend class="px-1 text-sm font-semibold">"Pricing & fees"</legend>
+                if editing {
+                    <p class="text-sm text-muted-foreground sm:col-span-3">
+                        "Seasonal rates and early-bird discounts are on the "
+                        <a href=(pricing_href)>"pricing page"</a>
+                        "."
+                    </p>
+                }
                 <label class=(label)>
                     "Base currency"
                     <span
@@ -1487,5 +1504,16 @@ mod pin_picker_tests {
         assert!(edit_html.contains("id=\"listing-slug-error\""));
         assert!(edit_html.contains("hx-get=\"/admin/listings/slug-suggestion\""));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod pricing_link_tests {
+    #[test]
+    fn the_pricing_link_drops_the_edit_suffix() {
+        assert_eq!(
+            super::pricing_section_href("/admin/listings/abc/edit"),
+            "/admin/listings/abc/pricing#early-bird-rules"
+        );
     }
 }

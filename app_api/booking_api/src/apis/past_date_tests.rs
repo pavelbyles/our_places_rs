@@ -1,7 +1,7 @@
 //! Past dates and over-limit stays at quote and hold.
 
 use super::authz_tests::{booking_request, listing, settings, tax_settings, user};
-use super::stay_pricing::{StayRequest, load_listing, price_stay};
+use super::stay_pricing::{EarlyBirdRequest, StayRequest, load_listing, price_stay};
 use super::stay_pricing_pin_tests::test_db;
 use actix_web::{App, test, web};
 use api_core::error::ApiError;
@@ -186,6 +186,7 @@ async fn the_date_passed_in_decides_what_counts_as_past() {
                 locked_rate: None,
                 stay_override: None,
                 addons: &[],
+                early_bird: EarlyBirdRequest::None,
             },
         )
     };

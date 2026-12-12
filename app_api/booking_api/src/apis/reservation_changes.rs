@@ -6,11 +6,13 @@ use super::notifications::{
     dispatch_reservation_change_requested_notification,
 };
 use super::{authorize_booking_party, map_pricing_error, nightly_price};
+use super::{booking_exchange_rate, change_early_bird};
 use crate::settings::TaxSettings;
 use actix_web::{HttpRequest, HttpResponse, Responder, web};
 use api_core::error::ApiError;
 use chrono::{NaiveDate, Utc};
-use common::pricing::BookingCalculator;
+use common::early_bird::EarlyBirdRule;
+use common::pricing::{PricingError, StayPricingInput, price_before_promo};
 use db_core::booking as db_booking;
 use db_core::listing as db_listing;
 use db_core::models::{Booking, BookingStatus};
@@ -113,12 +115,23 @@ fn parse_validated_change_terms(
     })
 }
 
-fn scale_by_rate(amount: Decimal, rate: Decimal) -> Decimal {
-    if rate != Decimal::ONE {
-        (amount * rate).round_dp(2)
-    } else {
-        amount
+/// The offered early-bird rules a date change is matched against (D2, D12).
+/// Unchanged dates re-apply the saved terms, so no rules are loaded.
+async fn change_early_bird_rules(
+    pool: &PgPool,
+    booking: &Booking,
+    dates_changed: bool,
+    today_jm: NaiveDate,
+) -> Result<Vec<EarlyBirdRule>, ApiError> {
+    if !dates_changed {
+        return Ok(Vec::new());
     }
+    db_core::early_bird::offered_for_listing(pool, booking.listing_id, today_jm)
+        .await
+        .map_err(|e| {
+            tracing::error!(booking_id = %booking.id, error = ?e, "could not load early-bird rules for change quote");
+            ApiError::Database(e)
+        })
 }
 
 async fn load_and_resolve_change_addons(
@@ -210,11 +223,9 @@ async fn compute_reservation_change_quote(
         return Err(ApiError::DateUnavailable);
     }
 
-    let conversion_rate = booking.exchange_rate;
-    let base_nightly_rate =
-        scale_by_rate(nightly_price(&listing_details.listing)?, conversion_rate);
-
-    let raw_overrides = db_listing::get_active_overrides_for_dates(
+    let conversion_rate = booking_exchange_rate(booking)?;
+    let listing = &listing_details.listing;
+    let overrides = db_listing::get_active_overrides_for_dates(
         pool,
         booking.listing_id,
         new_date_from,
@@ -226,50 +237,37 @@ async fn compute_reservation_change_quote(
         ApiError::Database(e)
     })?;
 
-    let converted_overrides: Vec<common::models::PriceOverride> = raw_overrides
-        .into_iter()
-        .map(|mut ovr| {
-            ovr.nightly_rate = scale_by_rate(ovr.nightly_rate, conversion_rate);
-            ovr
-        })
-        .collect();
-
-    let dynamic_quote = common::pricing::calculate_dynamic_quote(
-        base_nightly_rate,
-        listing_details.listing.minimum_stay,
-        &converted_overrides,
-        new_date_from,
-        new_date_to,
-    )
-    .map_err(map_pricing_error)?;
-
     let tax_rate = if booking.tax_rate > Decimal::ZERO {
         booking.tax_rate
     } else {
-        common::reference::SupportedCountry::tax_rate_for(&listing_details.listing.country)
+        common::reference::SupportedCountry::tax_rate_for(&listing.country)
     };
 
-    let clean_fee = scale_by_rate(listing_details.listing.cleaning_fee, conversion_rate);
-    let dmg_deposit = scale_by_rate(listing_details.listing.damage_deposit, conversion_rate);
-    let extra_guest_fee_per_night =
-        scale_by_rate(listing_details.listing.extra_guest_fee, conversion_rate);
-
-    let days = (new_date_to - new_date_from).num_days() as i32;
-    let discounted = BookingCalculator::with_subtotal(
-        dynamic_quote.effective_daily_rate,
-        days,
-        dynamic_quote.subtotal,
-    )
-    .with_extra_guests(
-        new_persons,
-        listing_details.listing.guests_included,
-        extra_guest_fee_per_night,
-    )
-    .apply_discounts(
-        listing_details.listing.monthly_discount_percentage,
-        listing_details.listing.weekly_discount_percentage,
-    )
-    .with_fees(Some(clean_fee), Some(dmg_deposit));
+    let rules = change_early_bird_rules(pool, booking, terms.dates_changed, today_jm).await?;
+    let discounted = price_before_promo(StayPricingInput {
+        base_nightly_rate: nightly_price(listing)?,
+        minimum_stay: listing.minimum_stay,
+        overrides: &overrides,
+        rate: conversion_rate,
+        check_in: new_date_from,
+        check_out: new_date_to,
+        number_of_persons: new_persons,
+        guests_included: listing.guests_included,
+        extra_guest_fee: listing.extra_guest_fee,
+        cleaning_fee: listing.cleaning_fee,
+        damage_deposit: listing.damage_deposit,
+        weekly_discount_percentage: listing.weekly_discount_percentage,
+        monthly_discount_percentage: listing.monthly_discount_percentage,
+        early_bird: change_early_bird(booking, terms.dates_changed, &rules, today_jm),
+    })
+    .map_err(|e| {
+        if let PricingError::EarlyBird(err) = &e {
+            tracing::error!(booking_id = %booking.id, error = %err, "change quote early bird failed");
+        }
+        map_pricing_error(e)
+    })?;
+    let clean_fee = discounted.cleaning_fee;
+    let dmg_deposit = discounted.damage_deposit;
 
     let resolved_addons =
         load_and_resolve_change_addons(pool, booking, tax_rate, &terms, &req_terms.addons_delta)
@@ -340,6 +338,8 @@ async fn compute_reservation_change_quote(
         discount_value: calculator.discount_value,
         discounted_subtotal,
         cleaning_fee: clean_fee,
+        early_bird: calculator.early_bird.clone(),
+        early_bird_discount: calculator.early_bird_discount,
         promo_stay_discount: calculator.promo_stay_discount,
         promo_cleaning_discount: calculator.promo_cleaning_discount,
         cleaning_net: calculator.cleaning_net,
@@ -374,6 +374,8 @@ async fn compute_reservation_change_quote(
         currency: booking.currency.trim().to_string(),
         previous_total_price: booking.total_price,
         proposed_total_price: calculator.total_price,
+        previous_early_bird_discount: booking.early_bird_discount,
+        proposed_early_bird_discount: calculator.early_bird_discount,
         balance_due,
         previous_net_payout,
         proposed_net_payout,

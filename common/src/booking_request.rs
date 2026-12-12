@@ -493,9 +493,37 @@ pub struct StayPriceSnapshot {
     pub cancellation_policy: CancellationPolicy,
     /// The promo code applied, if any.
     pub promo: Option<SnapshotPromo>,
+    /// The early-bird rule's terms as matched at submission (#146). The host
+    /// accepting later honours them even if the rule has changed (D1).
+    #[serde(default)]
+    pub early_bird: Option<crate::early_bird::EarlyBirdTerms>,
+    /// The early-bird discount already in `discounted_subtotal`.
+    #[serde(default)]
+    pub early_bird_discount: Decimal,
 }
 
 impl StayPriceSnapshot {
+    /// The early-bird terms and amount, checked as untrusted stored data: the
+    /// terms must be valid and the amount within the accommodation it came off.
+    pub fn checked_early_bird(
+        &self,
+    ) -> Result<
+        Option<(&crate::early_bird::EarlyBirdTerms, Decimal)>,
+        crate::early_bird::EarlyBirdError,
+    > {
+        let accommodation = self.sub_total_price - self.discount_value.unwrap_or_default();
+        let in_range = (Decimal::ZERO..=accommodation).contains(&self.early_bird_discount);
+        match &self.early_bird {
+            Some(terms) => crate::early_bird::check_terms(terms).and_then(|()| {
+                in_range
+                    .then_some(Some((terms, self.early_bird_discount)))
+                    .ok_or(crate::early_bird::EarlyBirdError::CorruptTerms)
+            }),
+            None if self.early_bird_discount.is_zero() => Ok(None),
+            None => Err(crate::early_bird::EarlyBirdError::CorruptTerms),
+        }
+    }
+
     /// Freezes a priced stay. `promo` is the redeemed code's id and terms;
     /// its discounts are read from the calculator, so they can't disagree.
     pub fn from_calculator(
@@ -530,6 +558,8 @@ impl StayPriceSnapshot {
                 stay_discount: calculator.promo_stay_discount,
                 cleaning_discount: calculator.promo_cleaning_discount,
             }),
+            early_bird: calculator.early_bird.clone(),
+            early_bird_discount: calculator.early_bird_discount,
         }
     }
 }
@@ -641,6 +671,14 @@ pub struct PriceBreakdown {
     /// Promo discount on the stay and cleaning fee.
     #[schema(value_type = String)]
     pub promo_discount: Decimal,
+    /// The early-bird percentage, when the price has an early bird (#146).
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount.
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub early_bird_discount: Decimal,
     /// Cleaning fee.
     #[schema(value_type = String)]
     pub cleaning_fee: Decimal,
@@ -678,6 +716,8 @@ impl From<&StayPriceSnapshot> for PriceBreakdown {
             subtotal: s.sub_total_price,
             stay_discount: s.discount_value.unwrap_or(Decimal::ZERO),
             promo_discount,
+            early_bird_percent: s.early_bird.as_ref().map(|terms| terms.percent),
+            early_bird_discount: s.early_bird_discount,
             cleaning_fee: s.cleaning_fee,
             addons_subtotal: s.addons_subtotal,
             addons: s.addons.clone(),
@@ -1410,6 +1450,20 @@ mod price_snapshot_tests {
     use crate::promo::{PromoDiscountType, PromoScope};
     use rust_decimal_macros::dec;
 
+    #[test]
+    fn a_snapshot_stored_before_early_birds_reads_with_none() {
+        let (_, snapshot) = snapshot(false);
+        let mut old = serde_json::to_value(&snapshot).unwrap_or_default();
+        if let Some(fields) = old.as_object_mut() {
+            fields.remove("early_bird");
+            fields.remove("early_bird_discount");
+        }
+        let read: StayPriceSnapshot = serde_json::from_value(old).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(read.early_bird, None);
+        assert_eq!(read.early_bird_discount, Decimal::ZERO);
+        assert_eq!(read.checked_early_bird(), Ok(None));
+    }
+
     fn terms() -> PromoTerms {
         PromoTerms {
             code: "SUMMER-10".to_string(),
@@ -1429,6 +1483,7 @@ mod price_snapshot_tests {
         BookingCalculator::with_subtotal(dec!(150.00), 3, dec!(450.00))
             .apply_discounts(None, None)
             .with_fees(Some(dec!(60.00)), Some(dec!(250.00)))
+            .apply_early_bird(None)
             .apply_promo(promo)
             .apply_taxes(dec!(0.15))
             .finalize()
@@ -1631,6 +1686,7 @@ mod addon_request_tests {
             .apply_discounts(None, None)
             .with_fees(Some(dec!(50.00)), None)
             .with_addons(vec![addon])
+            .apply_early_bird(None)
             .apply_promo(None)
             .apply_taxes(dec!(0.15))
             .finalize();

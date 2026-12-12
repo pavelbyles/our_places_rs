@@ -943,6 +943,7 @@ mod addon_refund_tests {
 
         let calc = BookingCalculator::with_subtotal(dec!(100.00), 1, dec!(100.00))
             .apply_discounts(None, None)
+            .apply_early_bird(None)
             .apply_promo(None)
             .apply_taxes_with_addons(dec!(0.15), vec![l1, l2])
             .finalize();

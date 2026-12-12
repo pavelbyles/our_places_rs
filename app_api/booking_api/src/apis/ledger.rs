@@ -319,6 +319,7 @@ mod addon_ledger_tests {
             .lines()
             .find(|l| l.contains(&code))
             .expect("csv row for booking");
-        assert!(row_line.ends_with(",120.00"), "{row_line}");
+        // Add-ons subtotal, then the early-bird discount (#146) appended after it.
+        assert!(row_line.ends_with(",120.00,0"), "{row_line}");
     }
 }

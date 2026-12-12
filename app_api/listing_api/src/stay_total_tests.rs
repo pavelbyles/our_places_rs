@@ -87,6 +87,35 @@ async fn set_rate(pool: &PgPool, target: &str, rate: Decimal) {
     .expect("insert rate");
 }
 
+/// Seeds an early-bird rule from a golden case's `early_bird_rules` entry.
+async fn seed_rule(pool: &PgPool, listing: Uuid, rule: &serde_json::Value) {
+    sqlx::query(
+        "INSERT INTO listing_early_bird_rule
+             (listing_id, kind, percent, lead_days, book_by, window_start, window_end)
+         VALUES ($1, $2, $3::numeric, $4, $5::date, $6::date, $7::date)",
+    )
+    .bind(listing)
+    .bind(rule["kind"].as_str().expect("kind"))
+    .bind(rule["percent"].as_str().expect("percent"))
+    .bind(rule["lead_days"].as_i64().map(|d| d as i32))
+    .bind(rule["book_by"].as_str())
+    .bind(rule["window_start"].as_str())
+    .bind(rule["window_end"].as_str())
+    .execute(pool)
+    .await
+    .expect("insert early-bird rule");
+}
+
+/// A 10% rule for stays booked 30 or more days ahead.
+async fn lead_time_rule(pool: &PgPool, listing: Uuid) {
+    seed_rule(
+        pool,
+        listing,
+        &serde_json::json!({"kind": "lead_time", "percent": "10", "lead_days": 30}),
+    )
+    .await;
+}
+
 macro_rules! app {
     ($pool:expr) => {
         test::init_service(
@@ -117,8 +146,21 @@ macro_rules! search {
 #[actix_web::test]
 async fn totals_match_every_golden_case() {
     let cases: Vec<serde_json::Value> = serde_json::from_str(GOLDEN).expect("golden file");
-    for case in cases {
+    let today = jamaica_today(chrono::Utc::now()).to_string();
+    // A promo isn't part of a search total, so cases that use one are left to
+    // the quote's golden consumer.
+    for case in cases.into_iter().filter(|c| c["promo"].is_null()) {
         let name = case["name"].as_str().expect("name");
+        // Search matches early-bird rules as booked today. Every case's
+        // deadlines are still ahead, so they match as at the case's `booked_on`.
+        assert!(
+            case["early_bird_rules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(|r| r["book_by"].as_str().is_none_or(|by| by >= today.as_str())),
+            "{name}: a deadline has passed; move the case's dates"
+        );
         let test_db = test_db();
         let pool = test_db.get_pool().await;
         let user_id = host(&pool).await;
@@ -155,6 +197,9 @@ async fn totals_match_every_golden_case() {
             .await
             .expect("insert override");
         }
+        for rule in case["early_bird_rules"].as_array().into_iter().flatten() {
+            seed_rule(&pool, listing, rule).await;
+        }
         let currency = case["currency"].as_str().expect("currency");
         if let Some(rate) = optional_amount(&case["rate"]) {
             set_rate(&pool, currency, rate).await;
@@ -186,6 +231,11 @@ async fn totals_match_every_golden_case() {
             "{name}"
         );
         assert_eq!(total.currency, currency, "{name}");
+        assert_eq!(
+            total.early_bird_percent.is_some(),
+            optional_amount(&expected["early_bird_discount"]).is_some(),
+            "{name}: badge"
+        );
     }
 }
 
@@ -327,6 +377,7 @@ async fn a_failed_override_load_fails_rather_than_pricing_without_overrides() {
         check_in: NaiveDate::from_ymd_opt(2030, 8, 1).expect("date"),
         check_out: NaiveDate::from_ymd_opt(2030, 8, 4).expect("date"),
         guests: 1,
+        today: NaiveDate::from_ymd_opt(2030, 1, 1).expect("date"),
     };
 
     assert!(
@@ -362,10 +413,12 @@ async fn query_count_doesnt_depend_on_how_many_listings_there_are() {
         .expect("single-connection pool");
     set_rate(&pool, "JMD", dec!(160)).await;
     let one_host = host(&pool).await;
-    villa(&pool, one_host).await;
+    let one = villa(&pool, one_host).await;
+    lead_time_rule(&pool, one).await;
     let many_host = host(&pool).await;
     for _ in 0..50 {
         let listing = villa(&pool, many_host).await;
+        lead_time_rule(&pool, listing).await;
         sqlx::query(
             "INSERT INTO listing_price_overrides (listing_id, start_date, end_date, nightly_rate, min_nights)
              VALUES ($1, '2030-08-02', '2030-08-03', 300.00, 1)",
@@ -392,7 +445,11 @@ async fn query_count_doesnt_depend_on_how_many_listings_there_are() {
             let found = search!(app, user, query);
             drop(capture);
             assert_eq!(found.len(), expected_rows);
-            assert!(found.iter().all(|l| l.stay_total.is_some()));
+            assert!(found.iter().all(|l| {
+                l.stay_total
+                    .as_ref()
+                    .is_some_and(|t| t.early_bird_percent == Some(dec!(10)))
+            }));
             logs.text().matches("sqlx::query").count()
         }
     };
@@ -400,4 +457,62 @@ async fn query_count_doesnt_depend_on_how_many_listings_there_are() {
     let for_fifty = count(many_host, 50).await;
     assert!(for_one > 0, "the capture must see queries");
     assert_eq!(for_one, for_fifty);
+}
+
+#[actix_web::test]
+async fn a_dated_search_takes_the_early_bird_off_and_shows_the_badge() {
+    let test_db = test_db();
+    let pool = test_db.get_pool().await;
+    let user_id = host(&pool).await;
+    let listing = villa(&pool, user_id).await;
+    lead_time_rule(&pool, listing).await;
+    let app = app!(pool);
+
+    // 2030 is years ahead, so the 30-day lead time is met.
+    let found = search!(app, user_id, STAY);
+    let total = found[0].stay_total.as_ref().expect("a total");
+    // 600 - 60 = 540, + 81 tax + 27 fee.
+    assert_eq!(total.total_amount, dec!(648.00));
+    assert_eq!(total.early_bird_percent, Some(dec!(10)));
+
+    let soon = jamaica_today(chrono::Utc::now()) + chrono::Duration::days(5);
+    let found = search!(
+        app,
+        user_id,
+        format!(
+            "check_in={soon}&check_out={}",
+            soon + chrono::Duration::days(3)
+        )
+    );
+    let total = found[0].stay_total.as_ref().expect("a total");
+    assert_eq!(total.total_amount, dec!(720.00));
+    assert_eq!(total.early_bird_percent, None);
+
+    let req = test::TestRequest::get()
+        .uri(&format!("/api/v1/listings?user_id={user_id}"))
+        .insert_header(("Accept", "application/json"))
+        .to_request();
+    let undated: Vec<serde_json::Value> = test::call_and_read_body_json(&app, req).await;
+    assert!(undated[0].get("stay_total").is_none());
+}
+
+#[actix_web::test]
+async fn a_failed_rule_load_fails_rather_than_pricing_without_the_early_bird() {
+    let test_db = test_db();
+    let pool = test_db.get_pool().await;
+    let user_id = host(&pool).await;
+    let listing = villa(&pool, user_id).await;
+    lead_time_rule(&pool, listing).await;
+    sqlx::query("ALTER TABLE listing_early_bird_rule RENAME TO listing_early_bird_rule_gone")
+        .execute(&pool)
+        .await
+        .expect("break the rule table");
+    let app = app!(pool);
+
+    let req = test::TestRequest::get()
+        .uri(&format!("/api/v1/listings?user_id={user_id}&{STAY}"))
+        .insert_header(("Accept", "application/json"))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 500);
 }

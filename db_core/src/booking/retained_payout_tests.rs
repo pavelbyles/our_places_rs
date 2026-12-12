@@ -217,6 +217,7 @@ async fn retained_payout_ledger_insert_stays_safe_to_repeat() {
 
     // Writing the terms again re-runs the confirmation side effects' insert path.
     let payout = common::payout::PayoutRecord::new(common::payout::NewPayout {
+        early_bird_discount_amount: rust_decimal::Decimal::ZERO,
         id: Uuid::now_v7(),
         booking_id: booking.id,
         listing_id: booking.listing_id,

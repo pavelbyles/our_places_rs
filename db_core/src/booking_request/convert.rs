@@ -76,6 +76,12 @@ pub async fn convert_offer_to_hold(pool: &PgPool, checkout: &OfferCheckout) -> R
         return Err(DbError::ListingUnavailable);
     }
     let snapshot = quote_snapshot.as_ref().unwrap_or(&request.price_snapshot.0);
+    // The accepted price is honoured as frozen (D1), with no re-match, but the
+    // stored terms are untrusted and checked as `reapply` checks them.
+    snapshot.checked_early_bird().map_err(|e| {
+        tracing::error!(request_id = %request.id, error = %e, "request snapshot early bird is corrupt");
+        DbError::EarlyBirdPricing(e)
+    })?;
     crate::currency::ensure_active(&mut tx, &snapshot.currency).await?;
     // Defence in depth: the offer has held these dates all along.
     check_dates_free(

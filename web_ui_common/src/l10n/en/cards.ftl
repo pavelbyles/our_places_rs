@@ -38,3 +38,4 @@ villa_size_label = Villa size
 villa_carousel_label = Villas
 villa_previous = Previous villas
 villa_next = Next villas
+card_early_bird_badge = Early bird −{ $percent }%

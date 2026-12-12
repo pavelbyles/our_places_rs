@@ -158,6 +158,7 @@ mod tests {
             effective_nightly_rate: dec!(142.86),
             subtotal: dec!(1000),
             stay_discount: dec!(100),
+            early_bird: None,
             promo: Some(StayQuotePromo {
                 code: "SUMMER".to_string(),
                 discount: dec!(100),
@@ -214,6 +215,50 @@ mod tests {
         assert_eq!(b.damage_deposit, Some(dec!(200)));
         assert_eq!(b.tax_amount, dec!(135));
         assert_eq!(b.total_amount, dec!(1275.50));
+    }
+
+    #[test]
+    fn the_early_bird_reaches_the_breakdown_only_when_it_took_something_off() {
+        let with = breakdown(&StayQuoteResponse {
+            early_bird: Some(common::models::StayQuoteEarlyBird {
+                percent: dec!(10),
+                amount: dec!(90),
+            }),
+            ..quote()
+        });
+        assert_eq!(with.early_bird_percent, Some(dec!(10)));
+        assert_eq!(with.early_bird_discount, Some(dec!(90)));
+
+        let zero = breakdown(&StayQuoteResponse {
+            early_bird: Some(common::models::StayQuoteEarlyBird {
+                percent: dec!(10),
+                amount: Decimal::ZERO,
+            }),
+            ..quote()
+        });
+        assert_eq!(zero.early_bird_discount, None);
+
+        // A request's price carries its snapshot's early bird.
+        let request_price = common::booking_request::PriceBreakdown {
+            currency: "USD".to_string(),
+            nights: 7,
+            nightly_rate: dec!(100),
+            subtotal: dec!(700),
+            stay_discount: Decimal::ZERO,
+            promo_discount: Decimal::ZERO,
+            early_bird_percent: Some(dec!(10)),
+            early_bird_discount: dec!(70),
+            cleaning_fee: Decimal::ZERO,
+            addons_subtotal: Decimal::ZERO,
+            addons: Vec::new(),
+            tax: dec!(94.50),
+            platform_fee: Decimal::ZERO,
+            damage_deposit: Decimal::ZERO,
+            total: dec!(724.50),
+        };
+        let shown = GuestStayQuote::from(&request_price).breakdown;
+        assert_eq!(shown.early_bird_percent, Some(dec!(10)));
+        assert_eq!(shown.early_bird_discount, Some(dec!(70)));
     }
 
     #[test]

@@ -659,6 +659,9 @@ mod currency_inactive_tests {
             .await
             .expect("deactivate JMD");
         let booking = db_core::models::NewBooking {
+            early_bird_check: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             confirmation_code: format!("C{}", Uuid::now_v7().simple())[..10].to_uppercase(),
             guest_id: f.guest_id,
             listing_id: f.listing_id,

@@ -301,6 +301,11 @@ pub struct StayTotal {
     pub damage_deposit: Decimal,
     /// Currency of the amounts.
     pub currency: String,
+    /// The early-bird rule's percentage when one applies to the stay (#146),
+    /// for the result card's badge. Already taken off `total_amount`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, example = "10")]
+    pub early_bird_percent: Option<Decimal>,
 }
 
 /// Itemized fee line item in booking price breakdowns.
@@ -404,6 +409,13 @@ pub struct BookingResponse {
     /// The whole promo discount.
     #[serde(default)]
     pub promo_discount: Decimal,
+    /// The early-bird percentage, when the booking has an early bird (#146).
+    #[serde(default)]
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount, already reflected in the totals. Zero when
+    /// there is none.
+    #[serde(default)]
+    pub early_bird_discount: Decimal,
     /// Pre-tax subtotal of snapshotted add-on services in `currency`.
     #[serde(default)]
     pub addons_subtotal: Decimal,
@@ -468,6 +480,9 @@ pub struct ListingDetails {
     /// Active add-on services offered for this listing.
     #[serde(default)]
     pub addons: Vec<crate::addon::ListingAddonDto>,
+    /// The early-bird discounts offered today (#146).
+    #[serde(default)]
+    pub early_bird_offers: Vec<crate::early_bird::EarlyBirdOffer>,
 }
 
 /// `NewListingRequest::is_active` when the caller leaves it out.
@@ -734,8 +749,18 @@ pub struct StayQuoteRefusal {
     pub message: String,
 }
 
-/// A stay's price. `subtotal - stay_discount - promo.discount + cleaning_fee +
-/// addons_subtotal + tax_amount + platform_fee + damage_deposit` equals `total_amount`.
+/// The early-bird discount on a quoted stay (#146).
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, ToSchema)]
+pub struct StayQuoteEarlyBird {
+    /// The rule's percentage, e.g. `10` for 10%.
+    pub percent: Decimal,
+    /// Amount taken off the stay.
+    pub amount: Decimal,
+}
+
+/// A stay's price. `subtotal - stay_discount - early_bird.amount - promo.discount +
+/// cleaning_fee + addons_subtotal + tax_amount + platform_fee + damage_deposit`
+/// equals `total_amount`.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, ToSchema)]
 pub struct StayQuoteResponse {
     /// Number of nights.
@@ -748,6 +773,9 @@ pub struct StayQuoteResponse {
     pub subtotal: Decimal,
     /// Weekly or monthly discount.
     pub stay_discount: Decimal,
+    /// The early-bird discount, if a rule applies.
+    #[serde(default)]
+    pub early_bird: Option<StayQuoteEarlyBird>,
     /// The promo code applied, if any.
     pub promo: Option<StayQuotePromo>,
     /// Why a code wasn't applied, if one was given.
@@ -1795,6 +1823,12 @@ pub struct ReservationChangePricingSnapshot {
     pub discounted_subtotal: Decimal,
     /// One-time host cleaning fee, before any promo.
     pub cleaning_fee: Decimal,
+    /// The early-bird terms the proposed stay is priced with (#146).
+    #[serde(default)]
+    pub early_bird: Option<crate::early_bird::EarlyBirdTerms>,
+    /// The early-bird discount already in `discounted_subtotal`.
+    #[serde(default)]
+    pub early_bird_discount: Decimal,
     /// Promo discount on the stay.
     #[serde(default)]
     pub promo_stay_discount: Decimal,
@@ -1890,6 +1924,13 @@ pub struct ReservationChangeQuoteResponse {
     pub previous_total_price: Decimal,
     /// Proposed total price for the modified reservation.
     pub proposed_total_price: Decimal,
+    /// The booking's current early-bird discount (#146).
+    #[serde(default)]
+    pub previous_early_bird_discount: Decimal,
+    /// The early-bird discount the change would leave: re-matched when the
+    /// dates change, so it can be lost or gained.
+    #[serde(default)]
+    pub proposed_early_bird_discount: Decimal,
     /// Difference owed by (`> 0`) or refunded to (`< 0`) the guest.
     pub balance_due: Decimal,
     /// Current net payout to the host.

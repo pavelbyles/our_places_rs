@@ -126,6 +126,9 @@ pub(crate) fn new_booking(
     to: NaiveDate,
 ) -> NewBooking {
     NewBooking {
+        early_bird_check: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         // UUIDv7 starts with a timestamp; take the random tail.
         confirmation_code: Uuid::now_v7().simple().to_string()[22..].to_uppercase(),
         guest_id,

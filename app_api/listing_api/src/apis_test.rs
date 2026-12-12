@@ -1688,17 +1688,17 @@ mod gap_limit_tests {
 /// capture. `tracing` caches whether a log line is enabled, for all threads,
 /// and a line first reached by a thread with no subscriber can be cached as
 /// disabled. With a subscriber on every thread, that can't happen.
-pub(super) mod logs {
+pub(crate) mod logs {
     use std::cell::RefCell;
     use std::io::Write;
     use std::sync::{Arc, Mutex, Once};
 
     /// Everything the test's thread logged while the capture was held.
     #[derive(Clone, Default)]
-    pub(in crate::apis) struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
+    pub(crate) struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
 
     impl CapturedLogs {
-        pub(in crate::apis) fn text(&self) -> String {
+        pub(crate) fn text(&self) -> String {
             String::from_utf8_lossy(&self.0.lock().expect("log buffer")).into_owned()
         }
     }
@@ -1734,7 +1734,7 @@ pub(super) mod logs {
     }
 
     /// Ends the capture when dropped.
-    pub(in crate::apis) struct Capture;
+    pub(crate) struct Capture;
 
     impl Drop for Capture {
         fn drop(&mut self) {
@@ -1742,7 +1742,7 @@ pub(super) mod logs {
         }
     }
 
-    pub(in crate::apis) fn capture_logs() -> (CapturedLogs, Capture) {
+    pub(crate) fn capture_logs() -> (CapturedLogs, Capture) {
         static INSTALL: Once = Once::new();
         INSTALL.call_once(|| {
             tracing_subscriber::fmt()

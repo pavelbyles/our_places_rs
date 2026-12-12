@@ -251,6 +251,20 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
             ),
         )
     });
+    let early_bird_line = (b.early_bird_discount > Decimal::ZERO).then(|| {
+        let percent = web_ui_common::components::domain::price_breakdown::percent_text(
+            web_ui_common::l10n::active_or_en(cx),
+            b.early_bird_percent.unwrap_or_default(),
+        );
+        plain(
+            cx,
+            t!(
+                booking_early_bird_line,
+                percent: percent,
+                amount: money(cx, &b.currency, b.early_bird_discount)
+            ),
+        )
+    });
     let status_text = status_label(cx, &status);
     let receipt = common::tax_document::document_number(
         common::tax_document::TaxDocumentType::PaymentReceipt,
@@ -292,6 +306,14 @@ async fn booking_card(cx: &Cx, card: BookingCard) -> Result<impl View> {
                     <p class="text-sm font-medium">
                         (total)
                     </p>
+                    if let Some(early_bird) = early_bird_line {
+                        <p
+                            id=(format!("booking-early-bird-{id}"))
+                            class="text-sm text-muted-foreground"
+                        >
+                            (early_bird)
+                        </p>
+                    }
                     if let Some(promo) = promo_line {
                         <p
                             id=(format!("booking-promo-{id}"))
@@ -947,6 +969,35 @@ mod bookings_location_tests {
             assert!(!out.contains("booking-location-"), "{status}: {out}");
             assert!(!out.contains("Exact location"), "{status}: {out}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_card_shows_the_early_bird_in_each_language() {
+        let mut with = booking("Confirmed", None);
+        with.currency = "USD".into();
+        with.early_bird_percent = Some(rust_decimal::Decimal::new(125, 1));
+        with.early_bird_discount = rust_decimal::Decimal::new(9000, 2);
+        for (locale, expected) in [
+            ("en", "Includes early-bird discount (12.5%): -US$90.00"),
+            (
+                "es",
+                "Incluye descuento por reserva anticipada (12,5\u{a0}%): -90,00\u{a0}US$",
+            ),
+            (
+                "fr",
+                "Comprend une réduction réservation anticipée (12,5\u{a0}%)\u{a0}: -90,00\u{a0}$US",
+            ),
+        ] {
+            let cx = &crate::l10n::test_cx(locale);
+            // Money uses a no-break space, the message text a plain one.
+            let spaced = |text: &str| text.replace("&nbsp;", " ").replace('\u{a0}', " ");
+            let out = spaced(&card(cx, with.clone()).await);
+            assert!(out.contains("booking-early-bird-"), "{locale}: {out}");
+            assert!(out.contains(&spaced(expected)), "{locale}: {out}");
+        }
+        let cx = &crate::l10n::test_cx("en");
+        let out = card(cx, booking("Confirmed", None)).await;
+        assert!(!out.contains("booking-early-bird-"), "{out}");
     }
 
     #[tokio::test]

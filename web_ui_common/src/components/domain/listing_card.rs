@@ -199,6 +199,21 @@ impl ListingSummary {
         }
     }
 
+    /// The "Early bird −10%" badge on a dated search card (#146). `None`
+    /// without dates, so undated "from" cards never show it.
+    pub fn early_bird_badge(&self, cx: &Cx) -> Option<String> {
+        self.stay_total
+            .as_ref()
+            .and_then(|total| total.early_bird_percent)
+            .map(|percent| {
+                let percent = crate::components::domain::price_breakdown::percent_text(
+                    active_or_en(cx),
+                    percent,
+                );
+                plain(cx, t!(card_early_bird_badge, percent))
+            })
+    }
+
     /// "City, Country", or just the country.
     pub fn location(&self) -> String {
         match &self.city {
@@ -485,6 +500,7 @@ mod stay_card_tests {
             total_amount: Decimal::new(342_050, 2),
             damage_deposit: deposit,
             currency: "USD".into(),
+            early_bird_percent: None,
         }
     }
 

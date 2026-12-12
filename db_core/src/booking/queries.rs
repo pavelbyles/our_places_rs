@@ -29,7 +29,7 @@ where
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking
@@ -70,7 +70,7 @@ where
             b.door_access_code,
             b.cleaning_fee, b.damage_deposit, b.platform_fee, b.tax_rate, b.exchange_rate,
             b.promo_code_id, b.promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            b.promo_stay_discount, b.promo_cleaning_discount,
+            b.promo_stay_discount, b.promo_cleaning_discount, b.early_bird_rule_id, b.early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", b.early_bird_discount,
             b.addons_subtotal, b.taxable_addons_subtotal,
             b.created_at, b.updated_at
         FROM booking b
@@ -106,7 +106,7 @@ where
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking
@@ -140,7 +140,7 @@ where
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking
@@ -208,6 +208,9 @@ where
             b.cleaning_fee, b.damage_deposit, b.platform_fee, b.tax_rate, b.exchange_rate,
             b.promo_code_id, b.promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
             b.promo_stay_discount, b.promo_cleaning_discount,
+            b.early_bird_rule_id,
+            b.early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>",
+            b.early_bird_discount,
             b.addons_subtotal, b.taxable_addons_subtotal
         FROM booking b
         LEFT JOIN review r ON r.booking_id = b.id
@@ -258,6 +261,9 @@ where
             promo_terms: r.promo_terms,
             promo_stay_discount: r.promo_stay_discount,
             promo_cleaning_discount: r.promo_cleaning_discount,
+            early_bird_rule_id: r.early_bird_rule_id,
+            early_bird_terms: r.early_bird_terms,
+            early_bird_discount: r.early_bird_discount,
             addons_subtotal: r.addons_subtotal,
             taxable_addons_subtotal: r.taxable_addons_subtotal,
             created_at: r.created_at,
@@ -303,7 +309,7 @@ where
             door_access_code,
             cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
             promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-            promo_stay_discount, promo_cleaning_discount,
+            promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
             addons_subtotal, taxable_addons_subtotal,
             created_at, updated_at
         FROM booking

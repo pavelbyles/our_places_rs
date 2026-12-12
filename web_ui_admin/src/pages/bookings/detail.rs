@@ -246,6 +246,12 @@ pub async fn dialog_view(
                                 .map(|d| item_amount(&cur, d))
                                 .unwrap_or_else(|| "—".into()))
                         </dd>
+                        if let Some((label, amount)) = early_bird_line(&cur, &b) {
+                            <dt>(label)</dt>
+                            <dd id="detail-early-bird" class="text-right tabular-nums">
+                                (amount)
+                            </dd>
+                        }
                         if let Some(code) = b.promo_code.clone() {
                             <dt>(format!("Promo code {code}"))</dt>
                             <dd id="detail-promo" class="text-right tabular-nums">
@@ -1251,6 +1257,21 @@ pub async fn withdraw_change(cx: &Cx) -> Result<()> {
     respond(cx, ChangeAction::Withdraw).await
 }
 
+/// The early-bird row (#146): "Early bird (10%)" and "-$60.00", or `None`
+/// when the booking has no early-bird discount.
+fn early_bird_line(currency: &str, b: &BookingResponse) -> Option<(String, String)> {
+    (b.early_bird_discount > Decimal::ZERO).then(|| {
+        let label = b.early_bird_percent.map_or_else(
+            || "Early bird".to_string(),
+            |p| format!("Early bird ({}%)", p.normalize()),
+        );
+        (
+            label,
+            format!("-{}", item_amount(currency, b.early_bird_discount)),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1359,23 +1380,17 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn dialog_renders_booking_addons_addons_delta_and_pending_host_quote_form() {
+    /// The dialog's sample booking: 3 nights, one add-on, no early bird.
+    fn sample_booking(now: chrono::DateTime<chrono::Utc>) -> BookingResponse {
         use common::addon::BookingAddonSnapshot;
-        use common::models::{
-            BookingMetadataResponse, ChangeSettlementStatus, ReservationChangePricingSnapshot,
-        };
-        use topcoat::view::ViewExt;
-
-        let cx = &Cx::default();
-        let now = chrono::Utc::now();
+        use common::models::BookingMetadataResponse;
         let booking_id = Uuid::from_u128(100);
         let listing_id = Uuid::from_u128(101);
-        let chef_id = Uuid::from_u128(102);
         let date = NaiveDate::from_ymd_opt(2027, 4, 1).unwrap_or(NaiveDate::MIN);
         let date_to = NaiveDate::from_ymd_opt(2027, 4, 4).unwrap_or(NaiveDate::MIN);
-
-        let booking = BookingResponse {
+        BookingResponse {
+            early_bird_percent: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             id: booking_id,
             confirmation_code: "OP12345".into(),
             guest_id: Uuid::from_u128(103),
@@ -1426,7 +1441,58 @@ mod tests {
             listing_location: None,
             created_at: now,
             updated_at: now,
+        }
+    }
+
+    async fn dialog_html(booking: BookingResponse) -> String {
+        let cx = &Cx::default();
+        use topcoat::view::ViewExt;
+        let data = DialogData {
+            booking,
+            documents: Vec::new(),
+            pending_change: None,
+            listing_addons: Vec::new(),
+            show_quote: false,
+            status_options: vec!["confirmed"],
         };
+        match view! { dialog_view(data: data) }.first().await {
+            Ok(h) => h.render(cx),
+            Err(e) => panic!("render failed: {e}"),
+        }
+    }
+
+    /// #146: the dialog shows the early-bird row only with a discount.
+    #[tokio::test]
+    async fn early_bird_admin_views_detail_row() {
+        let now = chrono::Utc::now();
+        let plain = dialog_html(sample_booking(now)).await;
+        assert!(!plain.contains("detail-early-bird"), "{plain}");
+
+        let early = BookingResponse {
+            early_bird_percent: Some(Decimal::new(125, 1)),
+            early_bird_discount: Decimal::new(7500, 2),
+            ..sample_booking(now)
+        };
+        let out = dialog_html(early).await;
+        assert!(out.contains("Early bird (12.5%)"), "{out}");
+        assert!(out.contains(r#"id="detail-early-bird""#), "{out}");
+        assert!(out.contains("75.00"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn dialog_renders_booking_addons_addons_delta_and_pending_host_quote_form() {
+        use common::models::{ChangeSettlementStatus, ReservationChangePricingSnapshot};
+        use topcoat::view::ViewExt;
+
+        let cx = &Cx::default();
+        let now = chrono::Utc::now();
+        let booking_id = Uuid::from_u128(100);
+        let listing_id = Uuid::from_u128(101);
+        let chef_id = Uuid::from_u128(102);
+        let date = NaiveDate::from_ymd_opt(2027, 4, 1).unwrap_or(NaiveDate::MIN);
+        let date_to = NaiveDate::from_ymd_opt(2027, 4, 4).unwrap_or(NaiveDate::MIN);
+
+        let booking = sample_booking(now);
         let listing_addons = vec![ListingAddonDto {
             id: chef_id,
             listing_id,
@@ -1470,6 +1536,8 @@ mod tests {
             proposed_net_payout: Decimal::new(63000, 2),
             host_payout_delta: Decimal::ZERO,
             pricing_snapshot: ReservationChangePricingSnapshot {
+                early_bird: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 daily_rate: Decimal::new(20000, 2),
                 total_days: 3,
                 extra_guests: 0,

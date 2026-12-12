@@ -4,6 +4,7 @@ use super::authz_tests::{booking_request, listing, settings, tax_settings, user}
 use super::stay_pricing_pin_tests::test_db;
 use actix_web::{App, test, web};
 use db_core::models::UserRole;
+use rust_decimal_macros::dec;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -1198,4 +1199,93 @@ async fn request_api_host_per_line_quoting_partial_decline_and_conversion() {
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].addons_subtotal, dec!(405.00));
     assert_eq!(history[0].addons_snapshot.0.len(), 2);
+}
+
+async fn lead_time_rule(pool: &PgPool, villa: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO listing_early_bird_rule (listing_id, kind, percent, lead_days)
+         VALUES ($1, 'lead_time', 10, 30) RETURNING id",
+    )
+    .bind(villa)
+    .fetch_one(pool)
+    .await
+    .expect("rule")
+}
+
+async fn held(pool: &PgPool, booking: &serde_json::Value) -> db_core::models::Booking {
+    let id: Uuid = booking["id"].as_str().expect("id").parse().expect("uuid");
+    db_core::booking::get_booking_by_id(pool, id)
+        .await
+        .expect("booking")
+}
+
+#[tokio::test]
+async fn request_api_early_bird_matched_at_submission_survives_the_rule_being_deleted() {
+    let test_db = test_db();
+    let pool = test_db.get_pool().await;
+    let (villa, host) = request_listing(&pool).await;
+    let rule = lead_time_rule(&pool, villa).await;
+    let guest = user(&pool, UserRole::Booker).await;
+    let app = app!(pool);
+    let id = submit(&app, guest, villa, "2030-08-01", "2030-08-04").await;
+
+    sqlx::query("UPDATE listing_early_bird_rule SET deleted_at = NOW() WHERE id = $1")
+        .bind(rule)
+        .execute(&pool)
+        .await
+        .expect("delete rule");
+    assert_eq!(
+        act(&app, host, &id, "accept", serde_json::json!({}))
+            .await
+            .0,
+        200
+    );
+    let (status, booking) = act(&app, guest, &id, "checkout", serde_json::json!({})).await;
+    assert_eq!(status, 201, "{booking}");
+
+    let held = held(&pool, &booking).await;
+    assert_eq!(held.early_bird_rule_id, Some(rule));
+    assert_eq!(held.early_bird_discount, dec!(60.00));
+    // 540 + 81 tax + 27 platform fee.
+    assert_eq!(held.total_price, dec!(648.00));
+}
+
+#[tokio::test]
+async fn request_api_a_host_custom_quote_has_no_early_bird() {
+    let test_db = test_db();
+    let pool = test_db.get_pool().await;
+    let (villa, host) = request_listing(&pool).await;
+    lead_time_rule(&pool, villa).await;
+    let guest = user(&pool, UserRole::Booker).await;
+    let app = app!(pool);
+    let id = submit(&app, guest, villa, "2030-08-01", "2030-08-04").await;
+
+    let (status, quoted) = act(
+        &app,
+        host,
+        &id,
+        "quote",
+        serde_json::json!({ "stay_price": "500.00", "terms": "Flat rate" }),
+    )
+    .await;
+    assert_eq!(status, 201, "{quoted}");
+    let quote_id = quoted["quote"]["id"]
+        .as_str()
+        .expect("quote id")
+        .to_string();
+    let (status, booking) = act(
+        &app,
+        guest,
+        &id,
+        "checkout",
+        serde_json::json!({ "quote_id": quote_id }),
+    )
+    .await;
+    assert_eq!(status, 201, "{booking}");
+
+    let held = held(&pool, &booking).await;
+    assert_eq!(held.early_bird_rule_id, None);
+    assert_eq!(held.early_bird_discount, dec!(0));
+    // 500 + 75 tax + 25 platform fee.
+    assert_eq!(held.total_price, dec!(600.00));
 }
