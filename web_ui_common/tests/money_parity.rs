@@ -362,8 +362,7 @@ async fn the_early_bird_row_is_ordered_hidden_at_zero_and_language_neutral() {
         digits.push(
             text_of(&out, "breakdown-early-bird")
                 .unwrap_or_default()
-                .chars()
-                .filter(char::is_ascii_digit)
+                .matches(|c: char| c.is_ascii_digit())
                 .collect::<String>(),
         );
     }

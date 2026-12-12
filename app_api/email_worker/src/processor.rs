@@ -112,7 +112,7 @@ pub fn load_template(filename: &str) -> String {
 /// booking without a code shows nothing extra.
 fn promo_table_row(code: &str, discount: &str, currency: &str) -> String {
     if code.is_empty() {
-        return String::new();
+        return String::default();
     }
     format!(
         r#"<tr style="border-bottom: 1px solid #f1f5f9;"><td style="padding: 8px 0;">Includes promo discount ({})</td><td style="padding: 8px 0; text-align: right;">-{} {}</td></tr>"#,
@@ -136,7 +136,7 @@ fn early_bird_label(payload: &serde_json::Value) -> String {
 fn early_bird_table_row(payload: &serde_json::Value) -> String {
     let discount = amt(payload, "early_bird_discount");
     if discount.is_empty() {
-        return String::new();
+        return String::default();
     }
     format!(
         r#"<tr style="border-bottom: 1px solid #f1f5f9;"><td style="padding: 8px 0;">{}</td><td style="padding: 8px 0; text-align: right;">-{} {}</td></tr>"#,
@@ -150,7 +150,7 @@ fn early_bird_table_row(payload: &serde_json::Value) -> String {
 fn early_bird_paragraph(payload: &serde_json::Value) -> String {
     let discount = amt(payload, "early_bird_discount");
     if discount.is_empty() {
-        return String::new();
+        return String::default();
     }
     format!(
         "<p>{}: -{} {}</p>",
@@ -163,7 +163,7 @@ fn early_bird_paragraph(payload: &serde_json::Value) -> String {
 /// A host's payout line. Empty with no figure, so no blank amount is shown.
 fn payout_paragraph(label: &str, amount: &str, currency: &str) -> String {
     if amount.is_empty() {
-        return String::new();
+        return String::default();
     }
     format!(
         r#"<p style="margin: 0;"><strong>{label}:</strong> {} {}</p>"#,
@@ -175,7 +175,7 @@ fn payout_paragraph(label: &str, amount: &str, currency: &str) -> String {
 /// The promo line for a simple email. Empty when there's no promo.
 fn promo_paragraph(code: &str, discount: &str, currency: &str) -> String {
     if code.is_empty() {
-        return String::new();
+        return String::default();
     }
     format!(
         "<p>Includes promo discount ({}): -{} {}</p>",

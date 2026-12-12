@@ -225,7 +225,7 @@ async fn a_gained_early_bird_that_breaks_a_promo_minimum_drops_the_promo() {
     assert_eq!(status, 200, "{q}");
     // 600 - 60 = 540 is under the 580 minimum.
     assert_eq!(early_birds(&q), (dec!(0), dec!(60.00)));
-    assert_eq!(q["pricing_snapshot"]["promo_retained"], false, "{q}");
+    assert!(q["pricing_snapshot"]["promo_retained"] == false, "{q}");
     assert_eq!(
         amount(&q["pricing_snapshot"]["promo_stay_discount"]),
         dec!(0)

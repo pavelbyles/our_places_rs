@@ -2149,8 +2149,8 @@ mod early_bird_notes_tests {
 
     /// Fluent isolates arguments with invisible marks; compare the words.
     fn clean(text: &str) -> String {
-        text.chars()
-            .filter(|c| !matches!(c, '\u{2068}' | '\u{2069}'))
+        text.replace(['\u{2068}', '\u{2069}'], "")
+            .chars()
             .map(|c| {
                 if c == '\u{a0}' || c == '\u{202f}' {
                     ' '
