@@ -1750,12 +1750,15 @@ jobs:
           if [ -n "$ADMIN_URL" ]; then
             gcloud run services update "listing-api-$SUFFIX" --region "${{ env.REGION }}" \
               --update-env-vars "ADMIN_BASE_URL=$ADMIN_URL" --quiet
-            gcloud run services update "user-api-$SUFFIX" --region "${{ env.REGION }}" \
-              --update-env-vars "ADMIN_BASE_URL=$ADMIN_URL" --quiet || echo "User API not deployed in this run."
             gcloud run jobs update "calendar-sync-$SUFFIX" --region "${{ env.REGION }}" \
               --update-env-vars "ADMIN_BASE_URL=$ADMIN_URL" --quiet || echo "Calendar sync job not deployed in this run."
           fi
-          if [ -n "$GUEST_URL" ]; then
+          USER_PORTAL_VARS=()
+          [ -n "$ADMIN_URL" ] && USER_PORTAL_VARS+=("ADMIN_BASE_URL=$ADMIN_URL")
+          [ -n "$GUEST_URL" ] && USER_PORTAL_VARS+=("GUEST_PORTAL_URL=$GUEST_URL")
+          if [ ${#USER_PORTAL_VARS[@]} -gt 0 ]; then
+            gcloud run services update "user-api-$SUFFIX" --region "${{ env.REGION }}" \
+              --update-env-vars "$(IFS=,; echo "${USER_PORTAL_VARS[*]}")" --quiet || echo "User API not deployed in this run."
             gcloud run services update "${{ env.SERVICE_PREFIX_WEB_UI_ADMIN }}-$SUFFIX" --region "${{ env.REGION }}" \
-              --update-env-vars "GUEST_PORTAL_URL=$GUEST_URL" --quiet || echo "Admin portal not deployed for this branch."
+              --update-env-vars "$(IFS=,; echo "${USER_PORTAL_VARS[*]}")" --quiet || echo "Admin portal not deployed for this branch."
           fi

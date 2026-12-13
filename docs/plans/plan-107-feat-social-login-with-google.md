@@ -260,7 +260,7 @@ Task 12 + Task 13 ──► Task 14 (Playwright mock OIDC E2E, cicd_full_stack.y
   - **Verification Command:** `SQLX_OFFLINE=true cargo test -p web_ui_admin --test oauth && (cd web_ui_admin && topcoat l10n check)`
   - **Dependencies:** Task 9, Task 10
 
-- [ ] **Task 14: Playwright Mock OIDC E2E, CI/CD Workflow, Docs Sync & Full Workspace Sanity Gate**
+- [x] **Task 14: Playwright Mock OIDC E2E, CI/CD Workflow, Docs Sync & Full Workspace Sanity Gate**
   - **Scope:** M
   - **Description:** Build `playwright/e2e/setup/oidc-fixture-server.ts` (using `node:crypto`, mirroring `ical-fixture-server.ts`) and wire `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_OAUTH_AUTH_URL`, `GOOGLE_OAUTH_TOKEN_URL`, `GOOGLE_JWKS_URL`, and `ADMIN_BASE_URL` into `playwright/e2e/setup/global-setup.ts`, `playwright/playwright.config.ts`, and `devenv.nix` (local-only). Create `playwright/e2e/guest-portal/oauth.spec.ts` covering guest `/en/` & `/es/` register/login, checkout `?redirect=...` continuity, interstitial confirm, profile link → `/reset-password` → unlink, admin `/login` + `/account` link/unlink, and strict CSP zero-violation assertions (`POST /auth/google/link`). Update `.github/workflows/cicd_full_stack.yml` (`configure-email-links` propagating `GUEST_PORTAL_URL` to `user-api` and `ADMIN_BASE_URL` to `web-ui-admin`, guarding missing peer portals). Update `docs/ENVIRONMENT.md` and `docs/ARCHITECTURE.md`, and run all `CONSTRAINTS.md` §2 workspace gates.
   - **Files Touched:**

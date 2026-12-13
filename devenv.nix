@@ -465,6 +465,13 @@
     test-e2e.exec = ''
       set -e
       [ -d "node_modules" ] || npm ci
+      export OIDC_FIXTURE_PORT="''${OIDC_FIXTURE_PORT:-18085}"
+      export GOOGLE_CLIENT_ID="''${GOOGLE_CLIENT_ID:-mock-google-client-id.apps.googleusercontent.com}"
+      export GOOGLE_CLIENT_SECRET="''${GOOGLE_CLIENT_SECRET:-mock-google-client-secret}"
+      export GOOGLE_OAUTH_AUTH_URL="''${GOOGLE_OAUTH_AUTH_URL:-http://127.0.0.1:$OIDC_FIXTURE_PORT/o/oauth2/v2/auth}"
+      export GOOGLE_OAUTH_TOKEN_URL="''${GOOGLE_OAUTH_TOKEN_URL:-http://127.0.0.1:$OIDC_FIXTURE_PORT/token}"
+      export GOOGLE_JWKS_URL="''${GOOGLE_JWKS_URL:-http://127.0.0.1:$OIDC_FIXTURE_PORT/.well-known/jwks.json}"
+      export ADMIN_BASE_URL="''${ADMIN_BASE_URL:-http://localhost:3012}"
       echo "Running Playwright E2E test suites..."
       npx playwright test --config=playwright/playwright.config.ts "$@"
     '';
@@ -472,6 +479,13 @@
     test-e2e-guest.exec = ''
       set -e
       [ -d "node_modules" ] || npm ci
+      export OIDC_FIXTURE_PORT="''${OIDC_FIXTURE_PORT:-18085}"
+      export GOOGLE_CLIENT_ID="''${GOOGLE_CLIENT_ID:-mock-google-client-id.apps.googleusercontent.com}"
+      export GOOGLE_CLIENT_SECRET="''${GOOGLE_CLIENT_SECRET:-mock-google-client-secret}"
+      export GOOGLE_OAUTH_AUTH_URL="''${GOOGLE_OAUTH_AUTH_URL:-http://127.0.0.1:$OIDC_FIXTURE_PORT/o/oauth2/v2/auth}"
+      export GOOGLE_OAUTH_TOKEN_URL="''${GOOGLE_OAUTH_TOKEN_URL:-http://127.0.0.1:$OIDC_FIXTURE_PORT/token}"
+      export GOOGLE_JWKS_URL="''${GOOGLE_JWKS_URL:-http://127.0.0.1:$OIDC_FIXTURE_PORT/.well-known/jwks.json}"
+      export ADMIN_BASE_URL="''${ADMIN_BASE_URL:-http://localhost:3012}"
       echo "Running Guest Portal Playwright E2E tests (Chromium & Firefox)..."
       npx playwright test --config=playwright/playwright.config.ts --project=guest-portal-chromium --project=guest-portal-firefox "$@"
     '';
@@ -479,6 +493,13 @@
     test-e2e-admin.exec = ''
       set -e
       [ -d "node_modules" ] || npm ci
+      export OIDC_FIXTURE_PORT="''${OIDC_FIXTURE_PORT:-18085}"
+      export GOOGLE_CLIENT_ID="''${GOOGLE_CLIENT_ID:-mock-google-client-id.apps.googleusercontent.com}"
+      export GOOGLE_CLIENT_SECRET="''${GOOGLE_CLIENT_SECRET:-mock-google-client-secret}"
+      export GOOGLE_OAUTH_AUTH_URL="''${GOOGLE_OAUTH_AUTH_URL:-http://127.0.0.1:$OIDC_FIXTURE_PORT/o/oauth2/v2/auth}"
+      export GOOGLE_OAUTH_TOKEN_URL="''${GOOGLE_OAUTH_TOKEN_URL:-http://127.0.0.1:$OIDC_FIXTURE_PORT/token}"
+      export GOOGLE_JWKS_URL="''${GOOGLE_JWKS_URL:-http://127.0.0.1:$OIDC_FIXTURE_PORT/.well-known/jwks.json}"
+      export ADMIN_BASE_URL="''${ADMIN_BASE_URL:-http://localhost:3012}"
       echo "Running Admin Portal Playwright E2E tests (Chromium & Firefox)..."
       npx playwright test --config=playwright/playwright.config.ts --project=admin-portal-chromium --project=admin-portal-firefox "$@"
     '';
@@ -493,6 +514,13 @@
     test-e2e-chromium.exec = ''
       set -e
       [ -d "node_modules" ] || npm ci
+      export OIDC_FIXTURE_PORT="''${OIDC_FIXTURE_PORT:-18085}"
+      export GOOGLE_CLIENT_ID="''${GOOGLE_CLIENT_ID:-mock-google-client-id.apps.googleusercontent.com}"
+      export GOOGLE_CLIENT_SECRET="''${GOOGLE_CLIENT_SECRET:-mock-google-client-secret}"
+      export GOOGLE_OAUTH_AUTH_URL="''${GOOGLE_OAUTH_AUTH_URL:-http://127.0.0.1:$OIDC_FIXTURE_PORT/o/oauth2/v2/auth}"
+      export GOOGLE_OAUTH_TOKEN_URL="''${GOOGLE_OAUTH_TOKEN_URL:-http://127.0.0.1:$OIDC_FIXTURE_PORT/token}"
+      export GOOGLE_JWKS_URL="''${GOOGLE_JWKS_URL:-http://127.0.0.1:$OIDC_FIXTURE_PORT/.well-known/jwks.json}"
+      export ADMIN_BASE_URL="''${ADMIN_BASE_URL:-http://localhost:3012}"
       echo "Running Playwright E2E tests (Chromium only across Guest & Admin)..."
       npx playwright test --config=playwright/playwright.config.ts --project=guest-portal-chromium --project=admin-portal-chromium "$@"
     '';
