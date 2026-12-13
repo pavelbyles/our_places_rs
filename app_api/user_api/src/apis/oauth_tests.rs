@@ -881,3 +881,435 @@ async fn oauth_link_confirm_happy_idempotent_and_error_paths() -> TestResult {
 
     Ok(())
 }
+
+#[actix_web::test]
+async fn oauth_me_identities_link_unlink_conflicts_and_race() -> TestResult {
+    let (_tdb, pool, server, rsa_key, svc) = setup_oauth_test().await?;
+    let hash = tokio::task::spawn_blocking(|| bcrypt::hash("UserPass123!", 4)).await??;
+
+    let pw_user = seed_user(
+        &pool,
+        "me.pw@example.com",
+        &hash,
+        true,
+        true,
+        vec![UserRole::Booker],
+    )
+    .await?;
+    let second_user = seed_user(
+        &pool,
+        "me.second@example.com",
+        &hash,
+        true,
+        true,
+        vec![UserRole::Booker],
+    )
+    .await?;
+    let locked_user = seed_user(
+        &pool,
+        "me.locked@example.com",
+        &locked_password_sentinel(),
+        true,
+        true,
+        vec![UserRole::Booker],
+    )
+    .await?;
+    let inactive_user = seed_user(
+        &pool,
+        "me.inactive@example.com",
+        &hash,
+        false,
+        true,
+        vec![UserRole::Booker],
+    )
+    .await?;
+
+    let mut tx = pool.begin().await?;
+    db_core::user_identity::link_identity_conn(
+        &mut tx,
+        locked_user,
+        OAuthProvider::Google,
+        "sub-locked-me",
+        Some("me.locked@example.com"),
+    )
+    .await?;
+    tx.commit().await?;
+
+    let svc_data = web::Data::new(svc);
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(get_test_settings()))
+            .app_data(svc_data)
+            .configure(configure_routes),
+    )
+    .await;
+
+    // 1. Missing Bearer token -> 401
+    let unauth_resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/users/me/identities")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(unauth_resp.status(), 401);
+
+    // 2. Inactive user -> 401
+    let inactive_jwt = api_core::auth::generate_test_jwt(inactive_user);
+    let inactive_resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/users/me/identities")
+            .insert_header(("Authorization", format!("Bearer {inactive_jwt}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(inactive_resp.status(), 401);
+
+    // 3. Initial GET /me/identities for password user -> has_password = true, empty list
+    let pw_jwt = api_core::auth::generate_test_jwt(pw_user);
+    let list_resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/users/me/identities")
+            .insert_header(("Authorization", format!("Bearer {pw_jwt}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(list_resp.status(), 200);
+    let list_body: common::oauth::AccountIdentitiesResponse = test::read_body_json(list_resp).await;
+    assert!(list_body.has_password);
+    assert!(list_body.identities.is_empty());
+
+    // 4. Link Google with a completely different Google email -> 200 LinkedIdentitySummary
+    mount_google_id_token(
+        &server,
+        &rsa_key,
+        "sub-pw-linked",
+        "personal.gmail@gmail.com",
+        "nonce-me-1",
+        None,
+        None,
+    )
+    .await?;
+    let link_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/me/identities/google/link")
+            .insert_header(("Authorization", format!("Bearer {pw_jwt}")))
+            .set_json(json!({
+                "code": "c-me-1",
+                "code_verifier": "v-me-1",
+                "nonce": "nonce-me-1",
+                "portal": "guest"
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(link_resp.status(), 200);
+    let linked_summary: common::oauth::LinkedIdentitySummary =
+        test::read_body_json(link_resp).await;
+    assert_eq!(linked_summary.provider, OAuthProvider::Google);
+    assert_eq!(
+        linked_summary.provider_email.as_deref(),
+        Some("personal.gmail@gmail.com")
+    );
+
+    // 5. Second user attempting to link same Google subject -> 409 OAUTH_IDENTITY_ALREADY_LINKED
+    let second_jwt = api_core::auth::generate_test_jwt(second_user);
+    let conflict_id_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/me/identities/google/link")
+            .insert_header(("Authorization", format!("Bearer {second_jwt}")))
+            .set_json(json!({
+                "code": "c-me-1",
+                "code_verifier": "v-me-1",
+                "nonce": "nonce-me-1",
+                "portal": "guest"
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(conflict_id_resp.status(), 409);
+    let conflict_id_body: Value = test::read_body_json(conflict_id_resp).await;
+    assert_eq!(conflict_id_body["code"], OAUTH_IDENTITY_ALREADY_LINKED);
+
+    // 6. Same user attempting to link a different Google subject -> 409 OAUTH_PROVIDER_ALREADY_LINKED
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/jwks"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "keys": [rsa_key.jwk_json()] })),
+        )
+        .mount(&server)
+        .await;
+    mount_google_id_token(
+        &server,
+        &rsa_key,
+        "sub-other-google",
+        "other.gmail@gmail.com",
+        "nonce-me-2",
+        None,
+        None,
+    )
+    .await?;
+    let conflict_prov_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/me/identities/google/link")
+            .insert_header(("Authorization", format!("Bearer {pw_jwt}")))
+            .set_json(json!({
+                "code": "c-me-2",
+                "code_verifier": "v-me-2",
+                "nonce": "nonce-me-2",
+                "portal": "guest"
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(conflict_prov_resp.status(), 409);
+    let conflict_prov_body: Value = test::read_body_json(conflict_prov_resp).await;
+    assert_eq!(conflict_prov_body["code"], OAUTH_PROVIDER_ALREADY_LINKED);
+
+    // 7. DELETE /me/identities validation & errors: 400 unsupported, 404 unlinked, 409 last auth
+    let bad_prov = test::call_service(
+        &app,
+        test::TestRequest::delete()
+            .uri("/api/v1/users/me/identities/github")
+            .insert_header(("Authorization", format!("Bearer {pw_jwt}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(bad_prov.status(), 400);
+
+    let not_linked = test::call_service(
+        &app,
+        test::TestRequest::delete()
+            .uri("/api/v1/users/me/identities/google")
+            .insert_header(("Authorization", format!("Bearer {second_jwt}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(not_linked.status(), 404);
+
+    let locked_jwt = api_core::auth::generate_test_jwt(locked_user);
+    let last_auth = test::call_service(
+        &app,
+        test::TestRequest::delete()
+            .uri("/api/v1/users/me/identities/google")
+            .insert_header(("Authorization", format!("Bearer {locked_jwt}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(last_auth.status(), 409);
+    let last_auth_body: Value = test::read_body_json(last_auth).await;
+    assert_eq!(
+        last_auth_body["code"],
+        common::oauth::CANNOT_UNLINK_LAST_AUTH_METHOD
+    );
+
+    // 8. Concurrent DELETE race on pw_user: exactly one 200 and one 404 (never 500)
+    let del1 = test::TestRequest::delete()
+        .uri("/api/v1/users/me/identities/google")
+        .insert_header(("Authorization", format!("Bearer {pw_jwt}")))
+        .to_request();
+    let del2 = test::TestRequest::delete()
+        .uri("/api/v1/users/me/identities/google")
+        .insert_header(("Authorization", format!("Bearer {pw_jwt}")))
+        .to_request();
+    let (r1, r2) = tokio::join!(
+        test::call_service(&app, del1),
+        test::call_service(&app, del2)
+    );
+    let mut statuses = [r1.status().as_u16(), r2.status().as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 404]);
+
+    Ok(())
+}
+
+#[actix_web::test]
+async fn oauth_me_password_setup_portal_links_and_locked_legacy_401() -> TestResult {
+    let (_tdb, pool, _server, _rsa_key, svc) = setup_oauth_test().await?;
+    let locked_guest = seed_user(
+        &pool,
+        "setup.guest@example.com",
+        &locked_password_sentinel(),
+        true,
+        true,
+        vec![UserRole::Booker],
+    )
+    .await?;
+    let mut tx = pool.begin().await?;
+    db_core::user_identity::link_identity_conn(
+        &mut tx,
+        locked_guest,
+        OAuthProvider::Google,
+        "sub-setup-guest",
+        Some("setup.guest@example.com"),
+    )
+    .await?;
+    tx.commit().await?;
+
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(get_test_settings()))
+            .app_data(web::Data::new(svc))
+            .configure(configure_routes),
+    )
+    .await;
+
+    // 1. Legacy password-gated endpoints return 401 for !locked! users
+    for (uri, payload) in [
+        (
+            "/api/v1/users/login",
+            json!({ "email": "setup.guest@example.com", "password": "anything" }),
+        ),
+        (
+            "/api/v1/users/profile/email",
+            json!({
+                "email": "setup.guest@example.com",
+                "current_password": "!locked!",
+                "new_email": "new@example.com"
+            }),
+        ),
+        (
+            "/api/v1/users/profile/deactivate",
+            json!({ "email": "setup.guest@example.com", "current_password": "!locked!" }),
+        ),
+        (
+            "/api/v1/users/profile/password/request",
+            json!({ "email": "setup.guest@example.com", "current_password": "!locked!" }),
+        ),
+    ] {
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri(uri)
+                .set_json(payload)
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status(), 401, "expected 401 for !locked! on {uri}");
+    }
+
+    // 2. POST /me/password-setup for guest -> 202 and outbox URL points to guest base URL
+    let guest_jwt = api_core::auth::generate_test_jwt(locked_guest);
+    let setup_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/me/password-setup")
+            .insert_header(("Authorization", format!("Bearer {guest_jwt}")))
+            .set_json(json!({ "portal": "guest" }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(setup_resp.status(), 202);
+
+    let outbox_payloads = sqlx::query_scalar::<_, Value>(
+        "SELECT payload FROM email_outbox WHERE recipient_email = 'setup.guest@example.com' ORDER BY created_at DESC",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(outbox_payloads.len(), 1);
+    let guest_url = outbox_payloads[0]["reset_url"]
+        .as_str()
+        .ok_or("missing reset_url")?;
+    assert!(
+        guest_url.starts_with("https://guest.example.com/reset-password?token="),
+        "unexpected guest reset_url: {guest_url}"
+    );
+
+    // Immediate throttle returns 202 without queueing a second email
+    let throttled_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/me/password-setup")
+            .insert_header(("Authorization", format!("Bearer {guest_jwt}")))
+            .set_json(json!({ "portal": "guest" }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(throttled_resp.status(), 202);
+    let count_after = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM email_outbox WHERE recipient_email = 'setup.guest@example.com'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count_after, 1);
+
+    // 3. Public password-reset/request with portal: admin builds ADMIN_BASE_URL link
+    let admin_user = seed_user(
+        &pool,
+        "setup.admin@example.com",
+        &locked_password_sentinel(),
+        true,
+        true,
+        vec![UserRole::Host],
+    )
+    .await?;
+    let _ = admin_user;
+    let admin_reset_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/password-reset/request")
+            .set_json(json!({ "email": "setup.admin@example.com", "portal": "admin" }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(admin_reset_resp.status(), 202);
+    let admin_outbox = sqlx::query_scalar::<_, Value>(
+        "SELECT payload FROM email_outbox WHERE recipient_email = 'setup.admin@example.com' ORDER BY created_at DESC",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let admin_url = admin_outbox["reset_url"]
+        .as_str()
+        .ok_or("missing admin reset_url")?;
+    assert!(
+        admin_url.starts_with("https://admin.example.com/reset-password?token="),
+        "unexpected admin reset_url: {admin_url}"
+    );
+
+    // 4. Redeem setup token -> has_password becomes true and unlink succeeds
+    let raw_token = guest_url
+        .split("token=")
+        .nth(1)
+        .ok_or("missing token query param")?;
+    let confirm_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/password-reset/confirm")
+            .set_json(json!({ "token": raw_token, "new_password": "NewStrongPassword1!" }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(confirm_resp.status(), 200);
+
+    let me_after = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/users/me/identities")
+            .insert_header(("Authorization", format!("Bearer {guest_jwt}")))
+            .to_request(),
+    )
+    .await;
+    let ident_after: common::oauth::AccountIdentitiesResponse =
+        test::read_body_json(me_after).await;
+    assert!(ident_after.has_password);
+
+    let unlink_after = test::call_service(
+        &app,
+        test::TestRequest::delete()
+            .uri("/api/v1/users/me/identities/google")
+            .insert_header(("Authorization", format!("Bearer {guest_jwt}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(unlink_after.status(), 200);
+
+    Ok(())
+}

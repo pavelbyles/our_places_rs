@@ -9,12 +9,15 @@ use actix_web::{HttpRequest, Responder, web};
 use api_core::error::ApiError;
 use api_core::response::{Payload, respond};
 use chrono::Utc;
+use common::oauth::PortalTarget;
 use db_core::action_token::ActionTokenPurpose;
-use db_core::models::UserRole;
+use db_core::models::{User, UserRole};
 use rand::distr::{Alphanumeric, SampleString};
 use sqlx::PgPool;
 use tracing::Instrument;
 use validator::Validate;
+
+use crate::oauth::{GoogleOAuthConfig, GoogleOAuthService};
 
 static ADMIN_BASE_URL_ENV: &str = "ADMIN_BASE_URL";
 
@@ -296,6 +299,73 @@ pub(super) async fn deactivate_account(
     ))
 }
 
+/// Throttled (`60s`) transactional issuance and post-commit email dispatch of a single-use
+/// password reset / initial password setup link targeting `base_url`.
+pub(super) async fn issue_and_publish_password_reset_email(
+    pool: &PgPool,
+    user: &User,
+    base_url: &str,
+) -> Result<(), ApiError> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Database(db_core::error::DbError::Sqlx(e)))?;
+
+    if db_core::action_token::has_recent_password_reset_conn(&mut tx, user.id, 60)
+        .await
+        .map_err(ApiError::Database)?
+    {
+        let _ = tx.rollback().await;
+        return Ok(());
+    }
+
+    let expires_at = Utc::now() + ActionTokenPurpose::PasswordReset.default_ttl();
+    let raw_token = db_core::action_token::issue_action_token_conn(
+        &mut tx,
+        user.id,
+        ActionTokenPurpose::PasswordReset,
+        expires_at,
+    )
+    .await
+    .map_err(ApiError::Database)?;
+
+    let reset_url = format!("{base_url}/reset-password?token={raw_token}");
+    let outbox_payload = serde_json::to_value(common::email::PasswordResetLinkEmailPayload {
+        first_name: user.first_name.clone(),
+        reset_url,
+        expires_minutes: 30,
+    })
+    .map_err(|_| ApiError::Internal)?;
+    let outbox = db_core::email_outbox::insert_email_outbox_conn(
+        &mut tx,
+        &user.email,
+        "Reset your Our Places password",
+        common::email::EmailTemplate::PasswordResetLink.as_str(),
+        &outbox_payload,
+        3,
+    )
+    .await
+    .map_err(ApiError::Database)?;
+
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Database(db_core::error::DbError::Sqlx(e)))?;
+
+    let email_id = outbox.id;
+    let user_id = user.id;
+    tokio::spawn(
+        async move {
+            let publisher = api_core::email_publisher::EmailPublisher::from_env();
+            if let Err(e) = publisher.publish_email_event(email_id).await {
+                tracing::error!(%email_id, %user_id, error = ?e, "failed to publish password reset email event");
+            }
+        }
+        .instrument(tracing::Span::current()),
+    );
+
+    Ok(())
+}
+
 /// Public endpoint requesting a single-use password-reset link.
 /// Always returns `202 Accepted` regardless of whether an active account exists.
 #[tracing::instrument(skip_all)]
@@ -307,16 +377,30 @@ pub(super) async fn deactivate_account(
     responses(
         (status = 202, description = "Reset request accepted", body = ActionStatusResponse),
         (status = 400, description = "Validation error"),
-        (status = 500, description = "Internal server error")
+        (status = 500, description = "Internal server error"),
+        (status = 503, description = "Target portal base URL unavailable in cloud")
     )
 )]
 pub(super) async fn request_password_reset(
     req: HttpRequest,
     pool: web::Data<PgPool>,
+    oauth_service: Option<web::Data<GoogleOAuthService>>,
     req_data: web::Json<PasswordResetRequest>,
 ) -> Result<impl Responder, ApiError> {
     let payload = req_data.into_inner();
     payload.validate()?;
+
+    let target_portal = payload.portal.unwrap_or(PortalTarget::Admin);
+    let base_url = match oauth_service.as_ref() {
+        Some(svc) => svc.portal_base_url(target_portal)?.to_string(),
+        None => GoogleOAuthConfig::from_process_env()
+            .map_err(|err| {
+                tracing::error!(error = %err, "invalid OAuth portal config during password reset");
+                ApiError::Internal
+            })?
+            .portal_base_url(target_portal)?
+            .to_string(),
+    };
 
     let normalized_email = payload.email.trim().to_lowercase();
     if let Some(user) =
@@ -324,69 +408,7 @@ pub(super) async fn request_password_reset(
             .await
             .map_err(ApiError::Database)?
     {
-        let mut tx = pool
-            .begin()
-            .await
-            .map_err(|e| ApiError::Database(db_core::error::DbError::Sqlx(e)))?;
-
-        if db_core::action_token::has_recent_password_reset_conn(&mut tx, user.id, 60)
-            .await
-            .map_err(ApiError::Database)?
-        {
-            let _ = tx.rollback().await;
-            return Ok(respond(
-                &req,
-                Payload::Item(ActionStatusResponse {
-                    status: "accepted".to_string(),
-                }),
-                |_: Vec<ActionStatusResponse>| (),
-                actix_web::http::StatusCode::ACCEPTED,
-            ));
-        }
-
-        let expires_at = Utc::now() + ActionTokenPurpose::PasswordReset.default_ttl();
-        let raw_token = db_core::action_token::issue_action_token_conn(
-            &mut tx,
-            user.id,
-            ActionTokenPurpose::PasswordReset,
-            expires_at,
-        )
-        .await
-        .map_err(ApiError::Database)?;
-
-        let reset_url = format!("{}/reset-password?token={raw_token}", admin_base_url());
-        let outbox_payload = serde_json::to_value(common::email::PasswordResetLinkEmailPayload {
-            first_name: user.first_name,
-            reset_url,
-            expires_minutes: 30,
-        })
-        .map_err(|_| ApiError::Internal)?;
-        let outbox = db_core::email_outbox::insert_email_outbox_conn(
-            &mut tx,
-            &user.email,
-            "Reset your Our Places password",
-            common::email::EmailTemplate::PasswordResetLink.as_str(),
-            &outbox_payload,
-            3,
-        )
-        .await
-        .map_err(ApiError::Database)?;
-
-        tx.commit()
-            .await
-            .map_err(|e| ApiError::Database(db_core::error::DbError::Sqlx(e)))?;
-
-        let email_id = outbox.id;
-        let user_id = user.id;
-        tokio::spawn(
-            async move {
-                let publisher = api_core::email_publisher::EmailPublisher::from_env();
-                if let Err(e) = publisher.publish_email_event(email_id).await {
-                    tracing::error!(%email_id, %user_id, error = ?e, "failed to publish password reset email event");
-                }
-            }
-            .instrument(tracing::Span::current()),
-        );
+        issue_and_publish_password_reset_email(pool.get_ref(), &user, &base_url).await?;
     }
 
     Ok(respond(

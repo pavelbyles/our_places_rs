@@ -156,7 +156,7 @@ Task 12 + Task 13 ──► Task 14 (Playwright mock OIDC E2E, cicd_full_stack.y
   - **Verification Command:** `devenv shell -- cargo test -p user_api oauth_link_confirm`
   - **Dependencies:** Task 5, Task 6
 
-- [ ] **Task 8: `/api/v1/users/me/*` Identities & Portal-Aware Password Setup (`user_api`)**
+- [x] **Task 8: `/api/v1/users/me/*` Identities & Portal-Aware Password Setup (`user_api`)**
   - **Scope:** M
   - **Description:** Nest `web::scope("/me").wrap(from_fn(api_core::auth::require_user))` inside `web::scope("/api/v1/users")` in `app_api/user_api/src/apis/mod.rs` with `GET /identities`, `POST /identities/google/link`, `DELETE /identities/{provider}`, and `POST /password-setup`. Verify `user.is_active && user.deleted_at.is_none()` on every `/me/*` handler. For `POST /me/identities/google/link`, complete Google HTTP calls before DB transaction, lock `"user" FOR UPDATE` with `from_sqlx_contended`, allow any Google email, and disambiguate `409` conflicts. Extend `account::request_password_reset` (`app_api/user_api/src/apis/account.rs`) and `POST /me/password-setup` to build `{GUEST_PORTAL_URL}/reset-password?token=...` vs `{ADMIN_BASE_URL}/reset-password?token=...` (returning `503 OAUTH_NOT_CONFIGURED` if target portal URL is missing in cloud; `has_recent_password_reset_conn` throttle returns `202 Accepted`; `EmailPublisher` spawns only after `tx.commit()`). Add P0/P1/concurrency (`tokio::join!` unlink) and `!locked!` legacy `401` tests to `oauth_tests.rs` and update `.sqlx/`.
   - **Files Touched:**

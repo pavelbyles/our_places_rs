@@ -222,6 +222,10 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             account::deactivate_account,
             oauth::google_exchange,
             oauth::google_link_confirm,
+            oauth::get_my_identities,
+            oauth::link_my_google_identity,
+            oauth::unlink_my_identity,
+            oauth::request_my_password_setup,
             sessions::create_session_handler,
             sessions::get_session_handler,
             sessions::delete_session_handler,
@@ -241,6 +245,10 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 common::oauth::OAuthExchangeRequest,
                 common::oauth::OAuthExchangeResponse,
                 common::oauth::OAuthLinkConfirmRequest,
+                common::oauth::OAuthProfileLinkRequest,
+                common::oauth::PasswordSetupRequest,
+                common::oauth::LinkedIdentitySummary,
+                common::oauth::AccountIdentitiesResponse,
                 common::oauth::OAuthProvider,
                 common::oauth::PortalTarget,
                 common::models::UserResponse
@@ -409,6 +417,24 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 web::post()
                     .to(oauth::google_link_confirm)
                     .wrap(from_fn(content_negotiation_middleware)),
+            )
+            .service(
+                web::scope("/me")
+                    .wrap(from_fn(api_core::auth::require_user))
+                    .wrap(from_fn(content_negotiation_middleware))
+                    .route("/identities", web::get().to(oauth::get_my_identities))
+                    .route(
+                        "/identities/google/link",
+                        web::post().to(oauth::link_my_google_identity),
+                    )
+                    .route(
+                        "/identities/{provider}",
+                        web::delete().to(oauth::unlink_my_identity),
+                    )
+                    .route(
+                        "/password-setup",
+                        web::post().to(oauth::request_my_password_setup),
+                    ),
             ),
     );
 

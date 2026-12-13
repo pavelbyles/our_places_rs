@@ -1,13 +1,15 @@
 //! OAuth 2.0 / OpenID Connect account resolution, linking, and identity management handlers.
 
 use actix_web::{HttpRequest, Responder, web};
+use api_core::auth::Claims;
 use api_core::error::ApiError;
 use api_core::response::{Payload, respond};
 use api_core::settings::Settings;
 use common::oauth::{
-    OAUTH_ACCOUNT_NOT_ELIGIBLE, OAUTH_ADMIN_ACCOUNT_REQUIRED, OAUTH_LINK_TOKEN_INVALID,
-    OAUTH_PROVIDER_ALREADY_LINKED, OAuthExchangeRequest, OAuthExchangeResponse,
-    OAuthLinkConfirmRequest, OAuthProvider, PortalTarget,
+    AccountIdentitiesResponse, LinkedIdentitySummary, OAUTH_ACCOUNT_NOT_ELIGIBLE,
+    OAUTH_ADMIN_ACCOUNT_REQUIRED, OAUTH_LINK_TOKEN_INVALID, OAUTH_PROVIDER_ALREADY_LINKED,
+    OAuthExchangeRequest, OAuthExchangeResponse, OAuthLinkConfirmRequest, OAuthProfileLinkRequest,
+    OAuthProvider, PasswordSetupRequest, PortalTarget,
 };
 use db_core::action_token::{is_password_pending, locked_password_sentinel};
 use db_core::error::DbError;
@@ -16,7 +18,10 @@ use db_core::user::lock_user_for_update;
 use db_core::user_identity::{
     ConvertUnverifiedBookerParams, convert_unverified_booker_to_oauth_conn, find_user_by_identity,
     link_identity_conn, link_identity_idempotent_conn, list_identities_for_user,
+    unlink_identity_checked,
 };
+
+use super::ActionStatusResponse;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use validator::Validate;
@@ -591,5 +596,245 @@ pub(super) async fn google_link_confirm(
         Payload::Item(map_user_to_common_response(locked)),
         |_: Vec<common::models::UserResponse>| (),
         actix_web::http::StatusCode::OK,
+    ))
+}
+
+const UNSUPPORTED_OAUTH_PROVIDER_CODE: &str = "UNSUPPORTED_OAUTH_PROVIDER";
+const USER_NOT_FOUND_CODE: &str = "USER_NOT_FOUND";
+
+async fn load_active_me_user(pool: &PgPool, user_id: Uuid) -> Result<User, ApiError> {
+    let user = match db_core::user::get_user_by_id(pool, user_id).await {
+        Ok(u) => u,
+        Err(DbError::Sqlx(sqlx::Error::RowNotFound)) => {
+            return Err(ApiError::OAuthNotFound {
+                code: USER_NOT_FOUND_CODE,
+                message: "Account not found.".to_string(),
+            });
+        }
+        Err(err) => return Err(ApiError::Database(err)),
+    };
+    ensure_user_active(&user)?;
+    Ok(user)
+}
+
+/// Lists external identities linked to the authenticated caller plus `has_password`.
+#[tracing::instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/api/v1/users/me/identities",
+    tag = "users",
+    responses(
+        (status = 200, description = "Linked identities and password status", body = AccountIdentitiesResponse),
+        (status = 401, description = "Unauthorized or disabled account"),
+        (status = 404, description = "User not found")
+    )
+)]
+pub(super) async fn get_my_identities(
+    req: HttpRequest,
+    pool: web::Data<PgPool>,
+    claims: Claims,
+) -> Result<impl Responder, ApiError> {
+    let user = load_active_me_user(pool.get_ref(), claims.sub).await?;
+    let rows = list_identities_for_user(pool.get_ref(), user.id)
+        .await
+        .map_err(ApiError::Database)?;
+
+    let identities: Vec<LinkedIdentitySummary> = rows
+        .into_iter()
+        .filter_map(|row| row.to_summary().ok())
+        .collect();
+    let has_password = !is_password_pending(&user.password_hash);
+
+    Ok(respond(
+        &req,
+        Payload::Item(AccountIdentitiesResponse {
+            has_password,
+            identities,
+        }),
+        |_: Vec<AccountIdentitiesResponse>| (),
+        actix_web::http::StatusCode::OK,
+    ))
+}
+
+/// Links a Google identity to the signed-in caller (`POST /api/v1/users/me/identities/google/link`).
+/// Any verified Google email is permitted because the user explicitly authorized the link while signed in.
+#[tracing::instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/api/v1/users/me/identities/google/link",
+    tag = "users",
+    request_body = OAuthProfileLinkRequest,
+    responses(
+        (status = 200, description = "Google identity linked", body = LinkedIdentitySummary),
+        (status = 400, description = "Invalid payload"),
+        (status = 401, description = "Unauthorized or invalid Google token"),
+        (status = 409, description = "Google account or provider already linked"),
+        (status = 502, description = "Google upstream error"),
+        (status = 503, description = "OAuth unavailable or database lock contention")
+    )
+)]
+pub(super) async fn link_my_google_identity(
+    req: HttpRequest,
+    pool: web::Data<PgPool>,
+    oauth_service: web::Data<GoogleOAuthService>,
+    claims: Claims,
+    body: web::Json<OAuthProfileLinkRequest>,
+) -> Result<impl Responder, ApiError> {
+    let payload = body.into_inner();
+    payload.validate()?;
+    let user_id = claims.sub;
+
+    // Verify active user without holding a pool connection across external HTTP calls.
+    let _ = load_active_me_user(pool.get_ref(), user_id).await?;
+
+    let google_claims = oauth_service
+        .exchange_and_verify(
+            &payload.code,
+            &payload.code_verifier,
+            &payload.nonce,
+            payload.portal,
+        )
+        .await?;
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|err| ApiError::Database(DbError::Sqlx(err)))?;
+    sqlx::query!("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| ApiError::Database(DbError::from_sqlx_contended(err, "me google link")))?;
+
+    let Some(locked) = lock_user_for_update(&mut tx, user_id)
+        .await
+        .map_err(ApiError::Database)?
+    else {
+        let _ = tx.rollback().await;
+        return Err(ApiError::OAuthNotFound {
+            code: USER_NOT_FOUND_CODE,
+            message: "Account not found.".to_string(),
+        });
+    };
+
+    if let Err(err) = ensure_user_active(&locked) {
+        let _ = tx.rollback().await;
+        return Err(err);
+    }
+
+    let linked = match link_identity_idempotent_conn(
+        &mut tx,
+        locked.id,
+        OAuthProvider::Google,
+        &google_claims.subject,
+        Some(&google_claims.email),
+    )
+    .await
+    {
+        Ok(row) => row,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return Err(ApiError::Database(err));
+        }
+    };
+
+    tx.commit()
+        .await
+        .map_err(|err| ApiError::Database(DbError::Sqlx(err)))?;
+
+    let summary = linked.to_summary().map_err(|_| ApiError::Internal)?;
+    Ok(respond(
+        &req,
+        Payload::Item(summary),
+        |_: Vec<LinkedIdentitySummary>| (),
+        actix_web::http::StatusCode::OK,
+    ))
+}
+
+/// Unlinks an external identity provider from the signed-in caller unless it is the last login method.
+#[tracing::instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/api/v1/users/me/identities/{provider}",
+    tag = "users",
+    params(
+        ("provider" = String, Path, description = "External OAuth provider identifier (e.g. 'google')")
+    ),
+    responses(
+        (status = 200, description = "Identity unlinked", body = ActionStatusResponse),
+        (status = 400, description = "Unsupported OAuth provider"),
+        (status = 401, description = "Unauthorized or disabled account"),
+        (status = 404, description = "Identity not linked"),
+        (status = 409, description = "Cannot unlink last login method"),
+        (status = 503, description = "Database lock contention")
+    )
+)]
+pub(super) async fn unlink_my_identity(
+    req: HttpRequest,
+    pool: web::Data<PgPool>,
+    claims: Claims,
+    provider_path: web::Path<String>,
+) -> Result<impl Responder, ApiError> {
+    let provider = provider_path
+        .into_inner()
+        .parse::<OAuthProvider>()
+        .map_err(|_| ApiError::OAuthBadRequest {
+            code: UNSUPPORTED_OAUTH_PROVIDER_CODE,
+            message: "Unsupported OAuth provider.".to_string(),
+        })?;
+
+    match unlink_identity_checked(pool.get_ref(), claims.sub, provider).await {
+        Ok(()) => Ok(respond(
+            &req,
+            Payload::Item(ActionStatusResponse {
+                status: "unlinked".to_string(),
+            }),
+            |_: Vec<ActionStatusResponse>| (),
+            actix_web::http::StatusCode::OK,
+        )),
+        Err(DbError::Sqlx(sqlx::Error::RowNotFound)) => Err(ApiError::OAuthNotFound {
+            code: USER_NOT_FOUND_CODE,
+            message: "Account not found.".to_string(),
+        }),
+        Err(DbError::OAuthAccountNotEligible) => Err(ApiError::OAuthUnauthorized {
+            code: OAUTH_ACCOUNT_NOT_ELIGIBLE,
+            message: "This account is inactive or disabled.".to_string(),
+        }),
+        Err(err) => Err(ApiError::Database(err)),
+    }
+}
+
+/// Issues a portal-aware single-use password setup/reset email link for the signed-in caller.
+#[tracing::instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/api/v1/users/me/password-setup",
+    tag = "users",
+    request_body = PasswordSetupRequest,
+    responses(
+        (status = 202, description = "Password setup email scheduled", body = ActionStatusResponse),
+        (status = 401, description = "Unauthorized or disabled account"),
+        (status = 503, description = "Target portal base URL unavailable in cloud")
+    )
+)]
+pub(super) async fn request_my_password_setup(
+    req: HttpRequest,
+    pool: web::Data<PgPool>,
+    oauth_service: web::Data<GoogleOAuthService>,
+    claims: Claims,
+    body: web::Json<PasswordSetupRequest>,
+) -> Result<impl Responder, ApiError> {
+    let payload = body.into_inner();
+    let user = load_active_me_user(pool.get_ref(), claims.sub).await?;
+    let base_url = oauth_service.portal_base_url(payload.portal)?;
+
+    super::account::issue_and_publish_password_reset_email(pool.get_ref(), &user, base_url).await?;
+
+    Ok(respond(
+        &req,
+        Payload::Item(ActionStatusResponse {
+            status: "accepted".to_string(),
+        }),
+        |_: Vec<ActionStatusResponse>| (),
+        actix_web::http::StatusCode::ACCEPTED,
     ))
 }
