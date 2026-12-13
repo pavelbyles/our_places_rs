@@ -31,6 +31,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Fail fast: no fallback signing secret, and rendering any page panics
     // without the asset bundle (topcoat-asset), so neither may be missing.
     let service_jwt = ServiceJwt::from_env()?;
+    let oauth_signer = web_client::oauth::OAuthCookieSigner::from_process_env()?;
+    let oauth_config = web_client::oauth::GoogleOAuthPortalConfig::from_process_env(
+        common::oauth::PortalTarget::Admin,
+    )?;
+    let oauth_csp_origin = oauth_config
+        .as_ref()
+        .and_then(web_client::oauth::GoogleOAuthPortalConfig::auth_origin);
     let assets = AssetBundle::load()?;
 
     let host = env::var(HOST_ENV).unwrap_or_else(|_| DEFAULT_HOST.to_string());
@@ -55,7 +62,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(PinLocale::new(SupportedLocale::En))
         .with(sessions)
         .with(TopcoatApiClient::from_env())
-        .with(service_jwt);
+        .with(service_jwt)
+        .with(oauth_signer)
+        .with(web_ui_admin::support::HstsEnabled(hsts));
+    let builder = match oauth_config {
+        Some(cfg) => builder.with(cfg),
+        None => builder,
+    };
     let builder = match map_config.clone() {
         Some(map) => builder.with(map),
         None => builder,
@@ -66,7 +79,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             SecurityHeaders::admin()
                 .with_hsts(hsts)
                 .with_storage_origin(common::gcs::emulator_endpoint())
-                .with_map_origin(map_config.as_ref()),
+                .with_map_origin(map_config.as_ref())
+                .with_google_oauth_origin(oauth_csp_origin),
         )
         .layer(web_ui_common::request_tracing::RequestTracing)
         .build();

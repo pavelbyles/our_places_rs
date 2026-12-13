@@ -241,7 +241,7 @@ Task 12 + Task 13 ──► Task 14 (Playwright mock OIDC E2E, cicd_full_stack.y
   - **Verification Command:** `SQLX_OFFLINE=true cargo test -p web_ui_guest --test oauth && SQLX_OFFLINE=true cargo test -p web_ui_guest l10n_tests && SQLX_OFFLINE=true cargo test -p web_ui_guest seo && (cd web_ui_guest && topcoat l10n check)`
   - **Dependencies:** Task 11
 
-- [ ] **Task 13: Admin OAuth Login/Callback, Interstitial & Minimal `/account` Page (`web_ui_admin`)**
+- [x] **Task 13: Admin OAuth Login/Callback, Interstitial & Minimal `/account` Page (`web_ui_admin`)**
   - **Scope:** M
   - **Description:** Wire `Option<GoogleOAuthPortalConfig>` and `SecurityHeaders::with_google_oauth_origin(...)` in `web_ui_admin/src/main.rs`. Add Google Sign-In button (`urlencode` on `redirect`) and closed `OAuthUiError` banner to `web_ui_admin/src/pages/auth.rs`. Create `web_ui_admin/src/pages/oauth.rs` (`GET /auth/google`, `POST /auth/google/link`, `GET /auth/google/callback`, `GET /auth/link-google`, `POST /auth/link-google`) enforcing `portal_role` + `start_admin_session`, redirecting profile-link success directly to `/account`. Create `web_ui_admin/src/pages/account.rs` (`#[page("/account")]`, `#[page(POST "/account/unlink/google")]`, `#[page(POST "/account/password-setup")]` guarded by `require_admin(cx)`), link it from `web_ui_common/src/shell_admin.rs`'s header next to the user summary / Sign out form, and permit `/account` in `web_ui_admin/src/support.rs::post_login_target` for `AdminRole::Staff` (`safe == "/account" || safe.starts_with("/account?") || safe.starts_with("/account#")`). Add admin integration tests (including HSTS missing `ADMIN_BASE_URL` disablement test) in `web_ui_admin/tests/oauth.rs`.
   - **Files Touched:**

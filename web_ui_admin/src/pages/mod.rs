@@ -1,3 +1,5 @@
+/// Signed-in account security & Connected Accounts page.
+pub mod account;
 /// Admin-managed global add-on service catalogue.
 pub mod addon_catalogue;
 /// Legacy path redirects.
@@ -24,6 +26,8 @@ pub mod listings;
 pub mod message_composer;
 /// Per-host pre-arrival message templates (#134).
 pub mod message_templates;
+/// Google OAuth sign-in, linking, callback, and interstitial confirmation.
+pub mod oauth;
 /// Forgot-password and single-use password setup/reset flows.
 pub mod password_reset;
 /// Payout ledger.
