@@ -80,6 +80,16 @@ fn is_https(cx: &Cx) -> bool {
             .is_some_and(|proto| proto.eq_ignore_ascii_case("https"))
 }
 
+/// Whether `ENABLE_HSTS` is enabled on this server, stored in Topcoat context so OAuth and session
+/// cookies share the exact same `Secure` policy (`hsts || is_https(cx)`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HstsEnabled(pub bool);
+
+/// Whether transient OAuth cookies should carry the `Secure` attribute.
+pub fn cookie_secure(cx: &Cx) -> bool {
+    try_context::<HstsEnabled>(cx).is_some_and(|h| h.0) || is_https(cx)
+}
+
 /// Remembers `code` as the display currency (the [`CURRENCY_COOKIE`]). Call
 /// only from handlers, before the response is written.
 pub fn remember_currency(cx: &Cx, code: &str) {
@@ -128,7 +138,11 @@ pub fn remember_offer_dismissed(cx: &Cx, preferred: SupportedLocale) {
 /// preference, or for an account without one, the language they signed in
 /// under, which is saved to the profile (spec 108 FR-10 backfill). `user` is
 /// the account that has just authenticated, so its ID is the guest's own.
-async fn sign_in_locale(cx: &Cx, user: &UserResponse) -> SupportedLocale {
+async fn sign_in_locale(
+    cx: &Cx,
+    user: &UserResponse,
+    fallback_locale: SupportedLocale,
+) -> SupportedLocale {
     let saved = user.preferred_locale.as_deref().and_then(|code| {
         code.parse::<SupportedLocale>()
             .inspect_err(|_| tracing::warn!(user_id = %user.id, code, "stored preferred_locale is not supported"))
@@ -137,9 +151,8 @@ async fn sign_in_locale(cx: &Cx, user: &UserResponse) -> SupportedLocale {
     match saved {
         Some(locale) => locale,
         None => {
-            let active = crate::l10n::active(cx);
-            save_profile_locale(cx, user.id, active).await;
-            active
+            save_profile_locale(cx, user.id, fallback_locale).await;
+            fallback_locale
         }
     }
 }
@@ -218,9 +231,19 @@ pub fn service_token(cx: &Cx, guest: &GuestSession) -> topcoat::Result<String> {
 /// Guest sessions last 7 days, refreshed on use (same as the legacy portal).
 const SESSION_TTL_SECONDS: i64 = 604_800;
 
-/// Signs `user` in: ends any existing session (fixation defence), starts a
-/// new one and stores it with `user_api` in the `guest` namespace.
+/// Signs `user` in using the current request locale when `preferred_locale` is unset.
 pub async fn start_guest_session(cx: &Cx, user: &UserResponse) -> Result<(), String> {
+    start_guest_session_with_locale(cx, user, crate::l10n::active(cx)).await
+}
+
+/// Signs `user` in: ends any existing session (fixation defence), starts a
+/// new one in the `guest` namespace, and backfills/remembers `fallback_locale`
+/// across unprefixed callbacks (e.g. `es` / `fr` from `op_oauth_state`).
+pub async fn start_guest_session_with_locale(
+    cx: &Cx,
+    user: &UserResponse,
+    fallback_locale: SupportedLocale,
+) -> Result<(), String> {
     let api = get_api_client(cx);
     if let Some(old) = topcoat::session::stop(cx).await.ok().flatten() {
         let _ = api.delete_session(&token_hash_to_hex(&old)).await;
@@ -254,7 +277,7 @@ pub async fn start_guest_session(cx: &Cx, user: &UserResponse) -> Result<(), Str
     {
         remember_currency(cx, &code);
     }
-    let locale = sign_in_locale(cx, user).await;
+    let locale = sign_in_locale(cx, user, fallback_locale).await;
     remember_locale(cx, locale);
     Ok(())
 }

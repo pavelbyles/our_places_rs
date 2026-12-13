@@ -10,7 +10,14 @@ use topcoat::{
 use crate::seo::titles;
 use web_client::{auth::token_hash_to_hex, get_api_client, redirect::safe_redirect};
 
-use crate::l10n::{path, t};
+use common::oauth::OAuthUiError;
+use topcoat::context::try_context;
+use web_client::oauth::{GoogleOAuthPortalConfig, safe_oauth_redirect};
+use web_ui_common::components::domain::google_sign_in_button::{
+    google_sign_in_button, oauth_error_text,
+};
+
+use crate::l10n::{active, path, t};
 use crate::support::start_guest_session;
 use common::query::urlencode;
 use web_ui_common::l10n::plain;
@@ -19,6 +26,8 @@ use web_ui_common::l10n::plain;
 struct LoginQuery {
     redirect: Option<String>,
     verified: Option<String>,
+    reset: Option<String>,
+    oauth_error: Option<String>,
 }
 
 /// Login form fields.
@@ -56,9 +65,23 @@ async fn login_form(
     redirect: String,
     error: Option<LoginError>,
     verified: bool,
+    reset: bool,
+    oauth_error: Option<OAuthUiError>,
 ) -> Result<impl View> {
     let field = "block text-xs font-semibold tracking-wide text-muted-foreground uppercase";
     let input = "mt-1 block h-11 w-full rounded-lg border border-border bg-card px-3 text-sm text-foreground";
+    let locale = active(cx).code();
+    let oauth_enabled = try_context::<GoogleOAuthPortalConfig>(cx).is_some();
+    let oauth_redirect = safe_oauth_redirect(
+        (!redirect.is_empty()).then_some(redirect.as_str()),
+        &path(cx, "/"),
+    );
+    let oauth_href = format!(
+        "/auth/google?locale={}&redirect={}", // l10n-allow: oauth route
+        urlencode(locale),
+        urlencode(&oauth_redirect),
+    );
+    let oauth_alert = oauth_error.map(|err| oauth_error_text(cx, err));
     Ok(view! {
         <div
             class="mx-auto w-full max-w-md space-y-6 rounded-[var(--radius-surface,16px)] border border-border bg-card p-8 text-card-foreground"
@@ -74,6 +97,20 @@ async fn login_form(
                 <p role="status" class="rounded-lg border border-border p-3 text-sm">
                     (t!(login_verified))
                 </p>
+            }
+            if reset {
+                <p role="status" class="rounded-lg border border-border p-3 text-sm">
+                    (t!(login_password_reset))
+                </p>
+            }
+            if let Some(msg) = oauth_alert {
+                <div
+                    id="oauth-login-error"
+                    role="alert"
+                    class="rounded-lg border border-destructive p-3 text-sm text-destructive"
+                >
+                    (msg)
+                </div>
             }
             if let Some(err) = error {
                 <div
@@ -118,6 +155,7 @@ async fn login_form(
                     (t!(login_submit))
                 </button>
             </form>
+            google_sign_in_button(href: oauth_href, enabled: oauth_enabled)
             <p class="text-center text-sm text-muted-foreground">
                 (t!(login_have_code)) " "
                 <a href=(path(cx, "/verify"))>(t!(login_verify_link))</a>
@@ -136,12 +174,16 @@ pub async fn login_page(cx: &Cx) -> Result<impl View> {
     let q = parse_query_params::<LoginQuery>(cx).unwrap_or_default();
     let redirect = q.redirect.unwrap_or_default();
     let verified = q.verified.is_some();
+    let reset = q.reset.is_some();
+    let oauth_error = q.oauth_error.as_deref().and_then(OAuthUiError::from_query);
     Ok(view! {
         login_form(
             email: String::new(),
             redirect: redirect,
             error: None,
-            verified: verified
+            verified: verified,
+            reset: reset,
+            oauth_error: oauth_error
         )
     })
 }
@@ -181,7 +223,14 @@ pub async fn login_submit(
     };
     let (email, redirect) = (form.email, form.redirect);
     Ok(view! {
-        login_form(email: email, redirect: redirect, error: error, verified: false)
+        login_form(
+            email: email,
+            redirect: redirect,
+            error: error,
+            verified: false,
+            reset: false,
+            oauth_error: None
+        )
     })
 }
 

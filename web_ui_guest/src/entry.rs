@@ -59,6 +59,9 @@ fn remembered(cookie: Option<&str>) -> Option<SupportedLocale> {
 /// first path segment is not a language tag. `/de/x` stays a 404 rather
 /// than becoming `/en/de/x`, and a form `POST` is never turned into a `GET`.
 pub fn is_redirectable(method: &topcoat::router::Method, path: &str) -> bool {
+    if path == "/auth/google" || path.starts_with("/auth/google/") {
+        return false;
+    }
     let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
     matches!(
         *method,

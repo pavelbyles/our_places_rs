@@ -28,6 +28,8 @@ pub mod listing_detail;
 pub mod listings;
 /// Guest–host messaging.
 pub mod messages;
+/// Google OAuth sign-in, linking, callback, and interstitial confirmation.
+pub mod oauth;
 /// Footer policy pages (draft placeholder text).
 pub mod policies;
 /// The guest's profile.

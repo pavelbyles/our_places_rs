@@ -1,17 +1,28 @@
 use common::models::{NewBookerProfile, NewUserRequest};
+use common::oauth::OAuthUiError;
 use common::query::urlencode;
 use serde::Deserialize;
 use topcoat::{
     Result,
-    context::Cx,
-    router::{content::Form, error::see_other, page},
+    context::{Cx, try_context},
+    router::{content::Form, error::see_other, page, parse_query_params},
     view::{View, component, view},
 };
 
 use crate::l10n::{active, path, t};
 use crate::seo::titles;
 use web_client::get_api_client;
+use web_client::oauth::{GoogleOAuthPortalConfig, safe_oauth_redirect};
+use web_ui_common::components::domain::google_sign_in_button::{
+    google_sign_in_button, oauth_error_text,
+};
 use web_ui_common::l10n::plain;
+
+#[derive(Deserialize, Default)]
+struct RegisterQuery {
+    redirect: Option<String>,
+    oauth_error: Option<String>,
+}
 
 /// Registration form fields.
 #[derive(Deserialize, Default, Clone)]
@@ -30,9 +41,27 @@ pub struct RegisterForm {
 const MIN_PASSWORD_LEN: usize = 8;
 
 #[component]
-async fn register_form(cx: &Cx, form: RegisterForm, error: Option<String>) -> Result<impl View> {
+async fn register_form(
+    cx: &Cx,
+    form: RegisterForm,
+    error: Option<String>,
+    redirect: String,
+    oauth_error: Option<OAuthUiError>,
+) -> Result<impl View> {
     let label = "block text-xs font-semibold tracking-wide text-muted-foreground uppercase";
     let input = "mt-1 block h-11 w-full rounded-lg border border-border bg-card px-3 text-sm text-foreground";
+    let locale = active(cx).code();
+    let oauth_enabled = try_context::<GoogleOAuthPortalConfig>(cx).is_some();
+    let oauth_redirect = safe_oauth_redirect(
+        (!redirect.is_empty()).then_some(redirect.as_str()),
+        &path(cx, "/"),
+    );
+    let oauth_href = format!(
+        "/auth/google?locale={}&redirect={}", // l10n-allow: oauth route
+        urlencode(locale),
+        urlencode(&oauth_redirect),
+    );
+    let oauth_alert = oauth_error.map(|err| oauth_error_text(cx, err));
     Ok(view! {
         <div
             class="mx-auto w-full max-w-md space-y-6 rounded-[var(--radius-surface,16px)] border border-border bg-card p-8 text-card-foreground"
@@ -44,6 +73,15 @@ async fn register_form(cx: &Cx, form: RegisterForm, error: Option<String>) -> Re
                     (t!(register_lede))
                 </p>
             </div>
+            if let Some(msg) = oauth_alert {
+                <div
+                    id="oauth-register-error"
+                    role="alert"
+                    class="rounded-lg border border-destructive p-3 text-sm text-destructive"
+                >
+                    (msg)
+                </div>
+            }
             if let Some(error) = error {
                 <div
                     id="reg-error"
@@ -110,6 +148,7 @@ async fn register_form(cx: &Cx, form: RegisterForm, error: Option<String>) -> Re
                     (t!(register_submit))
                 </button>
             </form>
+            google_sign_in_button(href: oauth_href, enabled: oauth_enabled)
             <p class="text-center text-sm text-muted-foreground">
                 (t!(register_have_account)) " "
                 <a href=(path(cx, "/login"))>(t!(login_submit))</a>
@@ -121,7 +160,17 @@ async fn register_form(cx: &Cx, form: RegisterForm, error: Option<String>) -> Re
 /// The guest registration page.
 #[page("/{locale}/register", with(titles::metadata(titles::REGISTER)))]
 pub async fn register_page(cx: &Cx) -> Result<impl View> {
-    Ok(view! { register_form(form: RegisterForm::default(), error: None) })
+    let q = parse_query_params::<RegisterQuery>(cx).unwrap_or_default();
+    let redirect = q.redirect.unwrap_or_default();
+    let oauth_error = q.oauth_error.as_deref().and_then(OAuthUiError::from_query);
+    Ok(view! {
+        register_form(
+            form: RegisterForm::default(),
+            error: None,
+            redirect: redirect,
+            oauth_error: oauth_error
+        )
+    })
 }
 
 /// Creates a booker account through `user_api` (server-side; the legacy page
@@ -180,5 +229,12 @@ pub async fn register_submit(
         password: String::new(),
         ..form
     };
-    Ok(view! { register_form(form: form, error: error) })
+    Ok(view! {
+        register_form(
+            form: form,
+            error: error,
+            redirect: String::new(),
+            oauth_error: None
+        )
+    })
 }

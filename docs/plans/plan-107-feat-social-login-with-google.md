@@ -203,7 +203,7 @@ Task 12 + Task 13 ──► Task 14 (Playwright mock OIDC E2E, cicd_full_stack.y
   - **Verification Command:** `SQLX_OFFLINE=true cargo test -p web_ui_common oauth`
   - **Dependencies:** Task 9
 
-- [ ] **Task 11: Guest OAuth Login/Register/Callback, Interstitial & `EntryRedirect` (`web_ui_guest`)**
+- [x] **Task 11: Guest OAuth Login/Register/Callback, Interstitial & `EntryRedirect` (`web_ui_guest`)**
   - **Scope:** M
   - **Description:** Wire `Option<GoogleOAuthPortalConfig>` and `SecurityHeaders::with_google_oauth_origin(...)` in `web_ui_guest/src/main.rs`. Update `web_ui_guest/src/entry.rs` to exclude `/auth/google` from `EntryRedirect::is_redirectable` so unconfigured `/auth/google*` routes return a direct `StatusCode::NOT_FOUND` (never `302 /en/auth/google*`). Add `start_guest_session_with_locale(cx, &user, oauth_locale)` in `web_ui_guest/src/support.rs` preserving `es`/`fr` across unprefixed callbacks. Create `web_ui_guest/src/pages/oauth.rs` (`GET /auth/google`, `POST /auth/google/link`, `GET /auth/google/callback`, `GET`/`POST /{locale}/auth/link-google`) with unconditional `op_oauth_state` removal (matching `Path` & `Secure = hsts || is_https(cx)`), closed `OAuthUiError` mapping, tight `Path=/{locale}/auth/link-google` `op_oauth_link` verification (claim-sourced email on `GET`, `safe_oauth_redirect` + terminal error on `POST`), and checkout `redirect` percent-encoding via `common::query::urlencode`. Update `web_ui_guest/src/pages/auth.rs` (`?reset=1` notice on `LoginQuery`, Google button, `OAuthUiError` banner), `register.rs`, and `web_ui_guest/src/l10n/{en,es,fr}/`.
   - **Files Touched:**
