@@ -77,7 +77,7 @@ fn slug_taken(err: sqlx::Error) -> DbError {
 }
 
 /// Copies the user's current row into `user_history`, valid from its last update.
-async fn record_user_history(conn: &mut PgConnection, current: &User) -> Result<()> {
+pub(crate) async fn record_user_history(conn: &mut PgConnection, current: &User) -> Result<()> {
     sqlx::query!(
         r#"
         INSERT INTO user_history
@@ -148,6 +148,23 @@ where
     let normalized = email.trim().to_lowercase();
     let user = query_user!(
         select "WHERE LOWER(email) = $1 AND is_active = TRUE AND deleted_at IS NULL",
+        normalized
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(user)
+}
+
+/// Retrieves a user by case-insensitive normalized email, including inactive or soft-deleted rows.
+#[tracing::instrument(skip(executor, email))]
+pub async fn get_user_by_email_ci<'e, E>(executor: E, email: &str) -> Result<Option<User>>
+where
+    E: PgExecutor<'e>,
+{
+    let normalized = email.trim().to_lowercase();
+    let user = query_user!(
+        select "WHERE LOWER(email) = $1 ORDER BY created_at ASC LIMIT 1",
         normalized
     )
     .fetch_optional(executor)

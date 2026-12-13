@@ -67,6 +67,8 @@ mod turnover_migration_tests;
 mod turnover_tests;
 /// User account and profile operations.
 pub mod user;
+/// External OAuth / OIDC identity links (`user_identities`).
+pub mod user_identity;
 
 pub use sqlx::PgPool;
 use tracing::info;

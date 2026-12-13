@@ -67,7 +67,7 @@ Task 12 + Task 13 ──► Task 14 (Playwright mock OIDC E2E, cicd_full_stack.y
   - **Verification Command:** `cargo test -p common oauth`
   - **Dependencies:** None
 
-- [ ] **Task 2: `user_identities` Migration, `idx_user_email_lower` & Core Identity Queries (`db_core`)**
+- [x] **Task 2: `user_identities` Migration, `idx_user_email_lower` & Core Identity Queries (`db_core`)**
   - **Scope:** M
   - **Description:** Create a new timestamped SQLx migration `create_user_identities` defining `user_identities` (`id UUID PRIMARY KEY DEFAULT uuidv7()`, `user_id` FK `ON DELETE CASCADE`, `provider TEXT CHECK (provider IN ('google'))`, `subject TEXT CHECK (char_length(btrim(subject)) > 0)`, `provider_email TEXT`, `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`, `UNIQUE(provider, subject)`, `UNIQUE(user_id, provider)`) and `CREATE INDEX idx_user_email_lower ON "user" (LOWER(email))` (no redundant `user_id` index). Add dedicated `DbError` variants in `db_core/src/error.rs` (`IdentityNotFound`, `CannotUnlinkLastAuthMethod`, `OAuthIdentityAlreadyLinked`, `OAuthProviderAlreadyLinked`, `OAuthAccountNotEligible`). Create `db_core/src/user_identity.rs` (wired in `db_core/src/lib.rs`) with `UserIdentity`, `find_user_by_identity` (compile-time `sqlx::query!` aliased projection assembling `(User, UserIdentity)`), `list_identities_for_user`, and `link_identity_conn` (explicitly disambiguating `uq_user_identities_provider_subject` vs `uq_user_identities_user_provider` `23505` errors). Add `get_user_by_email_ci` (`WHERE LOWER(email) = $1 ORDER BY created_at ASC LIMIT 1`, returning inactive/deleted rows too) and expose `pub(crate) record_user_history` in `db_core/src/user.rs`. Update `.sqlx/` via `cargo sqlx prepare`.
   - **Files Touched:**

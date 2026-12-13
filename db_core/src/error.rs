@@ -143,6 +143,21 @@ pub enum DbError {
         /// Current committed status found under lock.
         actual: common::turnover::TurnoverStatus,
     },
+    /// Target external identity is not linked to this account (404).
+    #[error("Linked identity not found for provider '{0}'")]
+    IdentityNotFound(String),
+    /// Unlinking would leave the user with no authentication method (409).
+    #[error("Set a password before unlinking your last login provider")]
+    CannotUnlinkLastAuthMethod,
+    /// External `(provider, subject)` is already linked to another user (409).
+    #[error("This external account is already linked to another user")]
+    OAuthIdentityAlreadyLinked,
+    /// Target user already has an identity linked for this provider (409).
+    #[error("An account for this provider is already linked")]
+    OAuthProviderAlreadyLinked,
+    /// Existing account is not eligible for OAuth conversion or sign-in (403).
+    #[error("Account is not eligible for OAuth sign-in or conversion")]
+    OAuthAccountNotEligible,
 }
 
 /// SQLSTATE: restrict violation (`ON DELETE RESTRICT`).

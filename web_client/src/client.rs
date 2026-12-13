@@ -2097,6 +2097,7 @@ mod get_listing_by_id_at_tests {
         client
             .request_password_reset(&common::turnover::PasswordResetRequest {
                 email: "crew@ourplaces.example".into(),
+                portal: None,
             })
             .await?;
 
