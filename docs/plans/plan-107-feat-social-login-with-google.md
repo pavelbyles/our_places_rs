@@ -98,7 +98,7 @@ Task 12 + Task 13 ──► Task 14 (Playwright mock OIDC E2E, cicd_full_stack.y
   - **Verification Command:** `devenv shell -- cargo test -p db_core user_identity_tests`
   - **Dependencies:** Task 2
 
-- [ ] **Task 4: Structured OAuth `ApiError` Contracts (`api_core`)**
+- [x] **Task 4: Structured OAuth `ApiError` Contracts (`api_core`)**
   - **Scope:** S
   - **Description:** Update `app_api/api_core/src/error.rs` to add structured `{ "code": "...", "message": "..." }` JSON error responses for OAuth `401`, `403`, `404`, `409`, `502`, and `503` failures, and map the new `DbError` variants (`IdentityNotFound`, `CannotUnlinkLastAuthMethod`, `OAuthIdentityAlreadyLinked`, `OAuthProviderAlreadyLinked`, `OAuthAccountNotEligible`) cleanly (`DbError::LockContention` remains `503 SERVICE_UNAVAILABLE`). Preserve all existing non-OAuth `ApiError` behavior. Add unit tests verifying exact HTTP status codes and JSON `{ "code", "message" }` payloads.
   - **Files Touched:**
