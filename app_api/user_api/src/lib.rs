@@ -2,3 +2,4 @@
 #![deny(missing_docs)]
 
 pub mod apis;
+pub mod oauth;

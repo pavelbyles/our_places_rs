@@ -65,7 +65,14 @@ async fn test_create_user_role_and_profile_matrix() {
     )
     .await;
 
-    let cases: Vec<(&str, serde_json::Value, u16, Vec<UserRole>, Option<&str>)> = vec![
+    type RegistrationCase<'a> = (
+        &'a str,
+        serde_json::Value,
+        u16,
+        Vec<UserRole>,
+        Option<&'a str>,
+    );
+    let cases: Vec<RegistrationCase<'_>> = vec![
         (
             "booker with profile",
             json!({
