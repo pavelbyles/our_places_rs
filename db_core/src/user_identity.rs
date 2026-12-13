@@ -195,6 +195,41 @@ pub async fn link_identity_conn(
     Ok(row)
 }
 
+/// Checks whether `(user_id, provider)` is already linked *before* inserting, returning the
+/// existing row cleanly for idempotent self-relink (`existing.subject == subject`), returning
+/// `OAuthProviderAlreadyLinked` (`409`) when a different subject is already attached for that
+/// provider, or inserting and mapping `uq_user_identities_provider_subject` / `uq_user_identities_user_provider`.
+#[tracing::instrument(skip(conn, subject, provider_email))]
+pub async fn link_identity_idempotent_conn(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    provider: OAuthProvider,
+    subject: &str,
+    provider_email: Option<&str>,
+) -> Result<UserIdentity> {
+    let provider_str = provider.as_str();
+    if let Some(existing) = sqlx::query_as!(
+        UserIdentity,
+        r#"
+        SELECT id, user_id, provider, subject, provider_email, created_at
+        FROM user_identities
+        WHERE user_id = $1 AND provider = $2
+        "#,
+        user_id,
+        provider_str,
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    {
+        if existing.subject == subject {
+            return Ok(existing);
+        }
+        return Err(DbError::OAuthProviderAlreadyLinked);
+    }
+
+    link_identity_conn(conn, user_id, provider, subject, provider_email).await
+}
+
 /// Unlinks `provider` from `user_id` under a `FOR UPDATE` row lock, returning:
 /// - [`DbError::IdentityNotFound`] (`404`) if `provider` is not linked
 /// - [`DbError::CannotUnlinkLastAuthMethod`] (`409`) if unlinking would leave no password and no other identity

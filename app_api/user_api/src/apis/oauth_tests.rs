@@ -7,8 +7,9 @@ use std::path::Path;
 use actix_web::{App, test, web};
 use chrono::Utc;
 use common::oauth::{
-    OAUTH_ACCOUNT_NOT_ELIGIBLE, OAUTH_ADMIN_ACCOUNT_REQUIRED, OAUTH_PROVIDER_ALREADY_LINKED,
-    OAuthExchangeResponse, PortalTarget,
+    OAUTH_ACCOUNT_NOT_ELIGIBLE, OAUTH_ADMIN_ACCOUNT_REQUIRED, OAUTH_IDENTITY_ALREADY_LINKED,
+    OAUTH_LINK_TOKEN_INVALID, OAUTH_PROVIDER_ALREADY_LINKED, OAuthExchangeResponse, OAuthProvider,
+    PortalTarget,
 };
 use db_core::action_token::locked_password_sentinel;
 use db_core::models::{NewUser, UserRole};
@@ -680,6 +681,203 @@ async fn oauth_exchange_concurrent_mixed_case_registration_vs_google_signup() ->
         count, 1,
         "advisory lock must guarantee exactly one user row"
     );
+
+    Ok(())
+}
+
+#[actix_web::test]
+async fn oauth_link_confirm_happy_idempotent_and_error_paths() -> TestResult {
+    let (_tdb, pool, _server, _rsa_key, svc) = setup_oauth_test().await?;
+    let hash = tokio::task::spawn_blocking(|| bcrypt::hash("CorrectPass123!", 4)).await??;
+
+    let user_a = seed_user(
+        &pool,
+        "confirm.a@example.com",
+        &hash,
+        true,
+        true,
+        vec![UserRole::Booker],
+    )
+    .await?;
+    let user_b = seed_user(
+        &pool,
+        "confirm.b@example.com",
+        &hash,
+        true,
+        true,
+        vec![UserRole::Host],
+    )
+    .await?;
+    let locked_user = seed_user(
+        &pool,
+        "confirm.locked@example.com",
+        &locked_password_sentinel(),
+        true,
+        true,
+        vec![UserRole::Booker],
+    )
+    .await?;
+
+    let svc_data = web::Data::new(svc);
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(get_test_settings()))
+            .app_data(svc_data.clone())
+            .configure(configure_routes),
+    )
+    .await;
+
+    let link_a = svc_data.mint_link_token(
+        user_a,
+        "sub-confirm-a",
+        "confirm.a@example.com",
+        PortalTarget::Guest,
+    )?;
+
+    // Wrong password -> 401 INVALID_CREDENTIALS and does not link
+    let bad_pw_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/oauth/google/link-confirm")
+            .set_json(json!({
+                "link_token": link_a,
+                "password": "WrongPassword!",
+                "portal": "guest"
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(bad_pw_resp.status(), 401);
+    let bad_pw_body: Value = test::read_body_json(bad_pw_resp).await;
+    assert_eq!(bad_pw_body["code"], "INVALID_CREDENTIALS");
+
+    // Wrong portal -> 401 OAUTH_LINK_TOKEN_INVALID
+    let wrong_portal_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/oauth/google/link-confirm")
+            .set_json(json!({
+                "link_token": link_a,
+                "password": "CorrectPass123!",
+                "portal": "admin"
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(wrong_portal_resp.status(), 401);
+    let wrong_portal_body: Value = test::read_body_json(wrong_portal_resp).await;
+    assert_eq!(wrong_portal_body["code"], OAUTH_LINK_TOKEN_INVALID);
+
+    // Locked account cannot use link-confirm -> 403 OAUTH_ACCOUNT_NOT_ELIGIBLE
+    let link_locked = svc_data.mint_link_token(
+        locked_user,
+        "sub-confirm-locked",
+        "confirm.locked@example.com",
+        PortalTarget::Guest,
+    )?;
+    let locked_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/oauth/google/link-confirm")
+            .set_json(json!({
+                "link_token": link_locked,
+                "password": "CorrectPass123!",
+                "portal": "guest"
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(locked_resp.status(), 403);
+    let locked_body: Value = test::read_body_json(locked_resp).await;
+    assert_eq!(locked_body["code"], OAUTH_ACCOUNT_NOT_ELIGIBLE);
+
+    // Happy path confirms link and returns common::models::UserResponse
+    let ok_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/oauth/google/link-confirm")
+            .set_json(json!({
+                "link_token": link_a,
+                "password": "CorrectPass123!",
+                "portal": "guest"
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(ok_resp.status(), 200);
+    let ok_user: common::models::UserResponse = test::read_body_json(ok_resp).await;
+    assert_eq!(ok_user.id, user_a);
+
+    // Idempotent self-relink (same user, same subject) succeeds 200 without 25P02
+    let idem_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/oauth/google/link-confirm")
+            .set_json(json!({
+                "link_token": link_a,
+                "password": "CorrectPass123!",
+                "portal": "guest"
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(idem_resp.status(), 200);
+
+    // Different subject for already-linked user_a -> 409 OAUTH_PROVIDER_ALREADY_LINKED
+    let link_a_other_sub = svc_data.mint_link_token(
+        user_a,
+        "sub-confirm-other",
+        "confirm.a@example.com",
+        PortalTarget::Guest,
+    )?;
+    let dup_provider_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/oauth/google/link-confirm")
+            .set_json(json!({
+                "link_token": link_a_other_sub,
+                "password": "CorrectPass123!",
+                "portal": "guest"
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(dup_provider_resp.status(), 409);
+    let dup_provider_body: Value = test::read_body_json(dup_provider_resp).await;
+    assert_eq!(dup_provider_body["code"], OAUTH_PROVIDER_ALREADY_LINKED);
+
+    // Different user_b attempting to link already-owned subject `sub-confirm-a` -> 409 OAUTH_IDENTITY_ALREADY_LINKED
+    let link_b_stolen_sub = svc_data.mint_link_token(
+        user_b,
+        "sub-confirm-a",
+        "confirm.b@example.com",
+        PortalTarget::Admin,
+    )?;
+    let dup_identity_resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/users/oauth/google/link-confirm")
+            .set_json(json!({
+                "link_token": link_b_stolen_sub,
+                "password": "CorrectPass123!",
+                "portal": "admin"
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(dup_identity_resp.status(), 409);
+    let dup_identity_body: Value = test::read_body_json(dup_identity_resp).await;
+    assert_eq!(dup_identity_body["code"], OAUTH_IDENTITY_ALREADY_LINKED);
+
+    // Clean check that identity belongs solely to user_a
+    let owner = db_core::user_identity::find_user_by_identity(
+        &pool,
+        OAuthProvider::Google,
+        "sub-confirm-a",
+    )
+    .await?;
+    assert_eq!(owner.map(|(u, _)| u.id), Some(user_a));
 
     Ok(())
 }

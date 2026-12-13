@@ -5,15 +5,17 @@ use api_core::error::ApiError;
 use api_core::response::{Payload, respond};
 use api_core::settings::Settings;
 use common::oauth::{
-    OAUTH_ACCOUNT_NOT_ELIGIBLE, OAUTH_ADMIN_ACCOUNT_REQUIRED, OAUTH_PROVIDER_ALREADY_LINKED,
-    OAuthExchangeRequest, OAuthExchangeResponse, OAuthProvider, PortalTarget,
+    OAUTH_ACCOUNT_NOT_ELIGIBLE, OAUTH_ADMIN_ACCOUNT_REQUIRED, OAUTH_LINK_TOKEN_INVALID,
+    OAUTH_PROVIDER_ALREADY_LINKED, OAuthExchangeRequest, OAuthExchangeResponse,
+    OAuthLinkConfirmRequest, OAuthProvider, PortalTarget,
 };
 use db_core::action_token::{is_password_pending, locked_password_sentinel};
 use db_core::error::DbError;
 use db_core::models::{NewUser, User, UserRole};
+use db_core::user::lock_user_for_update;
 use db_core::user_identity::{
     ConvertUnverifiedBookerParams, convert_unverified_booker_to_oauth_conn, find_user_by_identity,
-    link_identity_conn, list_identities_for_user,
+    link_identity_conn, link_identity_idempotent_conn, list_identities_for_user,
 };
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -445,4 +447,149 @@ async fn create_first_time_guest(
     }
 
     Err(ApiError::Internal)
+}
+
+const INVALID_CREDENTIALS_CODE: &str = "INVALID_CREDENTIALS";
+
+/// Completes interstitial password confirmation and links the verified Google identity to a
+/// pre-existing verified password account.
+#[tracing::instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/api/v1/users/oauth/google/link-confirm",
+    tag = "auth",
+    request_body = OAuthLinkConfirmRequest,
+    responses(
+        (status = 200, description = "Google identity linked", body = common::models::UserResponse),
+        (status = 400, description = "Invalid payload"),
+        (status = 401, description = "Invalid or expired link token or password"),
+        (status = 403, description = "Account ineligible for linking"),
+        (status = 409, description = "Google account or provider already linked"),
+        (status = 503, description = "Database lock contention")
+    )
+)]
+pub(super) async fn google_link_confirm(
+    req: HttpRequest,
+    pool: web::Data<PgPool>,
+    oauth_service: web::Data<GoogleOAuthService>,
+    body: web::Json<OAuthLinkConfirmRequest>,
+) -> Result<impl Responder, ApiError> {
+    let payload = body.into_inner();
+    payload.validate()?;
+
+    let link_claims = oauth_service.verify_link_token(&payload.link_token, payload.portal)?;
+
+    let user = match db_core::user::get_user_by_id(pool.get_ref(), link_claims.user_id).await {
+        Ok(u) => u,
+        Err(DbError::Sqlx(sqlx::Error::RowNotFound)) => {
+            return Err(ApiError::OAuthUnauthorized {
+                code: OAUTH_LINK_TOKEN_INVALID,
+                message: "Your link confirmation session is no longer valid.".to_string(),
+            });
+        }
+        Err(err) => return Err(ApiError::Database(err)),
+    };
+
+    ensure_user_active(&user)?;
+    if payload.portal == PortalTarget::Admin {
+        require_admin_role(&user)?;
+    }
+    if !user.is_verified || is_password_pending(&user.password_hash) {
+        return Err(ApiError::OAuthForbidden {
+            code: OAUTH_ACCOUNT_NOT_ELIGIBLE,
+            message: "This account is not eligible for password-confirmed Google linking."
+                .to_string(),
+        });
+    }
+
+    // Release pool connection completely before running CPU-intensive bcrypt verification.
+    let checked_hash = user.password_hash;
+    let password = payload.password;
+    let hash_for_verify = checked_hash.clone();
+    let password_valid =
+        tokio::task::spawn_blocking(move || bcrypt::verify(&password, &hash_for_verify))
+            .await
+            .map_err(|_| ApiError::Internal)?
+            .unwrap_or(false);
+    if !password_valid {
+        return Err(ApiError::OAuthUnauthorized {
+            code: INVALID_CREDENTIALS_CODE,
+            message: "Incorrect password. Please sign in with Google again.".to_string(),
+        });
+    }
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|err| ApiError::Database(DbError::Sqlx(err)))?;
+    sqlx::query!("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| {
+            ApiError::Database(DbError::from_sqlx_contended(err, "oauth link confirm"))
+        })?;
+
+    let Some(locked) = lock_user_for_update(&mut tx, link_claims.user_id)
+        .await
+        .map_err(ApiError::Database)?
+    else {
+        let _ = tx.rollback().await;
+        return Err(ApiError::OAuthUnauthorized {
+            code: OAUTH_LINK_TOKEN_INVALID,
+            message: "Your link confirmation session is no longer valid.".to_string(),
+        });
+    };
+
+    if let Err(err) = ensure_user_active(&locked)
+        .and_then(|()| {
+            if payload.portal == PortalTarget::Admin {
+                require_admin_role(&locked)
+            } else {
+                Ok(())
+            }
+        })
+        .and_then(|()| {
+            if !locked.is_verified || is_password_pending(&locked.password_hash) {
+                Err(ApiError::OAuthForbidden {
+                    code: OAUTH_ACCOUNT_NOT_ELIGIBLE,
+                    message: "This account is not eligible for Google linking.".to_string(),
+                })
+            } else if locked.password_hash != checked_hash {
+                Err(ApiError::OAuthUnauthorized {
+                    code: INVALID_CREDENTIALS_CODE,
+                    message: "Password changed; please sign in with Google again.".to_string(),
+                })
+            } else {
+                Ok(())
+            }
+        })
+    {
+        let _ = tx.rollback().await;
+        return Err(err);
+    }
+
+    if let Err(err) = link_identity_idempotent_conn(
+        &mut tx,
+        locked.id,
+        OAuthProvider::Google,
+        &link_claims.subject,
+        Some(&link_claims.provider_email),
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return Err(ApiError::Database(err));
+    }
+
+    tx.commit()
+        .await
+        .map_err(|err| ApiError::Database(DbError::Sqlx(err)))?;
+
+    record_callback_metric(payload.portal, "link_confirmed");
+    Ok(respond(
+        &req,
+        Payload::Item(map_user_to_common_response(locked)),
+        |_: Vec<common::models::UserResponse>| (),
+        actix_web::http::StatusCode::OK,
+    ))
 }

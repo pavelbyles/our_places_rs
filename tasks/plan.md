@@ -143,7 +143,7 @@ Task 12 + Task 13 ──► Task 14 (Playwright mock OIDC E2E, cicd_full_stack.y
   - **Verification Command:** `devenv shell -- cargo test -p user_api oauth_exchange`
   - **Dependencies:** Task 3, Task 5
 
-- [ ] **Task 7: `POST /api/v1/users/oauth/google/link-confirm` (`user_api`)**
+- [x] **Task 7: `POST /api/v1/users/oauth/google/link-confirm` (`user_api`)**
   - **Scope:** S
   - **Description:** Implement `POST /api/v1/users/oauth/google/link-confirm` in `app_api/user_api/src/apis/oauth.rs` and mount it in `mod.rs`. Verify `link_token` (`purpose == "oauth_link"`, matching `portal`, `leeway <= 10s`), load `"user"`, verify `is_active && deleted_at.is_none() && is_verified && !is_password_pending` and (for `Admin`) `portal_role`, **release the `PgPool` connection before** running `tokio::task::spawn_blocking(|| bcrypt::verify(...))`, then open a short transaction (`SET LOCAL lock_timeout = '5s'`, `DbError::from_sqlx_contended`), lock `"user" FOR UPDATE`, re-verify all preconditions + `password_hash == checked_hash`, check `SELECT subject FROM user_identities WHERE user_id = $1 AND provider = $2` before `INSERT` (supporting clean idempotent self-relink without `25P02`), and map `uq_user_identities_provider_subject` vs `uq_user_identities_user_provider` `23505` errors. Add P0/P1/concurrency tests to `oauth_tests.rs`.
   - **Files Touched:**

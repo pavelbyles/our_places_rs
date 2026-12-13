@@ -103,11 +103,8 @@ pub(crate) async fn record_user_history(conn: &mut PgConnection, current: &User)
     Ok(())
 }
 
-/// Locks the user row for the rest of the transaction without writing history yet.
-pub(crate) async fn lock_user_for_update(
-    conn: &mut PgConnection,
-    id: Uuid,
-) -> Result<Option<User>> {
+/// Locks the user row (`FOR UPDATE`) for the rest of the transaction without writing history yet.
+pub async fn lock_user_for_update(conn: &mut PgConnection, id: Uuid) -> Result<Option<User>> {
     query_user!(select "WHERE id = $1 FOR UPDATE", id)
         .fetch_optional(&mut *conn)
         .await

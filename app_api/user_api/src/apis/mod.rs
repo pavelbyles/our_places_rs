@@ -221,6 +221,7 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             account::change_email,
             account::deactivate_account,
             oauth::google_exchange,
+            oauth::google_link_confirm,
             sessions::create_session_handler,
             sessions::get_session_handler,
             sessions::delete_session_handler,
@@ -239,6 +240,7 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 CreateSessionRequest, SessionResponse, SessionNamespaceQuery,
                 common::oauth::OAuthExchangeRequest,
                 common::oauth::OAuthExchangeResponse,
+                common::oauth::OAuthLinkConfirmRequest,
                 common::oauth::OAuthProvider,
                 common::oauth::PortalTarget,
                 common::models::UserResponse
@@ -400,6 +402,12 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 "/oauth/google/exchange",
                 web::post()
                     .to(oauth::google_exchange)
+                    .wrap(from_fn(content_negotiation_middleware)),
+            )
+            .route(
+                "/oauth/google/link-confirm",
+                web::post()
+                    .to(oauth::google_link_confirm)
                     .wrap(from_fn(content_negotiation_middleware)),
             ),
     );
