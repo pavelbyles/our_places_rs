@@ -186,7 +186,7 @@ Task 12 + Task 13 ──► Task 14 (Playwright mock OIDC E2E, cicd_full_stack.y
   - **Verification Command:** `SQLX_OFFLINE=true cargo test -p web_client oauth`
   - **Dependencies:** Task 1, Task 6, Task 7, Task 8
 
-- [ ] **Task 10: Shared Google Button, Connected Accounts Card, CSP Origin & L10n (`web_ui_common`)**
+- [x] **Task 10: Shared Google Button, Connected Accounts Card, CSP Origin & L10n (`web_ui_common`)**
   - **Scope:** M
   - **Description:** Add `web_ui_common/src/components/domain/google_sign_in_button.rs` (inline Google G SVG, DaisyUI `btn btn-outline w-full`, hidden when `Option<GoogleOAuthPortalConfig>` is `None`) and `web_ui_common/src/components/domain/connected_accounts.rs` (shared Connected Accounts card with `POST /auth/google/link`, disconnect `POST` button disabled with explanation when `!has_password`, and "Set a password" `POST` action when `!has_password`), exported in `web_ui_common/src/components/domain/mod.rs`. Add `SecurityHeaders::with_google_oauth_origin(Option<String>)` in `web_ui_common/src/security_headers.rs` parsing via `url::Url` to emit strictly `scheme://host[:port]` into `form-action` (rejecting `;`, `,`, `'`, whitespace, `\r`, `\n`, `\t`), and updating the L191 early-return guard. Add `en`, `es`, and `fr` Fluent strings in `web_ui_common/src/l10n/{en,es,fr}/` and unit tests for guest/admin CSP combinations.
   - **Files Touched:**
