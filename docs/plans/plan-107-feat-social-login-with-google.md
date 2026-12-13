@@ -171,7 +171,7 @@ Task 12 + Task 13 ──► Task 14 (Playwright mock OIDC E2E, cicd_full_stack.y
   - **Verification Command:** `devenv shell -- cargo test -p user_api oauth_me`
   - **Dependencies:** Task 3, Task 5
 
-- [ ] **Task 9: Portal OAuth Cookie Signer, PKCE, Safe Redirect & API Client Methods (`web_client`)**
+- [x] **Task 9: Portal OAuth Cookie Signer, PKCE, Safe Redirect & API Client Methods (`web_client`)**
   - **Scope:** M
   - **Description:** Create `web_client/src/oauth.rs` (exported in `web_client/src/lib.rs`) containing `GoogleOAuthPortalConfig::from_env` (`GOOGLE_CLIENT_ID`, optional `GOOGLE_OAUTH_AUTH_URL` with Cloud Run startup abort, HSTS/cloud `ADMIN_BASE_URL` fail-closed logging `tracing::error!`, trailing-slash normalization), `OAuthCookieSigner` (deriving keys via `HMAC-SHA256(JWT_SECRET, OAUTH_STATE_DOMAIN)` and `OAUTH_LINK_DOMAIN`, signing/verifying `OAuthStateClaims` with `portal: PortalTarget` + `OAuthFlowIntent` + `SupportedLocale` and verifying `OAuthLinkClaims` with `leeway <= 10s`, manual redacting `Debug` on `OAuthStateClaims` & `OAuthCookieSigner`), PKCE S256 + CSPRNG `state`/`nonce`, `safe_oauth_redirect` (rejecting `/auth/google*`, `/logout`, external URLs, `//`, `/\`), and `build_google_authorize_url`. Add bounded `15s` timeout OAuth methods to `TopcoatApiClient` (`web_client/src/api_client.rs`, `web_client/src/client.rs`) with an OAuth-specific decoder preserving `ApiRejection` error codes across `400`/`401`/`403`/`404`/`409`/`502`/`503` without altering existing `decode_api`. Add DB-free unit tests.
   - **Files Touched:**

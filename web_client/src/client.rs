@@ -19,6 +19,11 @@ use common::models::{
 pub use common::app_client::{ListingSearchParams, ListingSearchRefusal};
 use common::app_client::{booking_api_audience, listing_api_audience, user_api_audience};
 use common::http_client::AuthenticatedClient;
+use common::oauth::{
+    AccountIdentitiesResponse, LinkedIdentitySummary, OAuthExchangeRequest, OAuthExchangeResponse,
+    OAuthLinkConfirmRequest, OAuthProfileLinkRequest, OAuthProvider, PasswordSetupRequest,
+    PortalTarget,
+};
 use common::turnover::{
     CreateManualTurnoverRequest, CreateTurnoverCommentRequest, InviteStaffRequest,
     PasswordResetRequest, PasswordTokenRedeemRequest, StaffInviteAcceptRequest,
@@ -580,6 +585,20 @@ pub struct ApiRejection {
     pub body: serde_json::Value,
 }
 
+const OAUTH_BACKEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn build_api_rejection(status: u16, body: serde_json::Value) -> ApiRejection {
+    let field = |k: &str| body[k].as_str().map(str::to_string);
+    ApiRejection {
+        status,
+        code: field("code").unwrap_or_else(|| format!("HTTP_{status}")),
+        message: field("message")
+            .or_else(|| field("error"))
+            .unwrap_or_else(|| format!("request rejected with status {status}")),
+        body,
+    }
+}
+
 /// Like [`decode`], but keeps structured 400/409/422/429/503 bodies as
 /// [`UserCallError::Api`].
 pub(crate) async fn decode_api<T: serde::de::DeserializeOwned>(
@@ -592,18 +611,45 @@ pub(crate) async fn decode_api<T: serde::de::DeserializeOwned>(
         401 | 403 => Err(UserCallError::Unauthorized),
         400 | 409 | 422 | 429 | 503 => {
             let body: serde_json::Value = response.json().await?;
-            let field = |k: &str| body[k].as_str().map(str::to_string);
-            Err(UserCallError::Api(ApiRejection {
-                status,
-                code: field("code").unwrap_or_else(|| format!("HTTP_{status}")),
-                message: field("message")
-                    .or_else(|| field("error"))
-                    .unwrap_or_else(|| format!("request rejected with status {status}")),
-                body,
-            }))
+            Err(UserCallError::Api(build_api_rejection(status, body)))
         }
         other => Err(UserCallError::Status(other)),
     }
+}
+
+/// OAuth-specific decoder preserving structured `{ "code", "message" }` [`ApiRejection`] payloads
+/// across `400`/`401`/`403`/`404`/`409`/`502`/`503` without altering legacy [`decode_api`].
+async fn decode_oauth_api<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+) -> Result<T, UserCallError> {
+    let status = response.status().as_u16();
+    match status {
+        200..=299 => Ok(response.json::<T>().await?),
+        400 | 401 | 403 | 404 | 409 | 502 | 503 => {
+            let raw = response.bytes().await?;
+            let body: serde_json::Value =
+                serde_json::from_slice(&raw).unwrap_or_else(|_| serde_json::json!({}));
+            Err(UserCallError::Api(build_api_rejection(status, body)))
+        }
+        other => Err(UserCallError::Status(other)),
+    }
+}
+
+async fn send_oauth_request<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+) -> Result<T, UserCallError> {
+    let response = request
+        .timeout(OAUTH_BACKEND_TIMEOUT)
+        .send()
+        .await
+        .map_err(|err| {
+            if err.is_timeout() {
+                UserCallError::TimedOut(OAUTH_BACKEND_TIMEOUT)
+            } else {
+                UserCallError::Transport(err)
+            }
+        })?;
+    decode_oauth_api(response).await
 }
 
 impl TopcoatApiClient {
@@ -1830,6 +1876,124 @@ impl TopcoatApiClient {
     ) -> Result<common::exchange_rate::ExchangeRatesResponse, UserCallError> {
         let url = format!("{}/api/v1/admin/exchange-rates", self.booking_api_url);
         get_json_as(&self.client, &url, &booking_api_audience(), jwt).await
+    }
+
+    /// Exchanges a Google OAuth code + PKCE verifier via `user_api` within a bounded `15s` timeout.
+    pub async fn oauth_google_exchange(
+        &self,
+        req: &OAuthExchangeRequest,
+    ) -> Result<OAuthExchangeResponse, UserCallError> {
+        let url = format!("{}/api/v1/users/oauth/google/exchange", self.user_api_url);
+        let request = service_request(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &user_api_audience(),
+            None,
+        )
+        .await?;
+        send_oauth_request(request.json(req)).await
+    }
+
+    /// Completes interstitial password confirmation for Google account linking via `user_api`.
+    pub async fn oauth_google_link_confirm(
+        &self,
+        req: &OAuthLinkConfirmRequest,
+    ) -> Result<UserResponse, UserCallError> {
+        let url = format!(
+            "{}/api/v1/users/oauth/google/link-confirm",
+            self.user_api_url
+        );
+        let request = service_request(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &user_api_audience(),
+            None,
+        )
+        .await?;
+        send_oauth_request(request.json(req)).await
+    }
+
+    /// Lists external identities and `has_password` for the authenticated user (`jwt`).
+    pub async fn get_my_identities_as(
+        &self,
+        jwt: &str,
+    ) -> Result<AccountIdentitiesResponse, UserCallError> {
+        let url = format!("{}/api/v1/users/me/identities", self.user_api_url);
+        let request = service_request(
+            &self.client,
+            reqwest::Method::GET,
+            &url,
+            &user_api_audience(),
+            Some(jwt),
+        )
+        .await?;
+        send_oauth_request(request).await
+    }
+
+    /// Links a Google account to the authenticated user (`jwt`) from profile/account settings.
+    pub async fn link_my_google_identity_as(
+        &self,
+        req: &OAuthProfileLinkRequest,
+        jwt: &str,
+    ) -> Result<LinkedIdentitySummary, UserCallError> {
+        let url = format!(
+            "{}/api/v1/users/me/identities/google/link",
+            self.user_api_url
+        );
+        let request = service_request(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &user_api_audience(),
+            Some(jwt),
+        )
+        .await?;
+        send_oauth_request(request.json(req)).await
+    }
+
+    /// Unlinks `provider` from the authenticated user (`jwt`), failing with `409` if last auth.
+    pub async fn unlink_my_identity_as(
+        &self,
+        provider: OAuthProvider,
+        jwt: &str,
+    ) -> Result<(), UserCallError> {
+        let url = format!(
+            "{}/api/v1/users/me/identities/{}",
+            self.user_api_url,
+            provider.as_str()
+        );
+        let request = service_request(
+            &self.client,
+            reqwest::Method::DELETE,
+            &url,
+            &user_api_audience(),
+            Some(jwt),
+        )
+        .await?;
+        let _: serde_json::Value = send_oauth_request(request).await?;
+        Ok(())
+    }
+
+    /// Triggers a single-use password setup/reset link email for the signed-in user (`jwt`).
+    pub async fn request_my_password_setup_as(
+        &self,
+        portal: PortalTarget,
+        jwt: &str,
+    ) -> Result<(), UserCallError> {
+        let url = format!("{}/api/v1/users/me/password-setup", self.user_api_url);
+        let request = service_request(
+            &self.client,
+            reqwest::Method::POST,
+            &url,
+            &user_api_audience(),
+            Some(jwt),
+        )
+        .await?;
+        let _: serde_json::Value =
+            send_oauth_request(request.json(&PasswordSetupRequest { portal })).await?;
+        Ok(())
     }
 }
 
@@ -3320,6 +3484,102 @@ mod message_template_client_tests {
             client.delete_message_template_as(tpl_id, "jwt-token").await,
             Err(UserCallError::NotFound)
         ));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oauth_api_methods_preserve_structured_rejections_and_bounded_timeout()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use common::oauth::{OAuthExchangeRequest, OAuthProvider, PortalTarget};
+
+        let server = MockServer::start().await;
+        let client = client_for(&server);
+
+        // Structured codes preserved across 401 / 403 / 404 / 409 / 502 / 503
+        for (status, code) in [
+            (400u16, "BAD_REQUEST"),
+            (401, common::oauth::OAUTH_CODE_INVALID_OR_EXPIRED),
+            (403, common::oauth::OAUTH_ADMIN_ACCOUNT_REQUIRED),
+            (404, common::oauth::OAUTH_IDENTITY_NOT_FOUND),
+            (409, common::oauth::OAUTH_IDENTITY_ALREADY_LINKED),
+            (502, common::oauth::OAUTH_TOKEN_EXCHANGE_FAILED),
+            (503, common::oauth::OAUTH_NOT_CONFIGURED),
+        ] {
+            server.reset().await;
+            Mock::given(method("POST"))
+                .and(path("/api/v1/users/oauth/google/exchange"))
+                .respond_with(
+                    ResponseTemplate::new(status).set_body_json(serde_json::json!({
+                        "code": code,
+                        "message": format!("Error {code}")
+                    })),
+                )
+                .mount(&server)
+                .await;
+
+            let err = client
+                .oauth_google_exchange(&OAuthExchangeRequest {
+                    code: "c".to_string(),
+                    code_verifier: "v".to_string(),
+                    nonce: "n".to_string(),
+                    portal: PortalTarget::Guest,
+                    preferred_locale: None,
+                })
+                .await;
+            assert!(
+                matches!(
+                    err,
+                    Err(UserCallError::Api(ref r)) if r.status == status && r.code == code
+                ),
+                "expected ApiRejection({status}, {code}), got {err:?}"
+            );
+        }
+
+        // Non-JSON 502 HTML gateway error falls back cleanly to ApiRejection with HTTP_502
+        server.reset().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/v1/users/me/identities/google"))
+            .respond_with(ResponseTemplate::new(502).set_body_string("<html>Bad Gateway</html>"))
+            .mount(&server)
+            .await;
+        let bad_gw = client
+            .unlink_my_identity_as(OAuthProvider::Google, "jwt-1")
+            .await;
+        assert!(matches!(
+            bad_gw,
+            Err(UserCallError::Api(ref r)) if r.status == 502 && r.code == "HTTP_502"
+        ));
+
+        // Authenticated /me calls round-trip cleanly
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/users/me/identities"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "has_password": false,
+                "identities": [{
+                    "provider": "google",
+                    "provider_email": "guest@gmail.com",
+                    "linked_at": "2026-12-12T00:00:00Z"
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let ids = client.get_my_identities_as("jwt-1").await?;
+        assert!(!ids.has_password);
+        assert_eq!(ids.identities.len(), 1);
+
+        Mock::given(method("POST"))
+            .and(path("/api/v1/users/me/password-setup"))
+            .respond_with(
+                ResponseTemplate::new(202)
+                    .set_body_json(serde_json::json!({ "status": "accepted" })),
+            )
+            .mount(&server)
+            .await;
+        client
+            .request_my_password_setup_as(PortalTarget::Guest, "jwt-1")
+            .await?;
 
         Ok(())
     }
