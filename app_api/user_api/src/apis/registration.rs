@@ -39,18 +39,34 @@ pub(super) async fn create_user(
     let mut attempts = 0;
     let max_attempts = settings.application.max_attempts;
 
+    let password = req_data.password.clone();
+    let password_hash =
+        tokio::task::spawn_blocking(move || bcrypt::hash(&password, bcrypt::DEFAULT_COST))
+            .await
+            .map_err(|_| ApiError::Internal)?
+            .map_err(|_| ApiError::Internal)?;
+    let normalized_email = req_data.email.trim().to_lowercase();
+
     loop {
         let mut tx = pool
             .begin()
             .await
             .map_err(|e| ApiError::Database(db_core::error::DbError::Sqlx(e)))?;
 
-        let password = req_data.password.clone();
-        let password_hash =
-            tokio::task::spawn_blocking(move || bcrypt::hash(&password, bcrypt::DEFAULT_COST))
-                .await
-                .map_err(|_| ApiError::Internal)?
-                .map_err(|_| ApiError::Internal)?;
+        super::oauth::acquire_email_advisory_lock(&mut tx, &normalized_email, "user registration")
+            .await?;
+
+        if db_core::user::get_user_by_email_ci(&mut *tx, &normalized_email)
+            .await
+            .map_err(ApiError::Database)?
+            .is_some()
+        {
+            let _ = tx.rollback().await;
+            return Err(super::field_error(
+                "email",
+                "Email already taken".to_string(),
+            ));
+        }
 
         let otp: String = Alphanumeric
             .sample_string(&mut rand::rng(), 6)
@@ -63,7 +79,7 @@ pub(super) async fn create_user(
         let user = NewUser {
             id: Uuid::now_v7(),
             email: req_data.email.clone(),
-            password_hash,
+            password_hash: password_hash.clone(),
             first_name: req_data.first_name.clone(),
             last_name: req_data.last_name.clone(),
             phone_number: req_data.phone_number.clone(),

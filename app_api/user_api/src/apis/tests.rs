@@ -9,10 +9,10 @@ use std::path::Path;
 use uuid::Uuid;
 
 /// Env var holding the test database URL.
-const DATABASE_URL_ENV: &str = "DATABASE_URL";
+pub(super) const DATABASE_URL_ENV: &str = "DATABASE_URL";
 
 /// Helper to get default test settings.
-fn get_test_settings() -> Settings {
+pub(super) fn get_test_settings() -> Settings {
     Settings {
         server: Server {
             host: "localhost".to_string(),

@@ -28,19 +28,19 @@ use super::google::GoogleOAuthService;
 use super::jwks::parse_cache_control_max_age;
 use super::link_token::{mint_link_token, verify_link_token};
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const TEST_CLIENT_ID: &str = "test-google-client-id.apps.googleusercontent.com";
-const TEST_CLIENT_SECRET: &str = "super-secret-google-client-secret";
-const TEST_JWT_SECRET: &str = "test-jwt-secret-with-plenty-of-entropy-0123456789";
+pub(crate) const TEST_CLIENT_ID: &str = "test-google-client-id.apps.googleusercontent.com";
+pub(crate) const TEST_CLIENT_SECRET: &str = "super-secret-google-client-secret";
+pub(crate) const TEST_JWT_SECRET: &str = "test-jwt-secret-with-plenty-of-entropy-0123456789";
 
-struct TestRsaKey {
+pub(crate) struct TestRsaKey {
     kid: String,
     key_pair: KeyPair,
 }
 
 impl TestRsaKey {
-    fn generate(kid: &str) -> TestResult<Self> {
+    pub(crate) fn generate(kid: &str) -> TestResult<Self> {
         let key_pair = KeyPair::generate(KeySize::Rsa2048)
             .map_err(|_| std::io::Error::other("RSA key generation failed"))?;
         Ok(Self {
@@ -49,7 +49,7 @@ impl TestRsaKey {
         })
     }
 
-    fn jwk_json(&self) -> Value {
+    pub(crate) fn jwk_json(&self) -> Value {
         let pub_key = self.key_pair.public_key();
         let n = URL_SAFE_NO_PAD.encode(pub_key.modulus().big_endian_without_leading_zero());
         let e = URL_SAFE_NO_PAD.encode(pub_key.exponent().big_endian_without_leading_zero());
@@ -63,7 +63,7 @@ impl TestRsaKey {
         })
     }
 
-    fn sign_jwt(&self, header: &Value, claims: &Value) -> TestResult<String> {
+    pub(crate) fn sign_jwt(&self, header: &Value, claims: &Value) -> TestResult<String> {
         let header_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(header)?);
         let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
         let signing_input = format!("{header_b64}.{payload_b64}");

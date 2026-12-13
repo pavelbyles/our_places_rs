@@ -128,7 +128,7 @@ Task 12 + Task 13 ──► Task 14 (Playwright mock OIDC E2E, cicd_full_stack.y
   - **Verification Command:** `devenv shell -- cargo test -p user_api oauth::tests`
   - **Dependencies:** Task 1, Task 4
 
-- [ ] **Task 6: `POST /api/v1/users/oauth/google/exchange` & Registration Advisory Lock (`user_api`)**
+- [x] **Task 6: `POST /api/v1/users/oauth/google/exchange` & Registration Advisory Lock (`user_api`)**
   - **Scope:** M
   - **Description:** Create `app_api/user_api/src/apis/oauth.rs` and wire `POST /api/v1/users/oauth/google/exchange` in `app_api/user_api/src/apis/mod.rs`. Execute Google token exchange + JWKS verification *before* checking out a `PgPool` connection. Implement FR-5/FR-6/FR-7 resolution: `(provider, sub)` lookup -> `get_user_by_email_ci` -> `is_active && deleted_at.is_none()` check -> `PortalTarget::Admin` `portal_role` gate -> closed `(is_verified && is_password_pending)` fail-closed check -> `LinkConfirmationRequired` (`5m` `link_token`) -> `convert_unverified_booker_to_oauth_conn` -> first-time guest creation under `pg_advisory_xact_lock(hashtext('user_email'), hashtext($1))` + re-check + `23505` rollback & single retry (`user_pkey`/`user_slug_unique` retry up to `max_attempts`). Update `registration::create_user` in `app_api/user_api/src/apis/registration.rs` to acquire the same advisory lock *after* `bcrypt::hash` and check `get_user_by_email_ci`. Annotate with `#[instrument(skip_all)]` and emit `oauth_callback_total` / `oauth_jwks_refresh_total` counters. Add `TestPg` + `wiremock` P0/P1/concurrency (`tokio::join!` mixed-case `create_user` vs Google signup) tests in `oauth_tests.rs`.
   - **Files Touched:**

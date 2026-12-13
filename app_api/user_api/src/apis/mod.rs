@@ -26,6 +26,7 @@ pub use common::turnover::{
 
 mod account;
 mod admin;
+mod oauth;
 mod profile;
 mod registration;
 mod sessions;
@@ -219,6 +220,7 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             staff::remove_staff_user,
             account::change_email,
             account::deactivate_account,
+            oauth::google_exchange,
             sessions::create_session_handler,
             sessions::get_session_handler,
             sessions::delete_session_handler,
@@ -234,7 +236,12 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 InviteStaffRequest, StaffInviteResponse, StaffInviteAcceptRequest,
                 UpdateStaffAssignmentsRequest,
                 ActionStatusResponse, EmailChangeRequest, DeactivateRequest,
-                CreateSessionRequest, SessionResponse, SessionNamespaceQuery
+                CreateSessionRequest, SessionResponse, SessionNamespaceQuery,
+                common::oauth::OAuthExchangeRequest,
+                common::oauth::OAuthExchangeResponse,
+                common::oauth::OAuthProvider,
+                common::oauth::PortalTarget,
+                common::models::UserResponse
             )
         ),
         tags(
@@ -388,6 +395,12 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 web::post()
                     .to(staff::accept_staff_invite)
                     .wrap(from_fn(content_negotiation_middleware)),
+            )
+            .route(
+                "/oauth/google/exchange",
+                web::post()
+                    .to(oauth::google_exchange)
+                    .wrap(from_fn(content_negotiation_middleware)),
             ),
     );
 
@@ -409,5 +422,7 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
     );
 }
 
+#[cfg(test)]
+mod oauth_tests;
 #[cfg(test)]
 mod tests;

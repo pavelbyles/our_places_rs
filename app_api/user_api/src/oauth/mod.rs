@@ -10,7 +10,7 @@ pub use google::GoogleOAuthService;
 pub use jwks::VerifiedGoogleClaims;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Reads a `reqwest::Response` body up to `max_bytes` via streaming chunks without trusting
 /// `Content-Length` alone, logging safely without exposing URLs.
