@@ -30,6 +30,8 @@ pub mod listings;
 pub mod messages;
 /// Google OAuth sign-in, linking, callback, and interstitial confirmation.
 pub mod oauth;
+/// Password setup and reset confirmation.
+pub mod password_reset;
 /// Footer policy pages (draft placeholder text).
 pub mod policies;
 /// The guest's profile.

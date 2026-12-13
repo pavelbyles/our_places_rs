@@ -403,7 +403,7 @@ async fn posts_language_tags_and_hostile_paths_are_not_redirected_off_site()
 
 /// Top-level guest pages: a string literal starting with one of these is a
 /// guest URL and must be localized.
-const GUEST_SEGMENTS: [&str; 15] = [
+const GUEST_SEGMENTS: [&str; 17] = [
     "listings",
     "bookings",
     "requests",
@@ -419,16 +419,20 @@ const GUEST_SEGMENTS: [&str; 15] = [
     "privacy-policy",
     "house-rules",
     "b",
+    "auth",
+    "reset-password",
 ];
 
 /// Guest-facing `web_ui_common` files the scan also covers.
-const COMMON_GUEST_FILES: [&str; 10] = [
+const COMMON_GUEST_FILES: [&str; 12] = [
     "shell_guest.rs",
     "components/domain/listing_card.rs",
     "components/domain/villa_card.rs",
     "components/domain/listing_detail.rs",
     "components/domain/currency_selector.rs",
     "components/domain/price_breakdown.rs",
+    "components/domain/google_sign_in_button.rs",
+    "components/domain/connected_accounts.rs",
     "components/date_range_calendar.rs",
     "components/steps.rs",
     "components/toast.rs",
@@ -639,11 +643,14 @@ fn unprefixed_routes_are_not_locale_shaped() {
 /// endpoints that act and redirect, and the machine-read files.
 #[test]
 fn every_page_is_under_the_locale_prefix() {
-    const UNPREFIXED: [&str; 7] = [
+    const UNPREFIXED: [&str; 10] = [
         "/logout",
         "/currency/{code}",
         "/language/{code}",
         "/language/offer/dismiss",
+        "/auth/google",
+        "/auth/google/link",
+        "/auth/google/callback",
         "/robots.txt",
         "/sitemap.xml",
         "/listings/{slug}/calendar.ics",

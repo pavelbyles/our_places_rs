@@ -222,7 +222,7 @@ Task 12 + Task 13 ──► Task 14 (Playwright mock OIDC E2E, cicd_full_stack.y
   - **Verification Command:** `SQLX_OFFLINE=true cargo test -p web_ui_guest oauth`
   - **Dependencies:** Task 9, Task 10
 
-- [ ] **Task 12: Guest Profile Connected Accounts, Mononym Fix, `/{locale}/reset-password`, SEO & L10n Gates (`web_ui_guest`)**
+- [x] **Task 12: Guest Profile Connected Accounts, Mononym Fix, `/{locale}/reset-password`, SEO & L10n Gates (`web_ui_guest`)**
   - **Scope:** M
   - **Description:** Update `web_ui_guest/src/pages/profile.rs` to remove HTML `required=(true)` and Rust `|| last.is_empty()` for mononym users, embed `connected_accounts`, and add `POST /{locale}/profile/identities/google/unlink` + `POST /{locale}/profile/password-setup`. Create `web_ui_guest/src/pages/password_reset.rs` (`#[page("/{locale}/reset-password")]` and `#[page(POST "/{locale}/reset-password")]`, expired-token link -> `/{locale}/login`, redirecting to `/{locale}/login?reset=1` on success). Update `web_ui_guest/src/seo/mod.rs` (`UNPREFIXED_PRIVATE` += `"/auth/google"`, `LOCALIZED_PRIVATE` += `"/auth/link-google"`, `"/reset-password"` with `// l10n-allow: robots rule`), `seo/seo_tests.rs`, and `web_ui_guest/src/l10n_tests.rs` (`UNPREFIXED`, `GUEST_SEGMENTS` += `"auth"`, `"reset-password"`, `COMMON_GUEST_FILES`). Add guest portal integration tests in `web_ui_guest/tests/oauth.rs`.
   - **Files Touched:**
