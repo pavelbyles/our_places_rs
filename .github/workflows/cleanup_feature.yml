@@ -55,9 +55,12 @@ jobs:
             SAFE_SCHEMA_name="_$SAFE_SCHEMA_name"
           fi
 
+          SAFE_BUCKET_slug=$("$GITHUB_WORKSPACE/scripts/gcs_bucket_suffix.sh" "$SAFE_BRANCH_slug")
           echo "SERVICE_SUFFIX=$SAFE_BRANCH_slug" >> $GITHUB_OUTPUT
+          echo "BUCKET_SUFFIX=$SAFE_BUCKET_slug" >> $GITHUB_OUTPUT
           echo "SCHEMA_NAME=$SAFE_SCHEMA_name" >> $GITHUB_OUTPUT
           echo "Target Suffix: $SAFE_BRANCH_slug"
+          echo "Target Bucket Suffix: $SAFE_BUCKET_slug"
           echo "Target Schema: $SAFE_SCHEMA_name"
 
       - name: Delete Cloud Run Services
@@ -94,9 +97,9 @@ jobs:
 
       - name: Delete GCS Buckets
         env:
-          SERVICE_SUFFIX: ${{ steps.target.outputs.SERVICE_SUFFIX }}
+          BUCKET_SUFFIX: ${{ steps.target.outputs.BUCKET_SUFFIX }}
         run: |
-          SUFFIX="$SERVICE_SUFFIX"
+          SUFFIX="$BUCKET_SUFFIX"
 
           echo "Attempting to delete raw image bucket..."
           gcloud storage rm --recursive "gs://our-places-gcs-img-raw-$SUFFIX" || echo "Bucket not found."
