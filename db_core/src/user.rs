@@ -103,6 +103,51 @@ pub(crate) async fn record_user_history(conn: &mut PgConnection, current: &User)
     Ok(())
 }
 
+/// Locks the user row for the rest of the transaction without writing history yet.
+pub(crate) async fn lock_user_for_update(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<User>> {
+    query_user!(select "WHERE id = $1 FOR UPDATE", id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| DbError::from_sqlx_contended(e, "lock user"))
+}
+
+/// Completes the `"user"` row update during unverified booker-to-OAuth conversion.
+pub(crate) async fn finalize_unverified_booker_oauth_update(
+    conn: &mut PgConnection,
+    id: Uuid,
+    locked_hash: &str,
+    first_name: &str,
+    last_name: &str,
+    preferred_locale: Option<&str>,
+) -> Result<User> {
+    query_user!(
+        returning
+        r#"
+        UPDATE "user"
+        SET
+            password_hash = $2,
+            first_name = $3,
+            last_name = $4,
+            is_verified = TRUE,
+            verification_code = NULL,
+            verification_code_expires_at = NULL,
+            preferred_locale = COALESCE(preferred_locale, $5),
+            updated_at = NOW()
+        WHERE id = $1"#,
+        id,
+        locked_hash,
+        first_name,
+        last_name,
+        preferred_locale,
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(DbError::from)
+}
+
 /// Locks the user row for the rest of the transaction and records its
 /// current state in `user_history` before the caller changes it.
 pub(crate) async fn lock_and_snapshot(conn: &mut PgConnection, id: Uuid) -> Result<User> {

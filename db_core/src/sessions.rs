@@ -206,3 +206,15 @@ impl SessionsDb {
         Ok(rows_affected)
     }
 }
+
+/// Revokes all active sessions for `user_id` on an open transaction connection.
+pub async fn delete_user_sessions_conn(
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+) -> crate::error::Result<u64> {
+    let rows_affected = sqlx::query!("DELETE FROM sessions WHERE user_id = $1", user_id)
+        .execute(conn)
+        .await?
+        .rows_affected();
+    Ok(rows_affected)
+}

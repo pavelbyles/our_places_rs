@@ -2,9 +2,10 @@
 
 use chrono::{DateTime, Utc};
 use common::oauth::{LinkedIdentitySummary, OAuthProvider};
-use sqlx::{PgConnection, PgExecutor};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
+use crate::action_token::{is_password_pending, locked_password_sentinel};
 use crate::error::{DbError, Result, SQLSTATE_UNIQUE_VIOLATION, sqlstate};
 use crate::models::{User, UserRole};
 
@@ -194,112 +195,195 @@ pub async fn link_identity_conn(
     Ok(row)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use sqlx::PgPool;
-    use sqlx_db_tester::TestPg;
-    use std::path::Path;
-
-    fn test_db() -> TestPg {
-        dotenvy::dotenv().ok();
-        let db_url = match std::env::var(crate::DATABASE_URL_ENV) {
-            Ok(url) => url,
-            Err(_) => "postgres://postgres:password@localhost:5432/our_places".to_string(),
-        };
-        TestPg::new(db_url, Path::new("./migrations"))
-    }
-
-    async fn seed_user(
-        pool: &PgPool,
-        email: &str,
-        is_active: bool,
-        deleted: bool,
-    ) -> std::result::Result<Uuid, Box<dyn std::error::Error>> {
-        let id = Uuid::now_v7();
-        sqlx::query(
-            r#"
-            INSERT INTO "user" (id, email, password_hash, first_name, last_name, is_active, is_verified, attributes, roles, default_currency, deleted_at)
-            VALUES ($1, $2, 'hash', 'Test', 'User', $3, TRUE, '{}'::jsonb, ARRAY['booker']::user_role[], 'USD', CASE WHEN $4 THEN NOW() ELSE NULL END)
-            "#,
-        )
-        .bind(id)
-        .bind(email)
-        .bind(is_active)
-        .bind(deleted)
-        .execute(pool)
+/// Unlinks `provider` from `user_id` under a `FOR UPDATE` row lock, returning:
+/// - [`DbError::IdentityNotFound`] (`404`) if `provider` is not linked
+/// - [`DbError::CannotUnlinkLastAuthMethod`] (`409`) if unlinking would leave no password and no other identity
+#[tracing::instrument(skip(pool))]
+pub async fn unlink_identity_checked(
+    pool: &PgPool,
+    user_id: Uuid,
+    provider: OAuthProvider,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query!("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *tx)
         .await?;
-        Ok(id)
+
+    let user_row = sqlx::query!(
+        r#"
+        SELECT password_hash, is_active, deleted_at
+        FROM "user"
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+        user_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| DbError::from_sqlx_contended(e, "unlink identity user lock"))?
+    .ok_or(DbError::Sqlx(sqlx::Error::RowNotFound))?;
+
+    if !user_row.is_active || user_row.deleted_at.is_some() {
+        return Err(DbError::OAuthAccountNotEligible);
     }
 
-    #[tokio::test]
-    async fn link_find_list_and_unique_constraints()
-    -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let tdb = test_db();
-        let pool = tdb.get_pool().await;
+    let linked_providers = sqlx::query_scalar!(
+        r#"
+        SELECT provider
+        FROM user_identities
+        WHERE user_id = $1
+        FOR UPDATE
+        "#,
+        user_id,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| DbError::from_sqlx_contended(e, "unlink identity rows lock"))?;
 
-        let u1 = seed_user(&pool, "Alice@Example.com", true, false).await?;
-        let u2 = seed_user(&pool, "bob@example.com", false, true).await?;
+    let target_provider = provider.as_str();
+    if !linked_providers.iter().any(|p| p == target_provider) {
+        return Err(DbError::IdentityNotFound(target_provider.to_string()));
+    }
 
-        let mut tx = pool.begin().await?;
-        let created = link_identity_conn(
-            &mut tx,
-            u1,
-            OAuthProvider::Google,
-            "sub-123",
-            Some("alice@gmail.com"),
-        )
+    let other_identities = linked_providers
+        .iter()
+        .filter(|p| p.as_str() != target_provider)
+        .count();
+    let has_password = !is_password_pending(&user_row.password_hash);
+
+    if !has_password && other_identities == 0 {
+        return Err(DbError::CannotUnlinkLastAuthMethod);
+    }
+
+    sqlx::query!(
+        r#"
+        DELETE FROM user_identities
+        WHERE user_id = $1
+          AND provider = $2
+        "#,
+        user_id,
+        target_provider,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Parameters for atomically converting an unverified `booker` account to an OAuth-linked account.
+#[derive(Debug, Clone)]
+pub struct ConvertUnverifiedBookerParams<'a> {
+    /// Target user row ID.
+    pub user_id: Uuid,
+    /// Normalized lowercase email verified by the provider.
+    pub normalized_email: &'a str,
+    /// Sanitized first name from provider claims.
+    pub first_name: &'a str,
+    /// Sanitized last name from provider claims.
+    pub last_name: &'a str,
+    /// Active guest portal locale to backfill if `preferred_locale` is `NULL`.
+    pub preferred_locale: Option<&'a str>,
+    /// External identity provider (`google`).
+    pub provider: OAuthProvider,
+    /// Immutable provider subject (`sub`).
+    pub subject: &'a str,
+    /// Provider email stored on `user_identities`.
+    pub provider_email: Option<&'a str>,
+}
+
+/// Atomically converts an unverified `booker` account into a verified OAuth-linked user.
+///
+/// Locks `"user"` `FOR UPDATE` first and re-verifies every eligibility invariant
+/// (`is_active`, `deleted_at IS NULL`, `!is_verified`, matching email, strictly `[Booker]` role,
+/// zero existing `user_identities`, and zero prior verified `user_history` rows).
+#[tracing::instrument(skip(conn, params))]
+pub async fn convert_unverified_booker_to_oauth_conn(
+    conn: &mut PgConnection,
+    params: ConvertUnverifiedBookerParams<'_>,
+) -> Result<(User, UserIdentity)> {
+    sqlx::query!("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *conn)
         .await?;
-        tx.commit().await?;
 
-        let found = find_user_by_identity(&pool, OAuthProvider::Google, "sub-123").await?;
-        let (found_user, found_identity) = found.ok_or("expected identity match")?;
-        assert_eq!(found_user.id, u1);
-        assert_eq!(found_identity.id, created.id);
+    let current = crate::user::lock_user_for_update(conn, params.user_id)
+        .await?
+        .ok_or(DbError::OAuthAccountNotEligible)?;
 
-        let listed = list_identities_for_user(&pool, u1).await?;
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].to_summary()?.provider, OAuthProvider::Google);
+    let eligible_row = current.is_active
+        && current.deleted_at.is_none()
+        && !current.is_verified
+        && current.email.eq_ignore_ascii_case(params.normalized_email)
+        && current.roles == vec![UserRole::Booker];
 
-        // Duplicate (provider, subject) across different users -> OAuthIdentityAlreadyLinked
-        let mut tx2 = pool.begin().await?;
-        let dup_sub = link_identity_conn(
-            &mut tx2,
-            u2,
-            OAuthProvider::Google,
-            "sub-123",
-            Some("bob@gmail.com"),
-        )
-        .await;
-        assert!(matches!(dup_sub, Err(DbError::OAuthIdentityAlreadyLinked)));
-        tx2.rollback().await?;
-
-        // Second Google identity for same user -> OAuthProviderAlreadyLinked
-        let mut tx3 = pool.begin().await?;
-        let dup_user = link_identity_conn(
-            &mut tx3,
-            u1,
-            OAuthProvider::Google,
-            "sub-999",
-            Some("alice2@gmail.com"),
-        )
-        .await;
-        assert!(matches!(dup_user, Err(DbError::OAuthProviderAlreadyLinked)));
-        tx3.rollback().await?;
-
-        // get_user_by_email_ci matches mixed case and also returns inactive/deleted accounts
-        let ci_u1 = crate::user::get_user_by_email_ci(&pool, "  ALICE@example.COM ")
-            .await?
-            .ok_or("expected ci match for u1")?;
-        assert_eq!(ci_u1.id, u1);
-
-        let ci_u2 = crate::user::get_user_by_email_ci(&pool, "BOB@example.com")
-            .await?
-            .ok_or("expected ci match for inactive/deleted u2")?;
-        assert_eq!(ci_u2.id, u2);
-        assert!(!ci_u2.is_active);
-        assert!(ci_u2.deleted_at.is_some());
-
-        Ok(())
+    if !eligible_row {
+        return Err(DbError::OAuthAccountNotEligible);
     }
+
+    let has_identities = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM user_identities WHERE user_id = $1) AS "exists!""#,
+        current.id,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+
+    let had_verified_history = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM user_history WHERE user_id = $1 AND is_verified = TRUE) AS "exists!""#,
+        current.id,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+
+    if has_identities || had_verified_history {
+        return Err(DbError::OAuthAccountNotEligible);
+    }
+
+    crate::user::record_user_history(conn, &current).await?;
+    crate::sessions::delete_user_sessions_conn(conn, current.id).await?;
+
+    sqlx::query!(
+        r#"
+        UPDATE account_action_token
+        SET used_at = NOW()
+        WHERE user_id = $1
+          AND used_at IS NULL
+        "#,
+        current.id,
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| DbError::from_sqlx_contended(e, "revoke action tokens during oauth conversion"))?;
+
+    sqlx::query!(
+        r#"
+        INSERT INTO booker_profiles (user_id)
+        VALUES ($1)
+        ON CONFLICT (user_id) DO NOTHING
+        "#,
+        current.id,
+    )
+    .execute(&mut *conn)
+    .await?;
+
+    let locked_hash = locked_password_sentinel();
+    let updated_user = crate::user::finalize_unverified_booker_oauth_update(
+        conn,
+        current.id,
+        &locked_hash,
+        params.first_name,
+        params.last_name,
+        params.preferred_locale,
+    )
+    .await?;
+
+    let identity = link_identity_conn(
+        conn,
+        current.id,
+        params.provider,
+        params.subject,
+        params.provider_email,
+    )
+    .await?;
+
+    Ok((updated_user, identity))
 }

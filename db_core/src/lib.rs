@@ -69,6 +69,8 @@ mod turnover_tests;
 pub mod user;
 /// External OAuth / OIDC identity links (`user_identities`).
 pub mod user_identity;
+#[cfg(test)]
+mod user_identity_tests;
 
 pub use sqlx::PgPool;
 use tracing::info;
