@@ -43,6 +43,8 @@ pub mod message_template;
 pub mod models;
 /// How money amounts are shown to people.
 pub mod money;
+/// Shared Google OAuth / OIDC types, error codes, and claim sanitizers.
+pub mod oauth;
 /// Host payout states and ledger types.
 pub mod payout;
 /// Stay pricing.
