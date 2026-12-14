@@ -1757,10 +1757,12 @@ jobs:
         run: |
           REGION="${{ env.REGION }}"
           lookup() {
-            gcloud run services describe "$1" --region "$REGION" --format 'value(status.url)' 2>/dev/null || true
+            local service="$1"
+            gcloud run services describe "$service" --region "$REGION" --format 'value(status.url)' 2>/dev/null || true
           }
           lookup_guest() {
-            gcloud run services describe "$1" --region "$REGION" --format=json 2>/dev/null \
+            local service="$1"
+            gcloud run services describe "$service" --region "$REGION" --format=json 2>/dev/null \
               | jq -r '.spec.template.spec.containers[0].env[]? | select(.name == "GUEST_PORTAL_URL") | .value' || true
           }
           GUEST_URL=${GUEST_URL:-$(lookup_guest "${{ env.SERVICE_PREFIX_WEB_UI_GUEST }}-$SUFFIX")}
