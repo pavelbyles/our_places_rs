@@ -10,6 +10,7 @@
 | **#56** | Refactor pricing into its own module | `56-refactor-pricing-into-its-own-module` |
 | **#57** | Dynamic seasonal pricing calculation | `feat/57-dynamic-seasonal-pricing` |
 | **#63** | Verified guest review system | `feat/63-verified-guest-review-system` |
+| **#107** | Social Login with Google | `feat/107-social-login-with-gl` |
 
 ---
 
@@ -24,6 +25,7 @@ If running commands manually without `create_worktree.py`:
 
 2. **Format Branch Name**:
    - Convert title to lowercase hyphenated slug.
+   - Replace `"google"`, `"goog"`, or close misspellings (e.g., `"g00gle"`) with `gl` to satisfy GCS bucket naming restrictions.
    - Assemble `feat/<issue_number>-<slug>`.
    - Ensure `length < 63` characters.
 

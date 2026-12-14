@@ -867,6 +867,9 @@ jobs:
       # Map view (#103, spec §1.4): fixes each approximate listing's offset. listing_api only.
       LOCATION_OFFSET_KEY: ${{ secrets[format('LOCATION_OFFSET_KEY_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       SYSTEM_ADMIN_PASSWORD: ${{ secrets[format('SYSTEM_ADMIN_PASSWORD_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
+      # Google OAuth 2.0 / OIDC (#107): optional; user_api only uses the secret.
+      GOOGLE_CLIENT_ID: ${{ vars[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] || secrets[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets[format('GOOGLE_CLIENT_SECRET_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
     permissions:
       contents: "read"
       id-token: "write"
@@ -1265,6 +1268,8 @@ jobs:
             GCP_PROJECT_ID=${{ env.PROJECT_ID }}
             JWT_SECRET=${{ env.JWT_SECRET }}
             SYSTEM_ADMIN_PASSWORD=${{ env.SYSTEM_ADMIN_PASSWORD }}
+            GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
+            GOOGLE_CLIENT_SECRET=${{ env.GOOGLE_CLIENT_SECRET }}
           flags: "--no-allow-unauthenticated --service-account ${{ env.SA_USER_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=256Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --quiet"
 
 
@@ -1291,6 +1296,7 @@ jobs:
       # Custom domain (e.g. https://ourplaces.io) on main and dev only; feature
       # branches use their own Cloud Run URL (spec 102 §1.9, D9).
       PUBLIC_URL: ${{ github.ref == 'refs/heads/main' && vars.GUEST_PORTAL_URL_PROD || (github.ref == 'refs/heads/dev' && vars.GUEST_PORTAL_URL_DEV || '') }}
+      GOOGLE_CLIENT_ID: ${{ vars[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] || secrets[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
     outputs:
       url: ${{ steps.deploy.outputs.url }}
       # The origin the guest serves canonical and sitemap URLs from.
@@ -1462,6 +1468,7 @@ jobs:
             MAP_TILES_BASE_URL=${{ steps.map_tiles.outputs.url }}
             GUEST_PORTAL_URL=${{ steps.public_url.outputs.url }}
             SEO_INDEXABLE=${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}
+            GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
           flags: "--allow-unauthenticated --service-account ${{ env.SA_WEB_APP }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --max-instances=4 --memory=512Mi --quiet"
 
       # Long branch names exceed the 63-character DNS label, so Cloud Run
@@ -1515,6 +1522,7 @@ jobs:
       # Custom domain (e.g. https://admin.ourplaces.io) on main and dev only;
       # allowed by the bucket CORS rule.
       PUBLIC_URL: ${{ github.ref == 'refs/heads/main' && vars.ADMIN_PORTAL_URL_PROD || (github.ref == 'refs/heads/dev' && vars.ADMIN_PORTAL_URL_DEV || '') }}
+      GOOGLE_CLIENT_ID: ${{ vars[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] || secrets[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
     outputs:
       url: ${{ steps.deploy.outputs.url }}
       # The custom domain, else this run's service URL.
@@ -1660,6 +1668,7 @@ jobs:
             BOOKING_API_AUDIENCE=${{ needs.deploy-api.outputs.booking_url }}
             USER_API_AUDIENCE=${{ needs.deploy-api.outputs.user_url }}
             MAP_TILES_BASE_URL=${{ steps.map_tiles.outputs.url }}
+            GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
           flags: "--allow-unauthenticated --service-account ${{ env.SA_WEB_APP }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --max-instances=4 --memory=512Mi --quiet"
 
       # The admin portal uploads listing photos from the browser straight to

@@ -19,6 +19,7 @@ Every variable the services read, where it comes from in each environment, and t
 | `SYSTEM_ADMIN_PASSWORD_DEV` / `_PROD` | **yes (new)** | Password for `admin@ourplaces.io`, which user_api creates on first boot against an empty schema (every new branch). At least 12 characters; the deploy fails fast otherwise. Ignored once the admin exists, so change an existing admin's password in the app. Generate with `openssl rand -base64 24`. |
 | `CRON_SECRET_DEV` / `_PROD`           | yes           | `x-cron-secret` header for booking_api's `/api/v1/internal/cron/*` sweeps.                                                                                                                                                                                                                              |
 | `LOCATION_OFFSET_KEY_DEV` / `_PROD`   | **yes (new, #103)** | listing_api's `LOCATION_OFFSET_KEY`. **Never rotate it** once set (see §5). If unset, the deploy fails before listing_api is deployed. Generate with `openssl rand -hex 32`. |
+| `GOOGLE_CLIENT_SECRET_DEV` / `_PROD`  | optional (#107)     | Google OAuth 2.0 client secret for `user_api` code exchange. Never passed to portals. When unset, Google Sign-In returns `503 OAUTH_NOT_CONFIGURED`. |
 
 ### Variables
 
@@ -39,6 +40,7 @@ Every variable the services read, where it comes from in each environment, and t
 | `SEO_TWITTER_SITE` (per env, optional)                                    | optional (#102)    | The X account for `twitter:site`, e.g. `@ourplaces`. Not yet wired into the workflow; set it on the guest service by hand until it is. |
 | `INFRA_GCS_MAP_TILES_BUCKET_PREFIX`                                       | yes (#103)         | Map tile bucket prefix (`our-places-gcs-map-tiles`). The buckets are `<prefix>-dev` and `<prefix>-prod`, public-read, shared by every branch. If unset while a `MAP_TILES_VERSION_*` is set, the run fails. See §5. |
 | `MAP_TILES_VERSION_DEV` / `_PROD`                                         | optional (#103)    | Which tile build the portals use: a build date, `YYYYMMDD`. If unset, maps are off and the portals deploy without them. Any other format fails the tile job. See §5 for updating and rolling back. |
+| `GOOGLE_CLIENT_ID_DEV` / `_PROD`                                          | optional (#107)    | Public Google OAuth 2.0 client ID (read from Variables, falling back to Secrets). Passed to `user_api`, `web_ui_guest`, and `web_ui_admin`. When unset, "Continue with Google" is hidden and `/auth/google` returns `404`. |
 
 No longer read by the workflow: `INFRA_GATEWAY_API_KEY_*`, `INFRA_*_API_URL_DEV`, `POSTGRES_DB_DEV`. The portals now call the APIs' Cloud Run URLs directly, because the API Gateway spec (`openapi.yaml`) does not cover the routes they use.
 
