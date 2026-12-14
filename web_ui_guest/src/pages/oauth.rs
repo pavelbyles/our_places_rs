@@ -22,8 +22,8 @@ use topcoat::view::{View, component, view};
 use web_client::get_api_client;
 use web_client::oauth::{
     GoogleOAuthPortalConfig, OAUTH_LINK_COOKIE_NAME, OAUTH_LINK_TTL_SECS, OAUTH_STATE_COOKIE_NAME,
-    OAUTH_STATE_TTL_SECS, OAuthCookieSigner, constant_time_eq, generate_pkce_pair,
-    generate_random_token, safe_oauth_redirect,
+    OAUTH_STATE_TTL_SECS, OAuthCookieSigner, OAuthStateClaims, constant_time_eq,
+    generate_pkce_pair, generate_random_token, safe_oauth_redirect,
 };
 use web_client::session::require_guest;
 use web_ui_common::components::domain::google_sign_in_button::oauth_error_from_call;
@@ -94,7 +94,7 @@ fn set_oauth_state_cookie(cx: &Cx, value: String) {
 }
 
 fn clear_oauth_state_cookie(cx: &Cx) {
-    let cookie = Cookie::build((OAUTH_STATE_COOKIE_NAME, String::new()))
+    let cookie = Cookie::build((OAUTH_STATE_COOKIE_NAME, String::default()))
         .path(OAUTH_STATE_COOKIE_PATH)
         .max_age(Duration::ZERO)
         .same_site(SameSite::Lax)
@@ -118,7 +118,7 @@ fn set_oauth_link_cookie(cx: &Cx, locale: SupportedLocale, value: String) {
 }
 
 fn clear_oauth_link_cookie(cx: &Cx, locale: SupportedLocale) {
-    let cookie = Cookie::build((OAUTH_LINK_COOKIE_NAME, String::new()))
+    let cookie = Cookie::build((OAUTH_LINK_COOKIE_NAME, String::default()))
         .path(oauth_link_cookie_path(locale))
         .max_age(Duration::ZERO)
         .same_site(SameSite::Lax)
@@ -238,6 +238,147 @@ pub async fn oauth_google_link_init(cx: &Cx) -> Result<Response> {
     Ok(direct_redirect(StatusCode::SEE_OTHER, &authorize_url))
 }
 
+fn callback_error_redirect(
+    locale: SupportedLocale,
+    is_link_flow: bool,
+    err: OAuthUiError,
+) -> Response {
+    let target = if is_link_flow {
+        profile_error_url(locale, err)
+    } else {
+        login_error_url(locale, err)
+    };
+    direct_redirect(StatusCode::SEE_OTHER, &target)
+}
+
+fn validate_callback_code(
+    query: &CallbackQuery,
+    state_claims: &OAuthStateClaims,
+) -> std::result::Result<String, Response> {
+    let flow_locale = state_claims.locale;
+    let is_link_flow = matches!(state_claims.flow, OAuthFlowIntent::Link { .. });
+
+    if query.error.is_some() {
+        return Err(callback_error_redirect(
+            flow_locale,
+            is_link_flow,
+            OAuthUiError::Cancelled,
+        ));
+    }
+
+    let Some(query_state) = query.state.as_deref() else {
+        return Err(callback_error_redirect(
+            flow_locale,
+            is_link_flow,
+            OAuthUiError::SessionExpired,
+        ));
+    };
+
+    if !constant_time_eq(query_state, &state_claims.state) {
+        tracing::warn!("Google OAuth callback CSRF state mismatch");
+        return Err(callback_error_redirect(
+            flow_locale,
+            is_link_flow,
+            OAuthUiError::SessionExpired,
+        ));
+    }
+
+    query
+        .code
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            callback_error_redirect(flow_locale, is_link_flow, OAuthUiError::VerificationFailed)
+        })
+}
+
+async fn complete_guest_link_callback(
+    cx: &Cx,
+    initiating_user_id: uuid::Uuid,
+    code: String,
+    state_claims: OAuthStateClaims,
+) -> Result<Response> {
+    let flow_locale = state_claims.locale;
+    let Ok(guest) = require_guest(cx).await else {
+        return Ok(direct_redirect(
+            StatusCode::SEE_OTHER,
+            &login_error_url(flow_locale, OAuthUiError::SessionExpired),
+        ));
+    };
+    if guest.user_id != initiating_user_id {
+        tracing::warn!("OAuth link callback active user differs from initiating_user_id");
+        return Ok(direct_redirect(
+            StatusCode::SEE_OTHER,
+            &profile_error_url(flow_locale, OAuthUiError::SessionExpired),
+        ));
+    }
+    let user_jwt = service_token(cx, &guest)?;
+    let req_body = OAuthProfileLinkRequest {
+        code,
+        code_verifier: state_claims.code_verifier,
+        nonce: state_claims.nonce,
+        portal: PortalTarget::Guest,
+    };
+    match get_api_client(cx)
+        .link_my_google_identity_as(&req_body, &user_jwt)
+        .await
+    {
+        Ok(_) => Ok(direct_redirect(
+            StatusCode::SEE_OTHER,
+            &profile_linked_url(flow_locale),
+        )),
+        Err(err) => Ok(direct_redirect(
+            StatusCode::SEE_OTHER,
+            &profile_error_url(flow_locale, oauth_error_from_call(&err)),
+        )),
+    }
+}
+
+async fn complete_guest_login_callback(
+    cx: &Cx,
+    code: String,
+    state_claims: OAuthStateClaims,
+    safe_next: &str,
+) -> Result<Response> {
+    let flow_locale = state_claims.locale;
+    let req_body = OAuthExchangeRequest {
+        code,
+        code_verifier: state_claims.code_verifier,
+        nonce: state_claims.nonce,
+        portal: PortalTarget::Guest,
+        preferred_locale: Some(flow_locale.code().to_string()),
+    };
+    match get_api_client(cx).oauth_google_exchange(&req_body).await {
+        Ok(OAuthExchangeResponse::Authenticated { user }) => {
+            match start_guest_session_with_locale(cx, &user, flow_locale).await {
+                Ok(()) => Ok(direct_redirect(StatusCode::SEE_OTHER, safe_next)),
+                Err(err) => {
+                    tracing::error!(error = %err, "failed to establish guest OAuth session");
+                    Ok(direct_redirect(
+                        StatusCode::SEE_OTHER,
+                        &login_error_url(flow_locale, OAuthUiError::ProviderUnavailable),
+                    ))
+                }
+            }
+        }
+        Ok(OAuthExchangeResponse::LinkConfirmationRequired { link_token, .. }) => {
+            set_oauth_link_cookie(cx, flow_locale, link_token);
+            let target = format!(
+                "/{}/auth/link-google?next={}", // l10n-allow: dynamic locale prefix
+                flow_locale.code(),
+                urlencode(safe_next)
+            );
+            Ok(direct_redirect(StatusCode::SEE_OTHER, &target))
+        }
+        Err(err) => Ok(direct_redirect(
+            StatusCode::SEE_OTHER,
+            &login_error_url(flow_locale, oauth_error_from_call(&err)),
+        )),
+    }
+}
+
 /// Handles Google's OAuth 2.0 callback (`GET /auth/google/callback`), always clearing
 /// `op_oauth_state` regardless of query parsing, cancellation, or error outcomes.
 #[route(GET "/auth/google/callback")]
@@ -258,145 +399,44 @@ pub async fn oauth_google_callback(cx: &Cx) -> Result<Response> {
     let fallback_locale = locale_from_cookie(cx);
     let Ok(query) = parse_query_params::<CallbackQuery>(cx) else {
         tracing::warn!("malformed Google OAuth callback query parameters");
-        return Ok(direct_redirect(
-            StatusCode::SEE_OTHER,
-            &login_error_url(fallback_locale, OAuthUiError::SessionExpired),
+        return Ok(callback_error_redirect(
+            fallback_locale,
+            false,
+            OAuthUiError::SessionExpired,
         ));
     };
 
     let Some(raw_cookie) = raw_state_cookie else {
         tracing::warn!("Google OAuth callback missing op_oauth_state cookie");
-        return Ok(direct_redirect(
-            StatusCode::SEE_OTHER,
-            &login_error_url(fallback_locale, OAuthUiError::SessionExpired),
+        return Ok(callback_error_redirect(
+            fallback_locale,
+            false,
+            OAuthUiError::SessionExpired,
         ));
     };
 
     let Ok(state_claims) = signer.verify_state(&raw_cookie, PortalTarget::Guest) else {
         tracing::warn!("Google OAuth callback invalid or expired op_oauth_state cookie");
-        return Ok(direct_redirect(
-            StatusCode::SEE_OTHER,
-            &login_error_url(fallback_locale, OAuthUiError::SessionExpired),
+        return Ok(callback_error_redirect(
+            fallback_locale,
+            false,
+            OAuthUiError::SessionExpired,
         ));
     };
 
-    let flow_locale = state_claims.locale;
-    let is_link_flow = matches!(state_claims.flow, OAuthFlowIntent::Link { .. });
-
-    if query.error.is_some() {
-        let target = if is_link_flow {
-            profile_error_url(flow_locale, OAuthUiError::Cancelled)
-        } else {
-            login_error_url(flow_locale, OAuthUiError::Cancelled)
-        };
-        return Ok(direct_redirect(StatusCode::SEE_OTHER, &target));
-    }
-
-    let Some(query_state) = query.state.as_deref() else {
-        let target = if is_link_flow {
-            profile_error_url(flow_locale, OAuthUiError::SessionExpired)
-        } else {
-            login_error_url(flow_locale, OAuthUiError::SessionExpired)
-        };
-        return Ok(direct_redirect(StatusCode::SEE_OTHER, &target));
+    let code = match validate_callback_code(&query, &state_claims) {
+        Ok(code) => code,
+        Err(response) => return Ok(response),
     };
 
-    if !constant_time_eq(query_state, &state_claims.state) {
-        tracing::warn!("Google OAuth callback CSRF state mismatch");
-        let target = if is_link_flow {
-            profile_error_url(flow_locale, OAuthUiError::SessionExpired)
-        } else {
-            login_error_url(flow_locale, OAuthUiError::SessionExpired)
-        };
-        return Ok(direct_redirect(StatusCode::SEE_OTHER, &target));
-    }
-
-    let Some(code) = query
-        .code
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-    else {
-        let target = if is_link_flow {
-            profile_error_url(flow_locale, OAuthUiError::VerificationFailed)
-        } else {
-            login_error_url(flow_locale, OAuthUiError::VerificationFailed)
-        };
-        return Ok(direct_redirect(StatusCode::SEE_OTHER, &target));
-    };
-
-    let api = get_api_client(cx);
-    let locale_fallback = format!("/{}", flow_locale.code()); // l10n-allow: dynamic locale prefix
+    let locale_fallback = format!("/{}", state_claims.locale.code()); // l10n-allow: dynamic locale prefix
     let safe_next = safe_oauth_redirect(Some(&state_claims.next), &locale_fallback);
-
     match state_claims.flow {
         OAuthFlowIntent::Link { initiating_user_id } => {
-            let Ok(guest) = require_guest(cx).await else {
-                return Ok(direct_redirect(
-                    StatusCode::SEE_OTHER,
-                    &login_error_url(flow_locale, OAuthUiError::SessionExpired),
-                ));
-            };
-            if guest.user_id != initiating_user_id {
-                tracing::warn!("OAuth link callback active user differs from initiating_user_id");
-                return Ok(direct_redirect(
-                    StatusCode::SEE_OTHER,
-                    &profile_error_url(flow_locale, OAuthUiError::SessionExpired),
-                ));
-            }
-            let user_jwt = service_token(cx, &guest)?;
-            let req_body = OAuthProfileLinkRequest {
-                code: code.to_string(),
-                code_verifier: state_claims.code_verifier,
-                nonce: state_claims.nonce,
-                portal: PortalTarget::Guest,
-            };
-            match api.link_my_google_identity_as(&req_body, &user_jwt).await {
-                Ok(_) => Ok(direct_redirect(
-                    StatusCode::SEE_OTHER,
-                    &profile_linked_url(flow_locale),
-                )),
-                Err(err) => Ok(direct_redirect(
-                    StatusCode::SEE_OTHER,
-                    &profile_error_url(flow_locale, oauth_error_from_call(&err)),
-                )),
-            }
+            complete_guest_link_callback(cx, initiating_user_id, code, state_claims).await
         }
         OAuthFlowIntent::Login => {
-            let req_body = OAuthExchangeRequest {
-                code: code.to_string(),
-                code_verifier: state_claims.code_verifier,
-                nonce: state_claims.nonce,
-                portal: PortalTarget::Guest,
-                preferred_locale: Some(flow_locale.code().to_string()),
-            };
-            match api.oauth_google_exchange(&req_body).await {
-                Ok(OAuthExchangeResponse::Authenticated { user }) => {
-                    match start_guest_session_with_locale(cx, &user, flow_locale).await {
-                        Ok(()) => Ok(direct_redirect(StatusCode::SEE_OTHER, &safe_next)),
-                        Err(err) => {
-                            tracing::error!(error = %err, "failed to establish guest OAuth session");
-                            Ok(direct_redirect(
-                                StatusCode::SEE_OTHER,
-                                &login_error_url(flow_locale, OAuthUiError::ProviderUnavailable),
-                            ))
-                        }
-                    }
-                }
-                Ok(OAuthExchangeResponse::LinkConfirmationRequired { link_token, .. }) => {
-                    set_oauth_link_cookie(cx, flow_locale, link_token);
-                    let target = format!(
-                        "/{}/auth/link-google?next={}", // l10n-allow: dynamic locale prefix
-                        flow_locale.code(),
-                        urlencode(&safe_next)
-                    );
-                    Ok(direct_redirect(StatusCode::SEE_OTHER, &target))
-                }
-                Err(err) => Ok(direct_redirect(
-                    StatusCode::SEE_OTHER,
-                    &login_error_url(flow_locale, oauth_error_from_call(&err)),
-                )),
-            }
+            complete_guest_login_callback(cx, code, state_claims, &safe_next).await
         }
     }
 }

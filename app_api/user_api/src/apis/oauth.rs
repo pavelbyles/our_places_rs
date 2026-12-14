@@ -191,6 +191,100 @@ enum CreateGuestOutcome {
     RetryResolution,
 }
 
+async fn resolve_existing_email_user(
+    pool: &PgPool,
+    oauth_service: &GoogleOAuthService,
+    user: User,
+    claims: &VerifiedGoogleClaims,
+    portal: PortalTarget,
+    preferred_locale: Option<&str>,
+) -> Result<(OAuthExchangeResponse, &'static str), ApiError> {
+    ensure_user_active(&user)?;
+
+    if user.is_verified && is_password_pending(&user.password_hash) {
+        if portal == PortalTarget::Admin {
+            require_admin_role(&user)?;
+        }
+        let identities = list_identities_for_user(pool, user.id)
+            .await
+            .map_err(ApiError::Database)?;
+        if identities
+            .iter()
+            .any(|id| id.provider == OAuthProvider::Google.as_str())
+        {
+            return Err(ApiError::OAuthConflict {
+                code: OAUTH_PROVIDER_ALREADY_LINKED,
+                message: "A different Google account is already linked to this account."
+                    .to_string(),
+            });
+        }
+        return Err(ApiError::OAuthForbidden {
+            code: OAUTH_ACCOUNT_NOT_ELIGIBLE,
+            message: "Set a password first or link Google from your signed-in account settings."
+                .to_string(),
+        });
+    }
+
+    if user.is_verified {
+        if portal == PortalTarget::Admin {
+            require_admin_role(&user)?;
+        }
+        let link_token =
+            oauth_service.mint_link_token(user.id, &claims.subject, &claims.email, portal)?;
+        return Ok((
+            OAuthExchangeResponse::LinkConfirmationRequired {
+                link_token,
+                email: user.email,
+            },
+            "link_required",
+        ));
+    }
+
+    // Unverified account auto-conversion (`booker` only, guest portal only)
+    if portal == PortalTarget::Admin || user.roles != vec![UserRole::Booker] {
+        return Err(ApiError::OAuthForbidden {
+            code: OAUTH_ACCOUNT_NOT_ELIGIBLE,
+            message: "This account is not eligible for Google sign-in.".to_string(),
+        });
+    }
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|err| ApiError::Database(DbError::Sqlx(err)))?;
+    sqlx::query!("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| ApiError::Database(DbError::from_sqlx_contended(err, "oauth conversion")))?;
+
+    let (converted, _) = convert_unverified_booker_to_oauth_conn(
+        &mut tx,
+        ConvertUnverifiedBookerParams {
+            user_id: user.id,
+            normalized_email: &claims.email,
+            first_name: &claims.first_name,
+            last_name: &claims.last_name,
+            preferred_locale,
+            provider: OAuthProvider::Google,
+            subject: &claims.subject,
+            provider_email: Some(&claims.email),
+        },
+    )
+    .await
+    .map_err(ApiError::Database)?;
+
+    tx.commit()
+        .await
+        .map_err(|err| ApiError::Database(DbError::Sqlx(err)))?;
+
+    Ok((
+        OAuthExchangeResponse::Authenticated {
+            user: Box::new(map_user_to_common_response(converted)),
+        },
+        "converted",
+    ))
+}
+
 async fn resolve_google_exchange(
     pool: &PgPool,
     oauth_service: &GoogleOAuthService,
@@ -223,97 +317,15 @@ async fn resolve_google_exchange(
             .await
             .map_err(ApiError::Database)?
         {
-            ensure_user_active(&user)?;
-
-            if user.is_verified && is_password_pending(&user.password_hash) {
-                if portal == PortalTarget::Admin {
-                    require_admin_role(&user)?;
-                }
-                let identities = list_identities_for_user(pool, user.id)
-                    .await
-                    .map_err(ApiError::Database)?;
-                if identities
-                    .iter()
-                    .any(|id| id.provider == OAuthProvider::Google.as_str())
-                {
-                    return Err(ApiError::OAuthConflict {
-                        code: OAUTH_PROVIDER_ALREADY_LINKED,
-                        message: "A different Google account is already linked to this account."
-                            .to_string(),
-                    });
-                }
-                return Err(ApiError::OAuthForbidden {
-                    code: OAUTH_ACCOUNT_NOT_ELIGIBLE,
-                    message:
-                        "Set a password first or link Google from your signed-in account settings."
-                            .to_string(),
-                });
-            }
-
-            if user.is_verified {
-                if portal == PortalTarget::Admin {
-                    require_admin_role(&user)?;
-                }
-                let link_token = oauth_service.mint_link_token(
-                    user.id,
-                    &claims.subject,
-                    &claims.email,
-                    portal,
-                )?;
-                return Ok((
-                    OAuthExchangeResponse::LinkConfirmationRequired {
-                        link_token,
-                        email: user.email,
-                    },
-                    "link_required",
-                ));
-            }
-
-            // Unverified account auto-conversion (`booker` only, guest portal only)
-            if portal == PortalTarget::Admin || user.roles != vec![UserRole::Booker] {
-                return Err(ApiError::OAuthForbidden {
-                    code: OAUTH_ACCOUNT_NOT_ELIGIBLE,
-                    message: "This account is not eligible for Google sign-in.".to_string(),
-                });
-            }
-
-            let mut tx = pool
-                .begin()
-                .await
-                .map_err(|err| ApiError::Database(DbError::Sqlx(err)))?;
-            sqlx::query!("SET LOCAL lock_timeout = '5s'")
-                .execute(&mut *tx)
-                .await
-                .map_err(|err| {
-                    ApiError::Database(DbError::from_sqlx_contended(err, "oauth conversion"))
-                })?;
-
-            let (converted, _) = convert_unverified_booker_to_oauth_conn(
-                &mut tx,
-                ConvertUnverifiedBookerParams {
-                    user_id: user.id,
-                    normalized_email: &claims.email,
-                    first_name: &claims.first_name,
-                    last_name: &claims.last_name,
-                    preferred_locale,
-                    provider: OAuthProvider::Google,
-                    subject: &claims.subject,
-                    provider_email: Some(&claims.email),
-                },
+            return resolve_existing_email_user(
+                pool,
+                oauth_service,
+                user,
+                claims,
+                portal,
+                preferred_locale,
             )
-            .await
-            .map_err(ApiError::Database)?;
-
-            tx.commit()
-                .await
-                .map_err(|err| ApiError::Database(DbError::Sqlx(err)))?;
-
-            return Ok((
-                OAuthExchangeResponse::Authenticated {
-                    user: Box::new(map_user_to_common_response(converted)),
-                },
-                "converted",
-            ));
+            .await;
         }
 
         // 3. No matching user

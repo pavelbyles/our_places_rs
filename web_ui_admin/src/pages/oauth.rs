@@ -21,8 +21,8 @@ use topcoat::view::{View, component, view};
 use web_client::get_api_client;
 use web_client::oauth::{
     GoogleOAuthPortalConfig, OAUTH_LINK_COOKIE_NAME, OAUTH_LINK_TTL_SECS, OAUTH_STATE_COOKIE_NAME,
-    OAUTH_STATE_TTL_SECS, OAuthCookieSigner, constant_time_eq, generate_pkce_pair,
-    generate_random_token, safe_oauth_redirect,
+    OAUTH_STATE_TTL_SECS, OAuthCookieSigner, OAuthStateClaims, constant_time_eq,
+    generate_pkce_pair, generate_random_token, safe_oauth_redirect,
 };
 use web_client::session::require_admin;
 use web_ui_common::components::domain::google_sign_in_button::oauth_error_from_call;
@@ -94,7 +94,7 @@ fn set_oauth_state_cookie(cx: &Cx, value: String) {
 }
 
 fn clear_oauth_state_cookie(cx: &Cx) {
-    let cookie = Cookie::build((OAUTH_STATE_COOKIE_NAME, String::new()))
+    let cookie = Cookie::build((OAUTH_STATE_COOKIE_NAME, String::default()))
         .path(OAUTH_STATE_COOKIE_PATH)
         .max_age(Duration::ZERO)
         .same_site(SameSite::Lax)
@@ -114,7 +114,7 @@ fn set_oauth_link_cookie(cx: &Cx, value: String) {
 }
 
 fn clear_oauth_link_cookie(cx: &Cx) {
-    let cookie = Cookie::build((OAUTH_LINK_COOKIE_NAME, String::new()))
+    let cookie = Cookie::build((OAUTH_LINK_COOKIE_NAME, String::default()))
         .path(OAUTH_LINK_COOKIE_PATH)
         .max_age(Duration::ZERO)
         .same_site(SameSite::Lax)
@@ -207,6 +207,141 @@ pub async fn oauth_google_link_init(cx: &Cx) -> Result<Response> {
     Ok(direct_redirect(StatusCode::SEE_OTHER, &authorize_url))
 }
 
+fn callback_error_redirect(is_link_flow: bool, err: OAuthUiError) -> Response {
+    let target = if is_link_flow {
+        account_error_url(err)
+    } else {
+        login_error_url(err)
+    };
+    direct_redirect(StatusCode::SEE_OTHER, &target)
+}
+
+fn validate_callback_code(
+    query: &CallbackQuery,
+    state_claims: &OAuthStateClaims,
+) -> std::result::Result<String, Response> {
+    let is_link_flow = matches!(state_claims.flow, OAuthFlowIntent::Link { .. });
+
+    if query.error.is_some() {
+        return Err(callback_error_redirect(
+            is_link_flow,
+            OAuthUiError::Cancelled,
+        ));
+    }
+
+    let Some(query_state) = query.state.as_deref() else {
+        return Err(callback_error_redirect(
+            is_link_flow,
+            OAuthUiError::SessionExpired,
+        ));
+    };
+
+    if !constant_time_eq(query_state, &state_claims.state) {
+        tracing::warn!("admin Google OAuth callback CSRF state mismatch");
+        return Err(callback_error_redirect(
+            is_link_flow,
+            OAuthUiError::SessionExpired,
+        ));
+    }
+
+    query
+        .code
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| callback_error_redirect(is_link_flow, OAuthUiError::VerificationFailed))
+}
+
+async fn complete_admin_link_callback(
+    cx: &Cx,
+    initiating_user_id: uuid::Uuid,
+    code: String,
+    state_claims: OAuthStateClaims,
+) -> Result<Response> {
+    let Ok(actor) = require_admin(cx).await else {
+        return Ok(direct_redirect(
+            StatusCode::SEE_OTHER,
+            &login_error_url(OAuthUiError::SessionExpired),
+        ));
+    };
+    if actor.user_id != initiating_user_id {
+        tracing::warn!("admin OAuth link callback active user differs from initiating_user_id");
+        return Ok(direct_redirect(
+            StatusCode::SEE_OTHER,
+            &account_error_url(OAuthUiError::SessionExpired),
+        ));
+    }
+    let user_jwt = service_token(cx, &actor)?;
+    let req_body = OAuthProfileLinkRequest {
+        code,
+        code_verifier: state_claims.code_verifier,
+        nonce: state_claims.nonce,
+        portal: PortalTarget::Admin,
+    };
+    match get_api_client(cx)
+        .link_my_google_identity_as(&req_body, &user_jwt)
+        .await
+    {
+        Ok(_) => Ok(direct_redirect(
+            StatusCode::SEE_OTHER,
+            "/account?oauth_linked=1",
+        )),
+        Err(err) => Ok(direct_redirect(
+            StatusCode::SEE_OTHER,
+            &account_error_url(oauth_error_from_call(&err)),
+        )),
+    }
+}
+
+async fn complete_admin_login_callback(
+    cx: &Cx,
+    code: String,
+    state_claims: OAuthStateClaims,
+    safe_next: &str,
+) -> Result<Response> {
+    let req_body = OAuthExchangeRequest {
+        code,
+        code_verifier: state_claims.code_verifier,
+        nonce: state_claims.nonce,
+        portal: PortalTarget::Admin,
+        preferred_locale: None,
+    };
+    match get_api_client(cx).oauth_google_exchange(&req_body).await {
+        Ok(OAuthExchangeResponse::Authenticated { user }) => {
+            let Some(role) = portal_role(&user) else {
+                tracing::warn!(user_id = %user.id, "rejected admin OAuth login for non-console role");
+                return Ok(direct_redirect(
+                    StatusCode::SEE_OTHER,
+                    &login_error_url(OAuthUiError::AccountNotEligible),
+                ));
+            };
+            match start_admin_session(cx, &user, role).await {
+                Ok(()) => Ok(direct_redirect(
+                    StatusCode::SEE_OTHER,
+                    post_login_target(role, safe_next),
+                )),
+                Err(err) => {
+                    tracing::error!(error = %err, "failed to establish admin OAuth session");
+                    Ok(direct_redirect(
+                        StatusCode::SEE_OTHER,
+                        &login_error_url(OAuthUiError::ProviderUnavailable),
+                    ))
+                }
+            }
+        }
+        Ok(OAuthExchangeResponse::LinkConfirmationRequired { link_token, .. }) => {
+            set_oauth_link_cookie(cx, link_token);
+            let target = format!("/auth/link-google?next={}", urlencode(safe_next));
+            Ok(direct_redirect(StatusCode::SEE_OTHER, &target))
+        }
+        Err(err) => Ok(direct_redirect(
+            StatusCode::SEE_OTHER,
+            &login_error_url(oauth_error_from_call(&err)),
+        )),
+    }
+}
+
 /// Handles Google's OAuth 2.0 callback (`GET /auth/google/callback`), always clearing
 /// `op_oauth_state` unconditionally and enforcing `portal_role` before establishing an admin session.
 #[route(GET "/auth/google/callback")]
@@ -225,151 +360,31 @@ pub async fn oauth_google_callback(cx: &Cx) -> Result<Response> {
 
     let Ok(query) = parse_query_params::<CallbackQuery>(cx) else {
         tracing::warn!("malformed admin Google OAuth callback query parameters");
-        return Ok(direct_redirect(
-            StatusCode::SEE_OTHER,
-            &login_error_url(OAuthUiError::SessionExpired),
-        ));
+        return Ok(callback_error_redirect(false, OAuthUiError::SessionExpired));
     };
 
     let Some(raw_cookie) = raw_state_cookie else {
         tracing::warn!("admin Google OAuth callback missing op_oauth_state cookie");
-        return Ok(direct_redirect(
-            StatusCode::SEE_OTHER,
-            &login_error_url(OAuthUiError::SessionExpired),
-        ));
+        return Ok(callback_error_redirect(false, OAuthUiError::SessionExpired));
     };
 
     let Ok(state_claims) = signer.verify_state(&raw_cookie, PortalTarget::Admin) else {
         tracing::warn!("admin Google OAuth callback invalid or expired op_oauth_state cookie");
-        return Ok(direct_redirect(
-            StatusCode::SEE_OTHER,
-            &login_error_url(OAuthUiError::SessionExpired),
-        ));
+        return Ok(callback_error_redirect(false, OAuthUiError::SessionExpired));
     };
 
-    let is_link_flow = matches!(state_claims.flow, OAuthFlowIntent::Link { .. });
-
-    if query.error.is_some() {
-        let target = if is_link_flow {
-            account_error_url(OAuthUiError::Cancelled)
-        } else {
-            login_error_url(OAuthUiError::Cancelled)
-        };
-        return Ok(direct_redirect(StatusCode::SEE_OTHER, &target));
-    }
-
-    let Some(query_state) = query.state.as_deref() else {
-        let target = if is_link_flow {
-            account_error_url(OAuthUiError::SessionExpired)
-        } else {
-            login_error_url(OAuthUiError::SessionExpired)
-        };
-        return Ok(direct_redirect(StatusCode::SEE_OTHER, &target));
+    let code = match validate_callback_code(&query, &state_claims) {
+        Ok(code) => code,
+        Err(response) => return Ok(response),
     };
 
-    if !constant_time_eq(query_state, &state_claims.state) {
-        tracing::warn!("admin Google OAuth callback CSRF state mismatch");
-        let target = if is_link_flow {
-            account_error_url(OAuthUiError::SessionExpired)
-        } else {
-            login_error_url(OAuthUiError::SessionExpired)
-        };
-        return Ok(direct_redirect(StatusCode::SEE_OTHER, &target));
-    }
-
-    let Some(code) = query
-        .code
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-    else {
-        let target = if is_link_flow {
-            account_error_url(OAuthUiError::VerificationFailed)
-        } else {
-            login_error_url(OAuthUiError::VerificationFailed)
-        };
-        return Ok(direct_redirect(StatusCode::SEE_OTHER, &target));
-    };
-
-    let api = get_api_client(cx);
     let safe_next = safe_oauth_redirect(Some(&state_claims.next), "/admin");
-
     match state_claims.flow {
         OAuthFlowIntent::Link { initiating_user_id } => {
-            let Ok(actor) = require_admin(cx).await else {
-                return Ok(direct_redirect(
-                    StatusCode::SEE_OTHER,
-                    &login_error_url(OAuthUiError::SessionExpired),
-                ));
-            };
-            if actor.user_id != initiating_user_id {
-                tracing::warn!(
-                    "admin OAuth link callback active user differs from initiating_user_id"
-                );
-                return Ok(direct_redirect(
-                    StatusCode::SEE_OTHER,
-                    &account_error_url(OAuthUiError::SessionExpired),
-                ));
-            }
-            let user_jwt = service_token(cx, &actor)?;
-            let req_body = OAuthProfileLinkRequest {
-                code: code.to_string(),
-                code_verifier: state_claims.code_verifier,
-                nonce: state_claims.nonce,
-                portal: PortalTarget::Admin,
-            };
-            match api.link_my_google_identity_as(&req_body, &user_jwt).await {
-                Ok(_) => Ok(direct_redirect(
-                    StatusCode::SEE_OTHER,
-                    "/account?oauth_linked=1",
-                )),
-                Err(err) => Ok(direct_redirect(
-                    StatusCode::SEE_OTHER,
-                    &account_error_url(oauth_error_from_call(&err)),
-                )),
-            }
+            complete_admin_link_callback(cx, initiating_user_id, code, state_claims).await
         }
         OAuthFlowIntent::Login => {
-            let req_body = OAuthExchangeRequest {
-                code: code.to_string(),
-                code_verifier: state_claims.code_verifier,
-                nonce: state_claims.nonce,
-                portal: PortalTarget::Admin,
-                preferred_locale: None,
-            };
-            match api.oauth_google_exchange(&req_body).await {
-                Ok(OAuthExchangeResponse::Authenticated { user }) => {
-                    let Some(role) = portal_role(&user) else {
-                        tracing::warn!(user_id = %user.id, "rejected admin OAuth login for non-console role");
-                        return Ok(direct_redirect(
-                            StatusCode::SEE_OTHER,
-                            &login_error_url(OAuthUiError::AccountNotEligible),
-                        ));
-                    };
-                    match start_admin_session(cx, &user, role).await {
-                        Ok(()) => Ok(direct_redirect(
-                            StatusCode::SEE_OTHER,
-                            post_login_target(role, &safe_next),
-                        )),
-                        Err(err) => {
-                            tracing::error!(error = %err, "failed to establish admin OAuth session");
-                            Ok(direct_redirect(
-                                StatusCode::SEE_OTHER,
-                                &login_error_url(OAuthUiError::ProviderUnavailable),
-                            ))
-                        }
-                    }
-                }
-                Ok(OAuthExchangeResponse::LinkConfirmationRequired { link_token, .. }) => {
-                    set_oauth_link_cookie(cx, link_token);
-                    let target = format!("/auth/link-google?next={}", urlencode(&safe_next));
-                    Ok(direct_redirect(StatusCode::SEE_OTHER, &target))
-                }
-                Err(err) => Ok(direct_redirect(
-                    StatusCode::SEE_OTHER,
-                    &login_error_url(oauth_error_from_call(&err)),
-                )),
-            }
+            complete_admin_login_callback(cx, code, state_claims, &safe_next).await
         }
     }
 }

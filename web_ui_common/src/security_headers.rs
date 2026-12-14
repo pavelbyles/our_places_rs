@@ -338,14 +338,14 @@ mod oauth_csp_tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let map = sample_map()?;
         // Unset leaves byte-for-byte identical baseline CSP on both portals
-        let guest_default = SecurityHeaders::new().content_security_policy();
+        let guest_default = SecurityHeaders::default().content_security_policy();
         assert_eq!(guest_default.to_str()?, CONTENT_SECURITY_POLICY);
 
         let admin_default = SecurityHeaders::admin().content_security_policy();
         assert_eq!(admin_default.to_str()?, ADMIN_CONTENT_SECURITY_POLICY);
 
         // Google origin alone (when storage and map are None) must NOT hit the early-return bug
-        let guest_oauth = SecurityHeaders::new()
+        let guest_oauth = SecurityHeaders::default()
             .with_google_oauth_origin(Some(
                 "https://accounts.google.com/o/oauth2/v2/auth".to_string(),
             ))

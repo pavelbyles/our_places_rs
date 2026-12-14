@@ -372,11 +372,7 @@ impl OAuthUiError {
 
 /// Strips NUL and all control characters from an external string claim and trims whitespace.
 pub fn sanitize_claim_text(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| !c.is_control() && *c != '\0')
-        .collect::<String>()
-        .trim()
-        .to_string()
+    raw.replace(char::is_control, "").trim().to_string()
 }
 
 /// Truncates `s` to at most `max_chars` Unicode scalar values without splitting UTF-8 sequences.
@@ -429,7 +425,7 @@ pub fn resolve_oauth_names(
 
     let (first, last) = match (clean_given, clean_family) {
         (Some(g), Some(f)) => (g, f),
-        (Some(g), None) => (g, String::new()),
+        (Some(g), None) => (g, String::default()),
         (None, Some(f)) => {
             let local = email_local_part(normalized_email);
             (local, f)
@@ -437,17 +433,19 @@ pub fn resolve_oauth_names(
         (None, None) => {
             let clean_full = full_name.map(sanitize_claim_text).filter(|s| !s.is_empty());
             match clean_full {
-                Some(name) => {
-                    let mut parts = name.splitn(2, char::is_whitespace);
-                    let first_part = parts.next().unwrap_or_default().trim().to_string();
-                    let rest = parts.next().unwrap_or_default().trim().to_string();
-                    if first_part.is_empty() {
-                        (email_local_part(normalized_email), String::new())
-                    } else {
-                        (first_part, rest)
+                Some(name) => match name.split_once(char::is_whitespace) {
+                    Some((first_part, rest)) => {
+                        let first_part = first_part.trim().to_string();
+                        let rest = rest.trim().to_string();
+                        if first_part.is_empty() {
+                            (email_local_part(normalized_email), String::default())
+                        } else {
+                            (first_part, rest)
+                        }
                     }
-                }
-                None => (email_local_part(normalized_email), String::new()),
+                    None => (name, String::default()),
+                },
+                None => (email_local_part(normalized_email), String::default()),
             }
         }
     };

@@ -1,8 +1,12 @@
 //! Google OAuth 2.0 / OIDC verification, configuration, JWKS cache, and link tokens.
 
+/// Environment-driven OAuth 2.0 / OIDC provider configuration.
 pub mod config;
+/// Google authorization code exchange and OIDC identity resolution service.
 pub mod google;
+/// Bounded Google JWKS cache and RS256 ID token claim verification.
 pub mod jwks;
+/// Domain-separated short-lived tokens for password-confirmed OAuth account linking.
 pub mod link_token;
 
 pub use config::{GoogleOAuthConfig, OAuthConfigError};

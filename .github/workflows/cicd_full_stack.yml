@@ -1755,28 +1755,29 @@ jobs:
       # admin calendar page shows the guest portal's export link.
       - name: Set Calendar Portal Links
         run: |
+          REGION="${{ env.REGION }}"
           lookup() {
-            gcloud run services describe "$1" --region "${{ env.REGION }}" --format 'value(status.url)' 2>/dev/null || true
+            gcloud run services describe "$1" --region "$REGION" --format 'value(status.url)' 2>/dev/null || true
           }
           lookup_guest() {
-            gcloud run services describe "$1" --region "${{ env.REGION }}" --format=json 2>/dev/null \
+            gcloud run services describe "$1" --region "$REGION" --format=json 2>/dev/null \
               | jq -r '.spec.template.spec.containers[0].env[]? | select(.name == "GUEST_PORTAL_URL") | .value' || true
           }
           GUEST_URL=${GUEST_URL:-$(lookup_guest "${{ env.SERVICE_PREFIX_WEB_UI_GUEST }}-$SUFFIX")}
           GUEST_URL=${GUEST_URL:-$(lookup "${{ env.SERVICE_PREFIX_WEB_UI_GUEST }}-$SUFFIX")}
           ADMIN_URL=${ADMIN_URL:-$(lookup "${{ env.SERVICE_PREFIX_WEB_UI_ADMIN }}-$SUFFIX")}
           if [ -n "$ADMIN_URL" ]; then
-            gcloud run services update "listing-api-$SUFFIX" --region "${{ env.REGION }}" \
+            gcloud run services update "listing-api-$SUFFIX" --region "$REGION" \
               --update-env-vars "ADMIN_BASE_URL=$ADMIN_URL" --quiet
-            gcloud run jobs update "calendar-sync-$SUFFIX" --region "${{ env.REGION }}" \
+            gcloud run jobs update "calendar-sync-$SUFFIX" --region "$REGION" \
               --update-env-vars "ADMIN_BASE_URL=$ADMIN_URL" --quiet || echo "Calendar sync job not deployed in this run."
           fi
           USER_PORTAL_VARS=()
           [ -n "$ADMIN_URL" ] && USER_PORTAL_VARS+=("ADMIN_BASE_URL=$ADMIN_URL")
           [ -n "$GUEST_URL" ] && USER_PORTAL_VARS+=("GUEST_PORTAL_URL=$GUEST_URL")
           if [ ${#USER_PORTAL_VARS[@]} -gt 0 ]; then
-            gcloud run services update "user-api-$SUFFIX" --region "${{ env.REGION }}" \
+            gcloud run services update "user-api-$SUFFIX" --region "$REGION" \
               --update-env-vars "$(IFS=,; echo "${USER_PORTAL_VARS[*]}")" --quiet || echo "User API not deployed in this run."
-            gcloud run services update "${{ env.SERVICE_PREFIX_WEB_UI_ADMIN }}-$SUFFIX" --region "${{ env.REGION }}" \
+            gcloud run services update "${{ env.SERVICE_PREFIX_WEB_UI_ADMIN }}-$SUFFIX" --region "$REGION" \
               --update-env-vars "$(IFS=,; echo "${USER_PORTAL_VARS[*]}")" --quiet || echo "Admin portal not deployed for this branch."
           fi
