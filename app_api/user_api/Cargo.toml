@@ -26,6 +26,13 @@ tracing-actix-web.workspace = true
 tracing-log.workspace = true
 bcrypt = { workspace = true }
 rand = { workspace = true }
+reqwest = { workspace = true }
+jsonwebtoken = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+url = { workspace = true }
+metrics = { workspace = true }
 
 db_core.workspace = true
 api_core.workspace = true
@@ -36,3 +43,6 @@ actix-web.workspace = true
 sqlx-db-tester = { version = "0.7.1", default-features = false, features = [
     "postgres",
 ] }
+wiremock = "0.6"
+aws-lc-rs = "1.19.0"
+base64 = { workspace = true }

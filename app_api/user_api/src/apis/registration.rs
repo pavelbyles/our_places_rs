@@ -14,6 +14,78 @@ use std::str::FromStr;
 use uuid::Uuid;
 use validator::Validate;
 
+async fn create_role_profiles(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
+    req_data: &NewUserRequest,
+) -> Result<(), ApiError> {
+    let roles_strings = req_data.roles.as_deref().unwrap_or(&[]);
+    let is_booker = roles_strings
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case("booker"));
+    let is_host = roles_strings.iter().any(|r| r.eq_ignore_ascii_case("host"));
+
+    if is_booker {
+        let profile = req_data.booker_profile.as_ref().ok_or_else(|| {
+            super::field_error(
+                "booker_profile",
+                "Booker profile is required for booker role".to_string(),
+            )
+        })?;
+        db_core::user::create_booker_profile(&mut **tx, user_id, profile)
+            .await
+            .map_err(ApiError::Database)?;
+    }
+
+    if is_host {
+        let profile = req_data.host_profile.as_ref().ok_or_else(|| {
+            super::field_error(
+                "host_profile",
+                "Host profile is required for host role".to_string(),
+            )
+        })?;
+        db_core::user::create_host_profile(&mut **tx, user_id, profile)
+            .await
+            .map_err(ApiError::Database)?;
+    }
+
+    Ok(())
+}
+
+fn handle_create_user_db_error(
+    e: db_core::error::DbError,
+    attempts: u32,
+    max_attempts: u32,
+) -> Result<(), ApiError> {
+    match e {
+        db_core::error::DbError::Sqlx(ref sqlx_error) => {
+            if let Some(db_error) = sqlx_error.as_database_error()
+                && db_error.code().as_deref() == Some("23505")
+            {
+                let constraint = db_error.constraint().unwrap_or("");
+                if constraint == "user_pkey" {
+                    return if attempts >= max_attempts {
+                        Err(ApiError::Internal)
+                    } else {
+                        Ok(())
+                    };
+                }
+                if constraint == "user_email_key" || constraint == "idx_user_email" {
+                    return Err(super::field_error(
+                        "email",
+                        "Email already taken".to_string(),
+                    ));
+                }
+            }
+        }
+        db_core::error::DbError::ValidationError(msg) => {
+            return Err(super::field_error("validation", msg));
+        }
+        _ => {}
+    }
+    Err(ApiError::Database(e))
+}
+
 #[tracing::instrument(skip_all)]
 #[utoipa::path(
     post,
@@ -39,18 +111,34 @@ pub(super) async fn create_user(
     let mut attempts = 0;
     let max_attempts = settings.application.max_attempts;
 
+    let password = req_data.password.clone();
+    let password_hash =
+        tokio::task::spawn_blocking(move || bcrypt::hash(&password, bcrypt::DEFAULT_COST))
+            .await
+            .map_err(|_| ApiError::Internal)?
+            .map_err(|_| ApiError::Internal)?;
+    let normalized_email = req_data.email.trim().to_lowercase();
+
     loop {
         let mut tx = pool
             .begin()
             .await
             .map_err(|e| ApiError::Database(db_core::error::DbError::Sqlx(e)))?;
 
-        let password = req_data.password.clone();
-        let password_hash =
-            tokio::task::spawn_blocking(move || bcrypt::hash(&password, bcrypt::DEFAULT_COST))
-                .await
-                .map_err(|_| ApiError::Internal)?
-                .map_err(|_| ApiError::Internal)?;
+        super::oauth::acquire_email_advisory_lock(&mut tx, &normalized_email, "user registration")
+            .await?;
+
+        if db_core::user::get_user_by_email_ci(&mut *tx, &normalized_email)
+            .await
+            .map_err(ApiError::Database)?
+            .is_some()
+        {
+            let _ = tx.rollback().await;
+            return Err(super::field_error(
+                "email",
+                "Email already taken".to_string(),
+            ));
+        }
 
         let otp: String = Alphanumeric
             .sample_string(&mut rand::rng(), 6)
@@ -63,7 +151,7 @@ pub(super) async fn create_user(
         let user = NewUser {
             id: Uuid::now_v7(),
             email: req_data.email.clone(),
-            password_hash,
+            password_hash: password_hash.clone(),
             first_name: req_data.first_name.clone(),
             last_name: req_data.last_name.clone(),
             phone_number: req_data.phone_number.clone(),
@@ -97,61 +185,7 @@ pub(super) async fn create_user(
 
         match db_core::user::create_user(&mut *tx, &user).await {
             Ok(created_user) => {
-                let roles_strings = req_data.roles.clone().unwrap_or_default();
-                let is_booker = roles_strings.iter().any(|r| r.to_lowercase() == "booker");
-                let is_host = roles_strings.iter().any(|r| r.to_lowercase() == "host");
-
-                if is_booker {
-                    match &req_data.booker_profile {
-                        Some(profile) => {
-                            db_core::user::create_booker_profile(
-                                &mut *tx,
-                                created_user.id,
-                                profile,
-                            )
-                            .await
-                            .map_err(ApiError::Database)?;
-                        }
-                        None => {
-                            let mut map = std::collections::HashMap::new();
-                            map.insert(
-                                std::borrow::Cow::from("booker_profile"),
-                                validator::ValidationErrorsKind::Field(vec![
-                                    validator::ValidationError::new("required").with_message(
-                                        "Booker profile is required for booker role".into(),
-                                    ),
-                                ]),
-                            );
-                            return Err(ApiError::ValidationError(validator::ValidationErrors(
-                                map,
-                            )));
-                        }
-                    }
-                }
-
-                if is_host {
-                    match &req_data.host_profile {
-                        Some(profile) => {
-                            db_core::user::create_host_profile(&mut *tx, created_user.id, profile)
-                                .await
-                                .map_err(ApiError::Database)?;
-                        }
-                        None => {
-                            let mut map = std::collections::HashMap::new();
-                            map.insert(
-                                std::borrow::Cow::from("host_profile"),
-                                validator::ValidationErrorsKind::Field(vec![
-                                    validator::ValidationError::new("required").with_message(
-                                        "Host profile is required for host role".into(),
-                                    ),
-                                ]),
-                            );
-                            return Err(ApiError::ValidationError(validator::ValidationErrors(
-                                map,
-                            )));
-                        }
-                    }
-                }
+                create_role_profiles(&mut tx, created_user.id, &req_data).await?;
 
                 let outbox_res = db_core::email_outbox::insert_email_outbox_conn(
                     &mut tx,
@@ -185,47 +219,7 @@ pub(super) async fn create_user(
                 ));
             }
             Err(e) => {
-                match e {
-                    db_core::error::DbError::Sqlx(ref sqlx_error) => {
-                        if let Some(db_error) = sqlx_error.as_database_error()
-                            && db_error.code().as_deref() == Some("23505")
-                        {
-                            let constraint = db_error.constraint().unwrap_or("");
-                            if constraint == "user_pkey" {
-                                if attempts >= max_attempts {
-                                    return Err(ApiError::Internal);
-                                }
-                                continue; // Retry
-                            } else if constraint == "user_email_key"
-                                || constraint == "idx_user_email"
-                            {
-                                let mut map = std::collections::HashMap::new();
-                                map.insert(
-                                    std::borrow::Cow::from("email"),
-                                    validator::ValidationErrorsKind::Field(vec![
-                                        validator::ValidationError::new("unique")
-                                            .with_message("Email already taken".into()),
-                                    ]),
-                                );
-                                return Err(ApiError::ValidationError(
-                                    validator::ValidationErrors(map),
-                                ));
-                            }
-                        }
-                    }
-                    db_core::error::DbError::ValidationError(msg) => {
-                        let mut map = std::collections::HashMap::new();
-                        map.insert(
-                            std::borrow::Cow::from("validation"),
-                            validator::ValidationErrorsKind::Field(vec![
-                                validator::ValidationError::new("custom").with_message(msg.into()),
-                            ]),
-                        );
-                        return Err(ApiError::ValidationError(validator::ValidationErrors(map)));
-                    }
-                    _ => {}
-                }
-                return Err(ApiError::Database(e));
+                handle_create_user_db_error(e, attempts, max_attempts)?;
             }
         }
     }

@@ -16,6 +16,8 @@ pub mod currency_cache;
 pub mod error;
 /// Short-lived service tokens for backend calls on behalf of a user.
 pub mod jwt;
+/// Google OAuth 2.0 configuration, signed cookies, PKCE, and safe redirect helpers.
+pub mod oauth;
 /// Open-redirect protection for `redirect` parameters.
 pub mod redirect;
 /// Typed guest and admin sessions and the route guards that produce them.

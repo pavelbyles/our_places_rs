@@ -73,6 +73,7 @@ pub struct SecurityHeaders {
     admin: bool,
     storage_origin: Option<String>,
     map: Option<MapConfig>,
+    google_oauth_origin: Option<String>,
     indexable: bool,
     noindex_prefixes: Vec<String>,
 }
@@ -111,6 +112,43 @@ pub fn csp_with_map_origin(csp: &str, map: &MapConfig) -> String {
         .chain(std::iter::once("worker-src 'self'".to_string()))
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+/// Normalizes `raw` to strictly `scheme://host[:port]` and appends it to `form-action` so
+/// cross-origin POST redirects to a configured OAuth authorize URL do not violate strict CSP.
+/// Origins containing delimiters or whitespace (`;`, `,`, `'`, spaces, control chars) or invalid
+/// schemes are rejected (`None`).
+pub fn csp_with_google_oauth_origin(csp: &str, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains([';', ',', '\'', '\r', '\n', '\t'])
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let origin = match parsed.port() {
+        Some(port) => format!("{}://{}:{}", parsed.scheme(), host, port),
+        None => format!("{}://{}", parsed.scheme(), host),
+    };
+
+    Some(
+        csp.split("; ")
+            .map(|directive| {
+                if directive.starts_with("form-action ") {
+                    format!("{directive} {origin}")
+                } else {
+                    directive.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
 }
 
 impl SecurityHeaders {
@@ -182,13 +220,23 @@ impl SecurityHeaders {
         }
     }
 
+    /// Also allow the Google OAuth authorization origin (`GOOGLE_OAUTH_AUTH_URL`) in
+    /// `form-action` ([`csp_with_google_oauth_origin`]). `None` leaves CSP unchanged.
+    pub fn with_google_oauth_origin(self, origin: Option<String>) -> Self {
+        Self {
+            google_oauth_origin: origin,
+            ..self
+        }
+    }
+
     fn content_security_policy(&self) -> HeaderValue {
         let base = if self.admin {
             ADMIN_CONTENT_SECURITY_POLICY
         } else {
             CONTENT_SECURITY_POLICY
         };
-        if self.storage_origin.is_none() && self.map.is_none() {
+        if self.storage_origin.is_none() && self.map.is_none() && self.google_oauth_origin.is_none()
+        {
             return HeaderValue::from_static(base);
         }
         // Storage origin first: it rewrites every Cloud Storage occurrence.
@@ -201,6 +249,11 @@ impl SecurityHeaders {
             .map
             .as_ref()
             .map(|map| csp_with_map_origin(&csp, map))
+            .unwrap_or(csp);
+        let csp = self
+            .google_oauth_origin
+            .as_deref()
+            .and_then(|origin| csp_with_google_oauth_origin(&csp, origin))
             .unwrap_or(csp);
         HeaderValue::from_str(&csp).unwrap_or_else(|_| HeaderValue::from_static(base))
     }
@@ -265,5 +318,68 @@ impl Layer for SecurityHeaders {
             }
             Ok(response)
         })
+    }
+}
+
+#[cfg(test)]
+mod oauth_csp_tests {
+    use super::*;
+    use crate::map_config::MapConfig;
+
+    fn sample_map() -> Result<MapConfig, Box<dyn std::error::Error>> {
+        Ok(MapConfig::parse(
+            "https://storage.googleapis.com/our-places-gcs-map-tiles-dev/v20261113",
+            None,
+        )?)
+    }
+
+    #[test]
+    fn google_oauth_origin_extends_form_action_without_loosening_script_or_img()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let map = sample_map()?;
+        // Unset leaves byte-for-byte identical baseline CSP on both portals
+        let guest_default = SecurityHeaders::default().content_security_policy();
+        assert_eq!(guest_default.to_str()?, CONTENT_SECURITY_POLICY);
+
+        let admin_default = SecurityHeaders::admin().content_security_policy();
+        assert_eq!(admin_default.to_str()?, ADMIN_CONTENT_SECURITY_POLICY);
+
+        // Google origin alone (when storage and map are None) must NOT hit the early-return bug
+        let guest_oauth = SecurityHeaders::default()
+            .with_google_oauth_origin(Some(
+                "https://accounts.google.com/o/oauth2/v2/auth".to_string(),
+            ))
+            .content_security_policy();
+        let guest_str = guest_oauth.to_str()?;
+        assert!(guest_str.contains("form-action 'self' https://accounts.google.com"));
+        assert!(guest_str.contains("script-src 'self';"));
+        assert!(!guest_str.contains("/o/oauth2"));
+
+        // Works combined with storage origin & map tiles on admin and guest
+        let combined = SecurityHeaders::admin()
+            .with_storage_origin(Some("http://127.0.0.1:4443".to_string()))
+            .with_map_origin(Some(&map))
+            .with_google_oauth_origin(Some("http://127.0.0.1:9009/authorize".to_string()))
+            .content_security_policy();
+        let combined_str = combined.to_str()?;
+        assert!(combined_str.contains("form-action 'self' http://127.0.0.1:9009"));
+        assert!(combined_str.contains("script-src 'self';"));
+        assert!(combined_str.contains("http://127.0.0.1:4443"));
+        assert!(combined_str.contains("worker-src 'self'"));
+
+        // Injection attempts are rejected cleanly
+        assert_eq!(
+            csp_with_google_oauth_origin(
+                CONTENT_SECURITY_POLICY,
+                "https://accounts.google.com; script-src 'unsafe-inline'"
+            ),
+            None
+        );
+        assert_eq!(
+            csp_with_google_oauth_origin(CONTENT_SECURITY_POLICY, "javascript:alert(1)"),
+            None
+        );
+
+        Ok(())
     }
 }

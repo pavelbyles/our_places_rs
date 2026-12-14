@@ -1,12 +1,19 @@
 use common::models::LoginRequest;
+use common::oauth::OAuthUiError;
 use serde::Deserialize;
 use topcoat::{
     Result,
-    context::Cx,
+    context::{Cx, try_context},
     router::{content::Form, error::see_other, page, parse_query_params},
     view::{View, component, view},
 };
-use web_client::{auth::token_hash_to_hex, get_api_client, session::require_admin};
+use web_client::{
+    auth::token_hash_to_hex,
+    get_api_client,
+    oauth::{GoogleOAuthPortalConfig, safe_oauth_redirect},
+    session::require_admin,
+};
+use web_ui_common::components::domain::google_sign_in_button::google_sign_in_button;
 
 use crate::pages::register::urlencode;
 use crate::support::{portal_role, post_login_target, start_admin_session};
@@ -15,6 +22,7 @@ use crate::support::{portal_role, post_login_target, start_admin_session};
 struct LoginQuery {
     redirect: Option<String>,
     reset: Option<String>,
+    oauth_error: Option<String>,
 }
 
 /// Login form fields.
@@ -39,6 +47,12 @@ pub(crate) async fn login_form(
 ) -> Result<impl View> {
     let label = "block text-xs font-semibold tracking-wide text-muted-foreground uppercase";
     let input = "mt-1 block h-11 w-full rounded-lg border border-border bg-card px-3 text-sm text-foreground";
+    let oauth_enabled = try_context::<GoogleOAuthPortalConfig>(cx).is_some();
+    let oauth_redirect = safe_oauth_redirect(
+        (!redirect.is_empty()).then_some(redirect.as_str()),
+        "/admin",
+    );
+    let oauth_href = format!("/auth/google?redirect={}", urlencode(&oauth_redirect));
     Ok(view! {
         <div
             class="w-full max-w-md space-y-6 rounded-xl border border-border bg-card p-8 text-card-foreground"
@@ -106,6 +120,7 @@ pub(crate) async fn login_form(
                     "Sign in"
                 </button>
             </form>
+            google_sign_in_button(href: oauth_href, enabled: oauth_enabled)
             <p class="text-center text-sm text-muted-foreground">
                 "New host? "
                 <a href="/register">"Create a host account"</a>
@@ -124,7 +139,12 @@ pub async fn login_page(cx: &Cx) -> Result<impl View> {
     }
     let notice = (query.reset.as_deref() == Some("1"))
         .then(|| "Your password has been updated. Sign in with your new password.".to_string());
-    Ok(view! { login_form(email: String::new(), redirect: redirect, notice: notice, error: None) })
+    let error = query
+        .oauth_error
+        .as_deref()
+        .and_then(OAuthUiError::from_query)
+        .map(|err| err.admin_message().to_string());
+    Ok(view! { login_form(email: String::new(), redirect: redirect, notice: notice, error: error) })
 }
 
 /// Signs a host, staff member, or administrator in. Accounts without an allowed role are

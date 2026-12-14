@@ -1,5 +1,9 @@
+/// Shared Connected Accounts link/unlink and password-setup card.
+pub mod connected_accounts;
 /// Display-currency switcher.
 pub mod currency_selector;
+/// Outlined "Continue with Google" button and closed OAuth UI error mapping.
+pub mod google_sign_in_button;
 /// Portrait listing card.
 pub mod listing_card;
 /// Shared listing detail presentation, map, and quote panel.

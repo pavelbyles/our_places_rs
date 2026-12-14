@@ -55,10 +55,16 @@ fn remembered(cookie: Option<&str>) -> Option<SupportedLocale> {
     cookie.and_then(|value| value.parse().ok())
 }
 
+const OAUTH_PREFIX: &str = "/auth/google"; // l10n-allow: unprefixed oauth route
+const OAUTH_PREFIX_SLASH: &str = "/auth/google/"; // l10n-allow: unprefixed oauth route
+
 /// Whether an unmatched request may be redirected: a `GET` or `HEAD` whose
 /// first path segment is not a language tag. `/de/x` stays a 404 rather
 /// than becoming `/en/de/x`, and a form `POST` is never turned into a `GET`.
 pub fn is_redirectable(method: &topcoat::router::Method, path: &str) -> bool {
+    if path == OAUTH_PREFIX || path.starts_with(OAUTH_PREFIX_SLASH) {
+        return false;
+    }
     let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
     matches!(
         *method,

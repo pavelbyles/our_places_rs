@@ -67,6 +67,69 @@ pub enum ApiError {
     /// A transient condition the client can resolve by retrying.
     #[error("Service temporarily unavailable: {0}")]
     ServiceUnavailable(String),
+
+    /// Structured OAuth 400 Bad Request failure.
+    #[error("OAuth bad request ({code}): {message}")]
+    OAuthBadRequest {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
+
+    /// Structured OAuth 401 Unauthorized failure.
+    #[error("OAuth unauthorized ({code}): {message}")]
+    OAuthUnauthorized {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
+
+    /// Structured OAuth 403 Forbidden failure.
+    #[error("OAuth forbidden ({code}): {message}")]
+    OAuthForbidden {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
+
+    /// Structured OAuth 404 Not Found failure.
+    #[error("OAuth not found ({code}): {message}")]
+    OAuthNotFound {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
+
+    /// Structured OAuth 409 Conflict failure.
+    #[error("OAuth conflict ({code}): {message}")]
+    OAuthConflict {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
+
+    /// Structured OAuth 502 Bad Gateway failure (upstream identity provider error).
+    #[error("OAuth bad gateway ({code}): {message}")]
+    OAuthBadGateway {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
+
+    /// Structured OAuth 503 Service Unavailable failure.
+    #[error("OAuth service unavailable ({code}): {message}")]
+    OAuthServiceUnavailable {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
 }
 
 // Implement Debug manually to avoid printing the source error in production.
@@ -111,6 +174,9 @@ fn is_db_domain_conflict(err: &DbError) -> bool {
             | DbError::CalendarBlockManagedByFeed
             | DbError::CalendarBlockDuplicate
             | DbError::TurnoverStatusConflict { .. }
+            | DbError::CannotUnlinkLastAuthMethod
+            | DbError::OAuthIdentityAlreadyLinked
+            | DbError::OAuthProviderAlreadyLinked
     )
 }
 
@@ -122,16 +188,18 @@ fn db_error_status_code(err: &DbError) -> StatusCode {
         return StatusCode::CONFLICT;
     }
     match err {
-        DbError::Sqlx(sqlx::Error::RowNotFound) | DbError::EarlyBirdRuleNotFound => {
-            StatusCode::NOT_FOUND
-        }
+        DbError::Sqlx(sqlx::Error::RowNotFound)
+        | DbError::EarlyBirdRuleNotFound
+        | DbError::IdentityNotFound(_) => StatusCode::NOT_FOUND,
         DbError::ValidationError(_) | DbError::StayInput(_) | DbError::EarlyBird(_) => {
             StatusCode::BAD_REQUEST
         }
         DbError::EarlyBirdRuleLimit => StatusCode::UNPROCESSABLE_ENTITY,
         DbError::LockContention(_) => StatusCode::SERVICE_UNAVAILABLE,
         DbError::CalendarSyncRateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
-        DbError::Forbidden(_) | DbError::TurnoverTransitionForbidden(_) => StatusCode::FORBIDDEN,
+        DbError::Forbidden(_)
+        | DbError::TurnoverTransitionForbidden(_)
+        | DbError::OAuthAccountNotEligible => StatusCode::FORBIDDEN,
         DbError::RequestRefused(refusal) => {
             StatusCode::from_u16(refusal.http_status()).unwrap_or(StatusCode::CONFLICT)
         }
@@ -163,9 +231,19 @@ impl ResponseError for ApiError {
             ApiError::PaymentSettlementFailed(_) | ApiError::Unprocessable { .. } => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
-            ApiError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-            ApiError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            ApiError::FeatureDisabled(_) | ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
+            ApiError::ServiceUnavailable(_) | ApiError::OAuthServiceUnavailable { .. } => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+            ApiError::OAuthBadRequest { .. } => StatusCode::BAD_REQUEST,
+            ApiError::Unauthorized(_) | ApiError::OAuthUnauthorized { .. } => {
+                StatusCode::UNAUTHORIZED
+            }
+            ApiError::FeatureDisabled(_)
+            | ApiError::Forbidden(_)
+            | ApiError::OAuthForbidden { .. } => StatusCode::FORBIDDEN,
+            ApiError::OAuthNotFound { .. } => StatusCode::NOT_FOUND,
+            ApiError::OAuthConflict { .. } => StatusCode::CONFLICT,
+            ApiError::OAuthBadGateway { .. } => StatusCode::BAD_GATEWAY,
             ApiError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -183,6 +261,9 @@ impl ResponseError for ApiError {
             return response;
         }
         if let Some(response) = self.booking_and_listing_error_response() {
+            return response;
+        }
+        if let Some(response) = self.oauth_error_response() {
             return response;
         }
         match self {
@@ -427,6 +508,44 @@ impl ApiError {
         Some(
             HttpResponse::build(self.status_code())
                 .json(serde_json::json!({ "code": code, "message": message })),
+        )
+    }
+
+    /// Structured bodies for OAuth authentication, linking, and identity errors.
+    fn oauth_error_response(&self) -> Option<HttpResponse> {
+        let (code, message): (&'static str, String) = match self {
+            ApiError::OAuthBadRequest { code, message }
+            | ApiError::OAuthUnauthorized { code, message }
+            | ApiError::OAuthForbidden { code, message }
+            | ApiError::OAuthNotFound { code, message }
+            | ApiError::OAuthConflict { code, message }
+            | ApiError::OAuthBadGateway { code, message }
+            | ApiError::OAuthServiceUnavailable { code, message } => (*code, message.clone()),
+            ApiError::Database(err @ DbError::IdentityNotFound(_)) => {
+                (common::oauth::OAUTH_IDENTITY_NOT_FOUND, err.to_string())
+            }
+            ApiError::Database(err @ DbError::CannotUnlinkLastAuthMethod) => (
+                common::oauth::CANNOT_UNLINK_LAST_AUTH_METHOD,
+                err.to_string(),
+            ),
+            ApiError::Database(err @ DbError::OAuthIdentityAlreadyLinked) => (
+                common::oauth::OAUTH_IDENTITY_ALREADY_LINKED,
+                err.to_string(),
+            ),
+            ApiError::Database(err @ DbError::OAuthProviderAlreadyLinked) => (
+                common::oauth::OAUTH_PROVIDER_ALREADY_LINKED,
+                err.to_string(),
+            ),
+            ApiError::Database(err @ DbError::OAuthAccountNotEligible) => {
+                (common::oauth::OAUTH_ACCOUNT_NOT_ELIGIBLE, err.to_string())
+            }
+            _ => return None,
+        };
+        Some(
+            HttpResponse::build(self.status_code()).json(serde_json::json!({
+                "code": code,
+                "message": message,
+            })),
         )
     }
 
@@ -844,5 +963,102 @@ mod error_mapping_tests {
         assert!(matches!(other, DbError::Sqlx(sqlx::Error::RowNotFound)));
         assert_eq!(db_core::error::SQLSTATE_DEADLOCK_DETECTED, "40P01");
         assert_eq!(db_core::error::SQLSTATE_LOCK_NOT_AVAILABLE, "55P03");
+    }
+
+    #[tokio::test]
+    async fn oauth_error_status_codes_and_structured_json_payloads() {
+        let cases = [
+            (
+                ApiError::OAuthBadRequest {
+                    code: "UNSUPPORTED_OAUTH_PROVIDER",
+                    message: "Unsupported provider".into(),
+                },
+                StatusCode::BAD_REQUEST,
+                "UNSUPPORTED_OAUTH_PROVIDER",
+            ),
+            (
+                ApiError::OAuthUnauthorized {
+                    code: common::oauth::OAUTH_CODE_INVALID_OR_EXPIRED,
+                    message: "Code expired".into(),
+                },
+                StatusCode::UNAUTHORIZED,
+                common::oauth::OAUTH_CODE_INVALID_OR_EXPIRED,
+            ),
+            (
+                ApiError::OAuthForbidden {
+                    code: common::oauth::OAUTH_ADMIN_ACCOUNT_REQUIRED,
+                    message: "Staff account required".into(),
+                },
+                StatusCode::FORBIDDEN,
+                common::oauth::OAUTH_ADMIN_ACCOUNT_REQUIRED,
+            ),
+            (
+                ApiError::OAuthNotFound {
+                    code: common::oauth::OAUTH_IDENTITY_NOT_FOUND,
+                    message: "Not linked".into(),
+                },
+                StatusCode::NOT_FOUND,
+                common::oauth::OAUTH_IDENTITY_NOT_FOUND,
+            ),
+            (
+                ApiError::OAuthConflict {
+                    code: common::oauth::OAUTH_PROVIDER_ALREADY_LINKED,
+                    message: "Already linked".into(),
+                },
+                StatusCode::CONFLICT,
+                common::oauth::OAUTH_PROVIDER_ALREADY_LINKED,
+            ),
+            (
+                ApiError::OAuthBadGateway {
+                    code: common::oauth::OAUTH_TOKEN_EXCHANGE_FAILED,
+                    message: "Upstream 5xx".into(),
+                },
+                StatusCode::BAD_GATEWAY,
+                common::oauth::OAUTH_TOKEN_EXCHANGE_FAILED,
+            ),
+            (
+                ApiError::OAuthServiceUnavailable {
+                    code: common::oauth::OAUTH_NOT_CONFIGURED,
+                    message: "Not configured".into(),
+                },
+                StatusCode::SERVICE_UNAVAILABLE,
+                common::oauth::OAUTH_NOT_CONFIGURED,
+            ),
+            (
+                ApiError::Database(DbError::IdentityNotFound("google".into())),
+                StatusCode::NOT_FOUND,
+                common::oauth::OAUTH_IDENTITY_NOT_FOUND,
+            ),
+            (
+                ApiError::Database(DbError::CannotUnlinkLastAuthMethod),
+                StatusCode::CONFLICT,
+                common::oauth::CANNOT_UNLINK_LAST_AUTH_METHOD,
+            ),
+            (
+                ApiError::Database(DbError::OAuthIdentityAlreadyLinked),
+                StatusCode::CONFLICT,
+                common::oauth::OAUTH_IDENTITY_ALREADY_LINKED,
+            ),
+            (
+                ApiError::Database(DbError::OAuthProviderAlreadyLinked),
+                StatusCode::CONFLICT,
+                common::oauth::OAUTH_PROVIDER_ALREADY_LINKED,
+            ),
+            (
+                ApiError::Database(DbError::OAuthAccountNotEligible),
+                StatusCode::FORBIDDEN,
+                common::oauth::OAUTH_ACCOUNT_NOT_ELIGIBLE,
+            ),
+        ];
+
+        for (err, expected_status, expected_code) in cases {
+            let (status, body, _) = render_api(err).await;
+            assert_eq!(status, expected_status, "code={expected_code}");
+            assert_eq!(body["code"], expected_code);
+            assert!(
+                body["message"].as_str().is_some_and(|m| !m.is_empty()),
+                "expected non-empty message for {expected_code}"
+            );
+        }
     }
 }

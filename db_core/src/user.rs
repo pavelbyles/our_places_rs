@@ -77,7 +77,7 @@ fn slug_taken(err: sqlx::Error) -> DbError {
 }
 
 /// Copies the user's current row into `user_history`, valid from its last update.
-async fn record_user_history(conn: &mut PgConnection, current: &User) -> Result<()> {
+pub(crate) async fn record_user_history(conn: &mut PgConnection, current: &User) -> Result<()> {
     sqlx::query!(
         r#"
         INSERT INTO user_history
@@ -101,6 +101,48 @@ async fn record_user_history(conn: &mut PgConnection, current: &User) -> Result<
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// Locks the user row (`FOR UPDATE`) for the rest of the transaction without writing history yet.
+pub async fn lock_user_for_update(conn: &mut PgConnection, id: Uuid) -> Result<Option<User>> {
+    query_user!(select "WHERE id = $1 FOR UPDATE", id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| DbError::from_sqlx_contended(e, "lock user"))
+}
+
+/// Completes the `"user"` row update during unverified booker-to-OAuth conversion.
+pub(crate) async fn finalize_unverified_booker_oauth_update(
+    conn: &mut PgConnection,
+    id: Uuid,
+    locked_hash: &str,
+    first_name: &str,
+    last_name: &str,
+    preferred_locale: Option<&str>,
+) -> Result<User> {
+    query_user!(
+        returning
+        r#"
+        UPDATE "user"
+        SET
+            password_hash = $2,
+            first_name = $3,
+            last_name = $4,
+            is_verified = TRUE,
+            verification_code = NULL,
+            verification_code_expires_at = NULL,
+            preferred_locale = COALESCE(preferred_locale, $5),
+            updated_at = NOW()
+        WHERE id = $1"#,
+        id,
+        locked_hash,
+        first_name,
+        last_name,
+        preferred_locale,
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(DbError::from)
 }
 
 /// Locks the user row for the rest of the transaction and records its
@@ -148,6 +190,23 @@ where
     let normalized = email.trim().to_lowercase();
     let user = query_user!(
         select "WHERE LOWER(email) = $1 AND is_active = TRUE AND deleted_at IS NULL",
+        normalized
+    )
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(user)
+}
+
+/// Retrieves a user by case-insensitive normalized email, including inactive or soft-deleted rows.
+#[tracing::instrument(skip(executor, email))]
+pub async fn get_user_by_email_ci<'e, E>(executor: E, email: &str) -> Result<Option<User>>
+where
+    E: PgExecutor<'e>,
+{
+    let normalized = email.trim().to_lowercase();
+    let user = query_user!(
+        select "WHERE LOWER(email) = $1 ORDER BY created_at ASC LIMIT 1",
         normalized
     )
     .fetch_optional(executor)

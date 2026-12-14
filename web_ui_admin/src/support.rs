@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use common::models::{BookingResponse, CreateSessionRequest, ListingResponse, UserResponse};
 use topcoat::context::{Cx, try_context};
+use topcoat::router::request::{headers, uri};
 use uuid::Uuid;
 use web_client::{
     auth::token_hash_to_hex,
@@ -12,6 +13,23 @@ use web_client::{
 };
 use web_ui_common::guard::guard_failure;
 use web_ui_common::shell_admin::AdminNavUser;
+
+/// Whether `ENABLE_HSTS` is enabled on this admin portal server.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HstsEnabled(pub bool);
+
+fn is_https(cx: &Cx) -> bool {
+    uri(cx).scheme_str() == Some("https")
+        || headers(cx)
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|proto| proto.eq_ignore_ascii_case("https"))
+}
+
+/// Whether transient OAuth cookies should carry the `Secure` attribute.
+pub fn cookie_secure(cx: &Cx) -> bool {
+    try_context::<HstsEnabled>(cx).is_some_and(|h| h.0) || is_https(cx)
+}
 
 /// Admin sessions last 7 days, refreshed on use (same as the legacy portal).
 const SESSION_TTL_SECONDS: i64 = 604_800;
@@ -64,7 +82,7 @@ pub fn default_landing_path(role: AdminRole) -> &'static str {
 }
 
 /// Validates and resolves the post-authentication redirect target by role.
-/// `Staff` users may only deep-link within `/admin/turnovers`; any other target
+/// `Staff` users may deep-link within `/admin/turnovers` or `/account`; any other target
 /// (including `/`, `/admin`, or `/admin/bookings`) is forced to `/admin/turnovers`.
 pub fn post_login_target(role: AdminRole, raw_redirect: &str) -> &str {
     let safe = web_client::redirect::safe_redirect(raw_redirect);
@@ -74,6 +92,9 @@ pub fn post_login_target(role: AdminRole, raw_redirect: &str) -> &str {
                 || safe.starts_with("/admin/turnovers/")
                 || safe.starts_with("/admin/turnovers?")
                 || safe.starts_with("/admin/turnovers#")
+                || safe == "/account"
+                || safe.starts_with("/account?")
+                || safe.starts_with("/account#")
             {
                 safe
             } else {

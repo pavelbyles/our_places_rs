@@ -379,13 +379,15 @@ jobs:
           elif [[ $SAFE_SCHEMA_name =~ ^[0-9] ]]; then
             SAFE_SCHEMA_name="_$SAFE_SCHEMA_name"
           fi
+          SAFE_BUCKET_slug=$("$GITHUB_WORKSPACE/scripts/gcs_bucket_suffix.sh" "$SAFE_BRANCH_slug")
           echo "SERVICE_SUFFIX=$SAFE_BRANCH_slug" >> $GITHUB_OUTPUT
+          echo "BUCKET_SUFFIX=$SAFE_BUCKET_slug" >> $GITHUB_OUTPUT
           echo "SCHEMA_NAME=$SAFE_SCHEMA_name" >> $GITHUB_OUTPUT
           PROJECT_NUMBER=$(gcloud projects describe ${{ env.PROJECT_ID }} --format="value(projectNumber)")
 
       - name: Create GCS Buckets
         run: |
-          SUFFIX=${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
+          SUFFIX=${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
 
           echo "Creating raw image bucket..."
           RAW_BUCKET="gs://${{ env.GCS_RAW_BUCKET_PREFIX }}-$SUFFIX"
@@ -424,7 +426,7 @@ jobs:
 
       - name: Grant GCS Bucket Permissions to SA
         run: |
-          SUFFIX=${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
+          SUFFIX=${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
           SA_EMAIL="${{ env.SA_IMAGE_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com"
 
           echo "Granting storage.objectAdmin role to $SA_EMAIL on raw bucket..."
@@ -440,7 +442,7 @@ jobs:
       # browser's PUT is authorized as that service account.
       - name: Grant Signed Upload Permissions to Listing API SA
         run: |
-          SUFFIX=${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
+          SUFFIX=${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
           SA_EMAIL="${{ env.SA_LISTING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com"
 
           echo "Granting storage.objectCreator to $SA_EMAIL on raw bucket..."
@@ -545,7 +547,8 @@ jobs:
       - name: Create Notification Config
         run: |
           SUFFIX=${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
-          BUCKET_NAME="gs://${{ env.GCS_RAW_BUCKET_PREFIX }}-$SUFFIX"
+          BUCKET_SUFFIX=${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
+          BUCKET_NAME="gs://${{ env.GCS_RAW_BUCKET_PREFIX }}-$BUCKET_SUFFIX"
           TOPIC_NAME="our-places-image-uploads-raw-$SUFFIX"
 
           echo "Cleaning up existing notifications for $BUCKET_NAME..."
@@ -609,7 +612,9 @@ jobs:
           elif [[ $SAFE_SCHEMA_name =~ ^[0-9] ]]; then
             SAFE_SCHEMA_name="_$SAFE_SCHEMA_name"
           fi
+          SAFE_BUCKET_slug=$("$GITHUB_WORKSPACE/scripts/gcs_bucket_suffix.sh" "$SAFE_BRANCH_slug")
           echo "SERVICE_SUFFIX=$SAFE_BRANCH_slug" >> $GITHUB_OUTPUT
+          echo "BUCKET_SUFFIX=$SAFE_BUCKET_slug" >> $GITHUB_OUTPUT
           echo "SCHEMA_NAME=$SAFE_SCHEMA_name" >> $GITHUB_OUTPUT
 
       - name: Build and push Docker image
@@ -642,8 +647,8 @@ jobs:
             EA__DATABASE__PASSWORD=${{ env.DB_PASS }}
             EA__DATABASE__DATABASE_NAME=${{ env.DB_NAME}}
             EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}:${{ env.DB_PASS }}@localhost/${{ env.DB_NAME}}?host=/cloudsql/${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}&options=-c%20search_path%3D${{ steps.branch_name.outputs.SCHEMA_NAME }}
-            GCS_RAW_BUCKET=${{ env.GCS_BUCKET_RAW_PREFIX }}-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
-            GCS_PUBLIC_BUCKET=${{ env.GCS_PUBLIC_BUCKET_PREFIX }}-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
+            GCS_RAW_BUCKET=${{ env.GCS_BUCKET_RAW_PREFIX }}-${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
+            GCS_PUBLIC_BUCKET=${{ env.GCS_PUBLIC_BUCKET_PREFIX }}-${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
           flags: "--no-allow-unauthenticated --service-account ${{ env.SA_IMAGE_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --concurrency=2 --memory=1Gi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --quiet"
 
       - name: Grant Pub/Sub Service Account Invoker Permission
@@ -862,6 +867,9 @@ jobs:
       # Map view (#103, spec §1.4): fixes each approximate listing's offset. listing_api only.
       LOCATION_OFFSET_KEY: ${{ secrets[format('LOCATION_OFFSET_KEY_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       SYSTEM_ADMIN_PASSWORD: ${{ secrets[format('SYSTEM_ADMIN_PASSWORD_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
+      # Google OAuth 2.0 / OIDC (#107): optional; user_api only uses the secret.
+      GOOGLE_CLIENT_ID: ${{ vars[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] || secrets[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets[format('GOOGLE_CLIENT_SECRET_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
     permissions:
       contents: "read"
       id-token: "write"
@@ -907,7 +915,9 @@ jobs:
           elif [[ $SAFE_SCHEMA_name =~ ^[0-9] ]]; then
             SAFE_SCHEMA_name="_$SAFE_SCHEMA_name"
           fi
+          SAFE_BUCKET_slug=$("$GITHUB_WORKSPACE/scripts/gcs_bucket_suffix.sh" "$SAFE_BRANCH_slug")
           echo "SERVICE_SUFFIX=$SAFE_BRANCH_slug" >> $GITHUB_OUTPUT
+          echo "BUCKET_SUFFIX=$SAFE_BUCKET_slug" >> $GITHUB_OUTPUT
           echo "SCHEMA_NAME=$SAFE_SCHEMA_name" >> $GITHUB_OUTPUT
 
       - name: Require JWT Secret
@@ -1097,7 +1107,7 @@ jobs:
             EA__DATABASE__PASSWORD=${{ env.DB_PASS }}
             EA__DATABASE__DATABASE_NAME=${{ env.DB_NAME}}
             EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}:${{ env.DB_PASS }}@localhost/${{ env.DB_NAME}}?host=/cloudsql/${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}&options=-c%20search_path%3D${{ steps.branch_name.outputs.SCHEMA_NAME }}
-            GCS_RAW_BUCKET=${{ env.GCS_BUCKET_RAW_PREFIX }}-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
+            GCS_RAW_BUCKET=${{ env.GCS_BUCKET_RAW_PREFIX }}-${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
             JWT_SECRET=${{ env.JWT_SECRET }}
             LOCATION_OFFSET_KEY=${{ env.LOCATION_OFFSET_KEY }}
             EMAIL_PUBSUB_TOPIC_ID=our-places-email-notifications-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
@@ -1258,6 +1268,8 @@ jobs:
             GCP_PROJECT_ID=${{ env.PROJECT_ID }}
             JWT_SECRET=${{ env.JWT_SECRET }}
             SYSTEM_ADMIN_PASSWORD=${{ env.SYSTEM_ADMIN_PASSWORD }}
+            GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
+            GOOGLE_CLIENT_SECRET=${{ env.GOOGLE_CLIENT_SECRET }}
           flags: "--no-allow-unauthenticated --service-account ${{ env.SA_USER_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=256Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --quiet"
 
 
@@ -1284,6 +1296,7 @@ jobs:
       # Custom domain (e.g. https://ourplaces.io) on main and dev only; feature
       # branches use their own Cloud Run URL (spec 102 §1.9, D9).
       PUBLIC_URL: ${{ github.ref == 'refs/heads/main' && vars.GUEST_PORTAL_URL_PROD || (github.ref == 'refs/heads/dev' && vars.GUEST_PORTAL_URL_DEV || '') }}
+      GOOGLE_CLIENT_ID: ${{ vars[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] || secrets[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
     outputs:
       url: ${{ steps.deploy.outputs.url }}
       # The origin the guest serves canonical and sitemap URLs from.
@@ -1455,6 +1468,7 @@ jobs:
             MAP_TILES_BASE_URL=${{ steps.map_tiles.outputs.url }}
             GUEST_PORTAL_URL=${{ steps.public_url.outputs.url }}
             SEO_INDEXABLE=${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}
+            GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
           flags: "--allow-unauthenticated --service-account ${{ env.SA_WEB_APP }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --max-instances=4 --memory=512Mi --quiet"
 
       # Long branch names exceed the 63-character DNS label, so Cloud Run
@@ -1508,6 +1522,7 @@ jobs:
       # Custom domain (e.g. https://admin.ourplaces.io) on main and dev only;
       # allowed by the bucket CORS rule.
       PUBLIC_URL: ${{ github.ref == 'refs/heads/main' && vars.ADMIN_PORTAL_URL_PROD || (github.ref == 'refs/heads/dev' && vars.ADMIN_PORTAL_URL_DEV || '') }}
+      GOOGLE_CLIENT_ID: ${{ vars[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] || secrets[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
     outputs:
       url: ${{ steps.deploy.outputs.url }}
       # The custom domain, else this run's service URL.
@@ -1586,7 +1601,9 @@ jobs:
           SERVICE_PREFIX: ${{ env.SERVICE_PREFIX_WEB_UI_ADMIN }}
         run: |
           SAFE_BRANCH_slug=$(echo "$REF_NAME" | tr '/' '-' | tr '_' '-' | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]//g' | cut -c 1-35 | sed 's/-$//')
+          SAFE_BUCKET_slug=$("$GITHUB_WORKSPACE/scripts/gcs_bucket_suffix.sh" "$SAFE_BRANCH_slug")
           echo "SERVICE_SUFFIX=$SAFE_BRANCH_slug" >> $GITHUB_OUTPUT
+          echo "BUCKET_SUFFIX=$SAFE_BUCKET_slug" >> $GITHUB_OUTPUT
           echo "SERVICE_NAME=${SERVICE_PREFIX}-$SAFE_BRANCH_slug" >> $GITHUB_OUTPUT
 
       - name: Set Release Flag
@@ -1651,6 +1668,7 @@ jobs:
             BOOKING_API_AUDIENCE=${{ needs.deploy-api.outputs.booking_url }}
             USER_API_AUDIENCE=${{ needs.deploy-api.outputs.user_url }}
             MAP_TILES_BASE_URL=${{ steps.map_tiles.outputs.url }}
+            GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
           flags: "--allow-unauthenticated --service-account ${{ env.SA_WEB_APP }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --max-instances=4 --memory=512Mi --quiet"
 
       # The admin portal uploads listing photos from the browser straight to
@@ -1658,7 +1676,7 @@ jobs:
       - name: Allow Portal Origin on Raw Image Bucket (CORS)
         env:
           PORTAL_URL: ${{ steps.deploy.outputs.url }}
-          RAW_BUCKET: ${{ env.GCS_RAW_BUCKET_PREFIX }}-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
+          RAW_BUCKET: ${{ env.GCS_RAW_BUCKET_PREFIX }}-${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
         run: |
           ORIGINS=$(jq -cn --arg a "$PORTAL_URL" --arg b "$PUBLIC_URL" '[$a, $b] | map(select(. != "")) | unique')
           jq -n --argjson origins "$ORIGINS" '[{origin: $origins, method: ["PUT"], responseHeader: ["Content-Type", "x-goog-meta-traceparent"], maxAgeSeconds: 3600}]' > cors.json
@@ -1737,25 +1755,31 @@ jobs:
       # admin calendar page shows the guest portal's export link.
       - name: Set Calendar Portal Links
         run: |
+          REGION="${{ env.REGION }}"
           lookup() {
-            gcloud run services describe "$1" --region "${{ env.REGION }}" --format 'value(status.url)' 2>/dev/null || true
+            local service="$1"
+            gcloud run services describe "$service" --region "$REGION" --format 'value(status.url)' 2>/dev/null || true
           }
           lookup_guest() {
-            gcloud run services describe "$1" --region "${{ env.REGION }}" --format=json 2>/dev/null \
+            local service="$1"
+            gcloud run services describe "$service" --region "$REGION" --format=json 2>/dev/null \
               | jq -r '.spec.template.spec.containers[0].env[]? | select(.name == "GUEST_PORTAL_URL") | .value' || true
           }
           GUEST_URL=${GUEST_URL:-$(lookup_guest "${{ env.SERVICE_PREFIX_WEB_UI_GUEST }}-$SUFFIX")}
           GUEST_URL=${GUEST_URL:-$(lookup "${{ env.SERVICE_PREFIX_WEB_UI_GUEST }}-$SUFFIX")}
           ADMIN_URL=${ADMIN_URL:-$(lookup "${{ env.SERVICE_PREFIX_WEB_UI_ADMIN }}-$SUFFIX")}
           if [ -n "$ADMIN_URL" ]; then
-            gcloud run services update "listing-api-$SUFFIX" --region "${{ env.REGION }}" \
+            gcloud run services update "listing-api-$SUFFIX" --region "$REGION" \
               --update-env-vars "ADMIN_BASE_URL=$ADMIN_URL" --quiet
-            gcloud run services update "user-api-$SUFFIX" --region "${{ env.REGION }}" \
-              --update-env-vars "ADMIN_BASE_URL=$ADMIN_URL" --quiet || echo "User API not deployed in this run."
-            gcloud run jobs update "calendar-sync-$SUFFIX" --region "${{ env.REGION }}" \
+            gcloud run jobs update "calendar-sync-$SUFFIX" --region "$REGION" \
               --update-env-vars "ADMIN_BASE_URL=$ADMIN_URL" --quiet || echo "Calendar sync job not deployed in this run."
           fi
-          if [ -n "$GUEST_URL" ]; then
-            gcloud run services update "${{ env.SERVICE_PREFIX_WEB_UI_ADMIN }}-$SUFFIX" --region "${{ env.REGION }}" \
-              --update-env-vars "GUEST_PORTAL_URL=$GUEST_URL" --quiet || echo "Admin portal not deployed for this branch."
+          USER_PORTAL_VARS=()
+          [ -n "$ADMIN_URL" ] && USER_PORTAL_VARS+=("ADMIN_BASE_URL=$ADMIN_URL")
+          [ -n "$GUEST_URL" ] && USER_PORTAL_VARS+=("GUEST_PORTAL_URL=$GUEST_URL")
+          if [ ${#USER_PORTAL_VARS[@]} -gt 0 ]; then
+            gcloud run services update "user-api-$SUFFIX" --region "$REGION" \
+              --update-env-vars "$(IFS=,; echo "${USER_PORTAL_VARS[*]}")" --quiet || echo "User API not deployed in this run."
+            gcloud run services update "${{ env.SERVICE_PREFIX_WEB_UI_ADMIN }}-$SUFFIX" --region "$REGION" \
+              --update-env-vars "$(IFS=,; echo "${USER_PORTAL_VARS[*]}")" --quiet || echo "Admin portal not deployed for this branch."
           fi

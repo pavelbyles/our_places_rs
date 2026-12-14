@@ -1,16 +1,26 @@
 use common::models::{UpdateUserRequest, UserResponse};
+use common::oauth::{
+    AccountIdentitiesResponse, CANNOT_UNLINK_LAST_AUTH_METHOD, OAuthProvider, PortalTarget,
+};
 use serde::Deserialize;
 use topcoat::{
     Result,
-    context::Cx,
+    context::{Cx, try_context},
     router::{content::Form, error::see_other, page, parse_query_params},
     view::{View, component, view},
 };
-use web_client::get_api_client;
-use web_ui_common::components::domain::currency_selector::currency_option_list;
+use web_client::{client::UserCallError, get_api_client, oauth::GoogleOAuthPortalConfig};
+use web_ui_common::components::domain::{
+    connected_accounts::{
+        OAUTH_CANNOT_UNLINK_QUERY_ERROR, connected_accounts, oauth_linked_notice,
+        oauth_password_setup_sent, oauth_profile_error_text, oauth_unlinked_notice,
+    },
+    currency_selector::currency_option_list,
+    google_sign_in_button::oauth_error_from_call,
+};
 
 use crate::l10n::{active, path, t};
-use crate::support::{guest, remember_currency, remember_locale};
+use crate::support::{guest, remember_currency, remember_locale, service_token};
 use common::locale::SupportedLocale;
 use web_ui_common::l10n::{endonym, plain};
 
@@ -54,6 +64,32 @@ fn profile_locale(cx: &Cx, user: &UserResponse) -> SupportedLocale {
 #[derive(Deserialize, Default)]
 struct ProfileQuery {
     saved: Option<String>,
+    oauth_linked: Option<String>,
+    oauth_unlinked: Option<String>,
+    password_setup: Option<String>,
+    oauth_error: Option<String>,
+}
+
+async fn load_identities(
+    cx: &Cx,
+    guest_session: &web_client::session::GuestSession,
+) -> AccountIdentitiesResponse {
+    let Ok(user_jwt) = service_token(cx, guest_session) else {
+        return AccountIdentitiesResponse {
+            identities: Vec::new(),
+            has_password: true,
+        };
+    };
+    match get_api_client(cx).get_my_identities_as(&user_jwt).await {
+        Ok(identities) => identities,
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to load connected accounts for guest profile");
+            AccountIdentitiesResponse {
+                identities: Vec::new(),
+                has_password: true,
+            }
+        }
+    }
 }
 
 #[component]
@@ -62,6 +98,10 @@ async fn profile_view(
     user: UserResponse,
     saved: bool,
     error: Option<String>,
+    identities: AccountIdentitiesResponse,
+    oauth_enabled: bool,
+    oauth_notice: Option<String>,
+    oauth_error: Option<String>,
 ) -> Result<impl View> {
     let label = "block text-xs font-semibold tracking-wide text-muted-foreground uppercase";
     let input = "mt-1 block h-11 w-full rounded-lg border border-border bg-card px-3 text-sm text-foreground normal-case tracking-normal font-normal";
@@ -110,7 +150,6 @@ async fn profile_view(
                         <input
                             id="profile-last-name"
                             name="last_name"
-                            required=(true)
                             autocomplete="family-name"
                             value=(user.last_name.clone())
                             class=(input)
@@ -178,6 +217,14 @@ async fn profile_view(
                     (t!(profile_submit))
                 </button>
             </form>
+            connected_accounts(
+                identities: identities,
+                oauth_enabled: oauth_enabled,
+                unlink_action: path(cx, "/profile/identities/google/unlink"),
+                password_setup_action: path(cx, "/profile/password-setup"),
+                notice: oauth_notice,
+                error: oauth_error,
+            )
         </div>
     })
 }
@@ -190,11 +237,34 @@ pub async fn profile_page(cx: &Cx) -> Result<impl View> {
         .get_user_profile(guest.user_id)
         .await
         .map_err(web_client::app_error)?;
-    let saved = parse_query_params::<ProfileQuery>(cx)
-        .ok()
-        .and_then(|q| q.saved)
-        .is_some();
-    Ok(view! { profile_view(user: user, saved: saved, error: None) })
+    let identities = load_identities(cx, &guest).await;
+    let q = parse_query_params::<ProfileQuery>(cx).unwrap_or_default();
+    let saved = q.saved.is_some();
+    let oauth_notice = if q.oauth_linked.is_some() {
+        Some(oauth_linked_notice(cx))
+    } else if q.oauth_unlinked.is_some() {
+        Some(oauth_unlinked_notice(cx))
+    } else if q.password_setup.is_some() {
+        Some(oauth_password_setup_sent(cx))
+    } else {
+        None
+    };
+    let oauth_error = q
+        .oauth_error
+        .as_deref()
+        .and_then(|raw| oauth_profile_error_text(cx, raw));
+    let oauth_enabled = try_context::<GoogleOAuthPortalConfig>(cx).is_some();
+    Ok(view! {
+        profile_view(
+            user: user,
+            saved: saved,
+            error: None,
+            identities: identities,
+            oauth_enabled: oauth_enabled,
+            oauth_notice: oauth_notice,
+            oauth_error: oauth_error
+        )
+    })
 }
 
 /// Saves the guest's own profile. The user ID always comes from the session.
@@ -218,7 +288,7 @@ pub async fn profile_submit(
             }
         })
         .ok();
-    let error = if first.is_empty() || last.is_empty() {
+    let error = if first.is_empty() {
         Some(plain(cx, t!(profile_error_names)))
     } else if let Err(message) = &slug {
         Some(message.clone())
@@ -278,5 +348,55 @@ pub async fn profile_submit(
         .get_user_profile(guest.user_id)
         .await
         .map_err(web_client::app_error)?;
-    Ok(view! { profile_view(user: user, saved: false, error: error) })
+    let identities = load_identities(cx, &guest).await;
+    let oauth_enabled = try_context::<GoogleOAuthPortalConfig>(cx).is_some();
+    Ok(view! {
+        profile_view(
+            user: user,
+            saved: false,
+            error: error,
+            identities: identities,
+            oauth_enabled: oauth_enabled,
+            oauth_notice: None,
+            oauth_error: None
+        )
+    })
+}
+
+/// Unlinks Google sign-in from the signed-in guest's account (`POST /{locale}/profile/identities/google/unlink`).
+#[page(POST "/{locale}/profile/identities/google/unlink")]
+pub async fn unlink_google_submit(cx: &Cx) -> Result<()> {
+    let guest = guest(cx).await?;
+    let user_jwt = service_token(cx, &guest)?;
+    match get_api_client(cx)
+        .unlink_my_identity_as(OAuthProvider::Google, &user_jwt)
+        .await
+    {
+        Ok(()) => Err(see_other(path(cx, "/profile?oauth_unlinked=1")).into()),
+        Err(UserCallError::Api(rej)) if rej.code == CANNOT_UNLINK_LAST_AUTH_METHOD => {
+            let suffix = format!("?oauth_error={OAUTH_CANNOT_UNLINK_QUERY_ERROR}");
+            Err(see_other(format!("{}{suffix}", path(cx, "/profile"))).into())
+        }
+        Err(err) => {
+            let code = oauth_error_from_call(&err).as_str();
+            Err(see_other(path(cx, &format!("/profile?oauth_error={code}"))).into())
+        }
+    }
+}
+
+/// Sends a password-setup link to the signed-in guest's email (`POST /{locale}/profile/password-setup`).
+#[page(POST "/{locale}/profile/password-setup")]
+pub async fn password_setup_submit(cx: &Cx) -> Result<()> {
+    let guest = guest(cx).await?;
+    let user_jwt = service_token(cx, &guest)?;
+    match get_api_client(cx)
+        .request_my_password_setup_as(PortalTarget::Guest, &user_jwt)
+        .await
+    {
+        Ok(()) => Err(see_other(path(cx, "/profile?password_setup=1")).into()),
+        Err(err) => {
+            let code = oauth_error_from_call(&err).as_str();
+            Err(see_other(path(cx, &format!("/profile?oauth_error={code}"))).into())
+        }
+    }
 }

@@ -33,18 +33,21 @@ pub const LOCALIZED_PRIVATE: &[&str] = &[
     "/login",               // l10n-allow: robots rule
     "/register",            // l10n-allow: robots rule
     "/verify",              // l10n-allow: robots rule
+    "/auth/link-google",    // l10n-allow: robots rule
+    "/reset-password",      // l10n-allow: robots rule
     "/listings/*/quote",    // l10n-allow: robots rule
     "/listings/*/enquire",  // l10n-allow: robots rule
     "/listings/*/calendar", // l10n-allow: robots rule
 ];
 
 /// Private rules for routes that stay unprefixed: the currency and language
-/// switches, sign-out, and the `.ics` feeds (`/listings/*/calendar` covers
+/// switches, sign-out, OAuth endpoints, and the `.ics` feeds (`/listings/*/calendar` covers
 /// `calendar.ics`).
 pub const UNPREFIXED_PRIVATE: &[&str] = &[
     "/currency/",
     "/language/",
     "/logout",
+    "/auth/google",         // l10n-allow: robots rule
     "/listings/*/calendar", // l10n-allow: robots rule
 ];
 
