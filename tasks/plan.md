@@ -143,7 +143,7 @@ Task 2 + Task 5 ──► Task 8 (Local dev: docker-compose.yml, devenv.nix, 6 r
   - **Verification Command:** `terraform fmt -check -recursive infra/ && (cd infra && terraform init -backend=false && terraform validate)`
   - **Dependencies:** Task 2, Task 5
 
-- [ ] **Task 7: Harden CI/CD Workflows (`cicd_full_stack.yml` & `cleanup_feature.yml`)**
+- [x] **Task 7: Harden CI/CD Workflows (`cicd_full_stack.yml` & `cleanup_feature.yml`)**
   - **Scope:** M
   - **Description:** Update `.github/workflows/cicd_full_stack.yml` to: truncate `SAFE_SCHEMA_name` via `cut -c 1-63` after leading `_` in every Sanitize step; add upstream `migrate-db` job (union `if:` covering APIs and workers) building `Dockerfile.db_migrate`, deploying `db-migrate-<suffix>` with Direct VPC Egress + Secret Manager (`db-password-<env>` + `system-admin-password-<env>`), and executing `migrate`; add `migrate-db` to `needs:` for `deploy-api`, `deploy-image-worker`, and `deploy-email-worker`; remove `cloud-sql-proxy` + `sqlx-cli` from `deploy-api`; update all 5 HTTP services (`--remove-env-vars=...` + `--set-secrets` + Direct VPC Egress + `EA__DATABASE__MAX_CONNECTIONS` `3`/`2`) with OIDC `/health/readiness` smoke checks on APIs and beta HTTP startup probes (`timeoutSeconds=3`) on workers; update `calendar_sync_job` (`--set-env-vars` without `--remove-env-vars` + `--set-secrets` + Direct VPC Egress). Update `.github/workflows/cleanup_feature.yml` to truncate `SAFE_SCHEMA_name` to 63 chars, execute `db-migrate-dev --args=drop-schema`, and delete `db-migrate-<suffix>` with `|| echo`.
   - **Files Touched:**
