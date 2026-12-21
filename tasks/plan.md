@@ -103,7 +103,7 @@ Task 2 + Task 5 ──► Task 8 (Local dev: docker-compose.yml, devenv.nix, 6 r
   - **Verification Command:** `cargo test -p api_core && SQLX_OFFLINE=true cargo clippy -p api_core --all-targets --all-features -- -D warnings -D missing_docs`
   - **Dependencies:** Task 1
 
-- [ ] **Task 5: Migrate All 5 HTTP Services, `calendar_sync_job`, and All 6 Affected Test Fixture Files**
+- [x] **Task 5: Migrate All 5 HTTP Services, `calendar_sync_job`, and All 6 Affected Test Fixture Files**
   - **Scope:** M
   - **Description:** Update `booking_api`, `listing_api`, `user_api`, `image_worker`, and `email_worker` `main.rs` to use `config.database.connect_options()` + `create_connection_pool_lazy` with proper error propagation (flushing `shutdown_telemetry().await`), remove startup `run_migrations` from all 5 services, remove `initialize_system_admin` + `SYSTEM_ADMIN_PASSWORD` from `user_api`, and replace cleartext `connection_string()` logging in `image_worker` and `email_worker` with `safe_target_summary()`. Update `calendar_sync_job` (`main.rs`, `run.rs`, `run_tests.rs`) to pass `PgConnectOptions` into `create_connection_pool_eager` with `concurrency + 2`. Update all 6 existing test files (`user_api/src/apis/tests.rs`, `listing_api/src/apis_test.rs`, `booking_api/src/apis/tests.rs`, `rate_tests.rs`, `authz_tests.rs`, `calendar_sync_job/src/run_tests.rs`) and remove deprecated `connection.rs` wrappers if any remain.
   - **Files Touched:**

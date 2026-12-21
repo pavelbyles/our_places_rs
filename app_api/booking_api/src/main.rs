@@ -11,7 +11,7 @@
 use anyhow::Context;
 use api_core::{settings, startup::run, sys};
 use booking_api::apis;
-use db_core::{connection::create_connection_pool, run_migrations};
+use db_core::connection::create_connection_pool_lazy;
 use std::net::TcpListener;
 
 /// Test main func doc
@@ -74,15 +74,29 @@ async fn main() -> anyhow::Result<()> {
     let _cron_settings =
         booking_api::settings::CronSettings::from_env().map_err(|e| anyhow::anyhow!(e))?;
 
-    // Create database connection pool
-    tracing::info!("Connecting to database");
-    let db_connection_pool = create_connection_pool(&config.database.connection_string()).await;
-    run_migrations(&db_connection_pool).await;
+    // Create lazy database connection pool (zero DB I/O at cold start)
     tracing::info!(
-        "Done connecting to database: {} on {}",
-        &config.database.database_name,
-        &config.database.host
+        target = %config.database.safe_target_summary(),
+        max_connections = config.database.max_connections,
+        "Configuring lazy database connection pool"
     );
+    let connect_options = match config.database.connect_options() {
+        Ok(opts) => opts,
+        Err(e) => {
+            tracing::error!(error = %e, "Invalid database connection settings");
+            api_core::tracing_utils::shutdown_telemetry().await;
+            return Err(anyhow::Error::new(e).context("Invalid database connection settings"));
+        }
+    };
+    let db_connection_pool =
+        match create_connection_pool_lazy(connect_options, &config.database.pool_config()) {
+            Ok(pool) => pool,
+            Err(e) => {
+                tracing::error!(error = %e, "Invalid database pool settings");
+                api_core::tracing_utils::shutdown_telemetry().await;
+                return Err(anyhow::Error::new(e).context("Invalid database pool settings"));
+            }
+        };
 
     // Setup web server
     let http_port: u16 = sys::get_port(config.server.port);

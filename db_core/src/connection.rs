@@ -1,7 +1,8 @@
 //! Standardized PostgreSQL connection options, credential redaction, and pool lifecycle helpers.
 
 use sqlx::PgPool;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+pub use sqlx::postgres::PgConnectOptions;
+use sqlx::postgres::PgPoolOptions;
 use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
@@ -307,45 +308,6 @@ pub async fn create_connection_pool_eager(
         .connect_with(options)
         .await
         .map_err(DbConnectionError::PoolConnect)
-}
-
-/// Legacy compatibility shim; removed once all services migrate in Task 5.
-pub async fn create_connection_pool(db_url: &str) -> PgPool {
-    let cfg = DbConnectConfig {
-        database_url: Some(db_url.to_string()),
-        host: String::new(),
-        port: 5432,
-        username: String::new(),
-        password: None,
-        database_name: String::new(),
-        schema: None,
-    };
-    let pool_cfg = DbPoolConfig::default();
-    match build_connect_options(&cfg).and_then(|opts| create_connection_pool_lazy(opts, &pool_cfg))
-    {
-        Ok(pool) => pool,
-        Err(e) => {
-            tracing::error!("Failed to create database connection pool: {e}");
-            std::process::exit(1);
-        }
-    }
-}
-
-/// Legacy compatibility shim for `calendar_sync_job`; removed in Task 5.
-pub async fn create_connection_pool_sized(
-    db_url: &str,
-    max_connections: u32,
-) -> Result<PgPool, sqlx::Error> {
-    let opts = PgConnectOptions::from_str(db_url)?;
-    let pool_cfg = DbPoolConfig {
-        max_connections: max_connections.max(1),
-        ..DbPoolConfig::default()
-    };
-    match create_connection_pool_eager(opts, &pool_cfg).await {
-        Ok(pool) => Ok(pool),
-        Err(DbConnectionError::PoolConnect(e)) => Err(e),
-        Err(other) => Err(sqlx::Error::Configuration(Box::new(other))),
-    }
 }
 
 #[cfg(test)]

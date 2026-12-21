@@ -94,16 +94,7 @@ pub(super) fn settings() -> api_core::settings::Settings {
             host: "127.0.0.1".to_string(),
             port: 0,
         },
-        database: api_core::settings::DatabaseSettings {
-            username: String::new(),
-            password: String::new(),
-            port: 0,
-            host: String::new(),
-            database_name: String::new(),
-            cloud: false,
-            instance_name: String::new(),
-            database_url: None,
-        },
+        database: api_core::settings::DatabaseSettings::default(),
         log: api_core::settings::Log {
             level: "info".to_string(),
         },

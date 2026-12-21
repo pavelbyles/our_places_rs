@@ -83,16 +83,11 @@ pub(crate) fn get_test_settings() -> Settings {
             port: 8080,
         },
         database: DatabaseSettings {
-            username: "postgres".to_string(),
-            password: "password".to_string(),
-            port: 5432,
-            host: "localhost".to_string(),
             database_name: "test".to_string(),
-            cloud: false,
-            instance_name: "".to_string(),
             database_url: Some(
                 "postgres://postgres:password@localhost:5432/our_places".to_string(),
             ),
+            ..DatabaseSettings::default()
         },
         log: Log {
             level: "info".to_string(),

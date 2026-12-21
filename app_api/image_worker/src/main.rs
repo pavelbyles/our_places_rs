@@ -1,7 +1,7 @@
 //! Image worker: resizes uploaded listing photos on Pub/Sub events.
 use anyhow::Context;
 use api_core::{settings, startup::run, sys};
-use db_core::{connection::create_connection_pool, run_migrations};
+use db_core::connection::create_connection_pool_lazy;
 use std::net::TcpListener;
 
 mod apis;
@@ -19,18 +19,29 @@ async fn main() -> anyhow::Result<()> {
     // Get settings
     let config = settings::get_settings().context("Could not load settings")?;
 
-    // Create database connection pool
+    // Create lazy database connection pool (never log raw connection strings)
     tracing::info!(
-        "Connecting to database: {}",
-        &config.database.connection_string()
+        target = %config.database.safe_target_summary(),
+        max_connections = config.database.max_connections,
+        "Configuring lazy database connection pool"
     );
-    let db_connection_pool = create_connection_pool(&config.database.connection_string()).await;
-    run_migrations(&db_connection_pool).await;
-    tracing::info!(
-        "Done connecting to database: {} on {}",
-        &config.database.database_name,
-        &config.database.host
-    );
+    let connect_options = match config.database.connect_options() {
+        Ok(opts) => opts,
+        Err(e) => {
+            tracing::error!(error = %e, "Invalid database connection settings");
+            api_core::tracing_utils::shutdown_telemetry().await;
+            return Err(anyhow::Error::new(e).context("Invalid database connection settings"));
+        }
+    };
+    let db_connection_pool =
+        match create_connection_pool_lazy(connect_options, &config.database.pool_config()) {
+            Ok(pool) => pool,
+            Err(e) => {
+                tracing::error!(error = %e, "Invalid database pool settings");
+                api_core::tracing_utils::shutdown_telemetry().await;
+                return Err(anyhow::Error::new(e).context("Invalid database pool settings"));
+            }
+        };
 
     // Setup web server
     let http_port: u16 = sys::get_port(config.server.port);
