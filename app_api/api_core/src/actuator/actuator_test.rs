@@ -294,3 +294,47 @@ async fn test_cloud_trace_context_extraction() {
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status(), StatusCode::OK);
 }
+
+#[actix_web::test]
+async fn test_readiness_probe_with_unreachable_lazy_pool_returns_503()
+-> Result<(), Box<dyn std::error::Error>> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+
+    let cfg = db_core::connection::DbConnectConfig {
+        database_url: None,
+        host: "127.0.0.1".to_string(),
+        port,
+        username: "postgres".to_string(),
+        password: None,
+        database_name: "our_places".to_string(),
+        schema: None,
+    };
+    let opts = db_core::connection::build_connect_options(&cfg)?;
+    let pool = db_core::connection::create_connection_pool_lazy(
+        opts,
+        &db_core::connection::DbPoolConfig {
+            max_connections: 1,
+            acquire_timeout_secs: 1,
+            idle_timeout_secs: 5,
+            max_lifetime_secs: 10,
+        },
+    )?;
+
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(pool))
+            .configure(configure_actuator),
+    )
+    .await;
+
+    let req = test::TestRequest::get()
+        .uri("/health/readiness")
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body: ProbeResponse = test::read_body_json(resp).await;
+    assert_eq!(body.status, HealthStatus::Down);
+    Ok(())
+}

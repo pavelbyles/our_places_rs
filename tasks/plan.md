@@ -85,7 +85,7 @@ Task 2 + Task 5 ──► Task 8 (Local dev: docker-compose.yml, devenv.nix, 6 r
   - **Verification Command:** `cargo test -p common && cargo test -p web_client -p web_ui_common -p web_ui_guest -p web_ui_admin --verbose`
   - **Dependencies:** None
 
-- [ ] **Task 4: Simplify `api_core::settings::DatabaseSettings`, Update `Default.toml` Files & Add Readiness Probe Tests**
+- [x] **Task 4: Simplify `api_core::settings::DatabaseSettings`, Update `Default.toml` Files & Add Readiness Probe Tests**
   - **Scope:** M
   - **Description:** Refactor `DatabaseSettings` in `app_api/api_core/src/settings.rs` to remove `cloud` and `instance_name`, make `password: Option<String>`, add `schema: Option<String>` and pool config fields (`max_connections`, `idle_timeout_secs`, `max_lifetime_secs`, `acquire_timeout_secs`), implement `Default` and redacted `fmt::Debug`, and add `connect_options()`, `pool_config()`, and `safe_target_summary()`. Remove `cloud`, `instance_name`, and `password` from all 6 `app_api/*/config/Default.toml` files. Add offline-capable `/health/readiness` `503` lazy-pool test in `app_api/api_core/src/actuator/actuator_test.rs`.
   - **Files Touched:**
