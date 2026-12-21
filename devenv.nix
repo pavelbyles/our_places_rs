@@ -166,6 +166,7 @@
 
     db-migrate.exec = ''
       echo "Running db-migrate (schema, SQLx migrations, and system admin bootstrap)..."
+      SQLX_OFFLINE=true \
       SYSTEM_ADMIN_PASSWORD="''${SYSTEM_ADMIN_PASSWORD:-admin_changeme_2026}" \
       cargo run -p db_core --bin db-migrate -- migrate
     '';
