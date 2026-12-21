@@ -72,7 +72,7 @@ Task 2 + Task 5 ──► Task 8 (Local dev: docker-compose.yml, devenv.nix, 6 r
   - **Verification Command:** `cargo test -p db_core --bin db-migrate && SQLX_OFFLINE=true cargo clippy -p db_core --all-targets --all-features -- -D warnings -D missing_docs`
   - **Dependencies:** Task 1
 
-- [ ] **Task 3: Replace `EA__DATABASE__CLOUD` Detection in `common` with Injectable `is_cloud_env`**
+- [x] **Task 3: Replace `EA__DATABASE__CLOUD` Detection in `common` with Injectable `is_cloud_env`**
   - **Scope:** XS
   - **Description:** Extract `pub(crate) fn is_cloud_env(env: impl Fn(&str) -> Option<String>) -> bool` in `common/src/app_client/mod.rs` using `const K_SERVICE_ENV` and `const CLOUD_RUN_JOB_ENV` (removing `EA__DATABASE__CLOUD` and raw string literals), update `common/src/http_client.rs` doc comments, and add deterministic unit tests for all 4 env states.
   - **Files Touched:**

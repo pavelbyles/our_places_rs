@@ -9,11 +9,22 @@ use std::sync::OnceLock;
 
 static CLIENT: OnceLock<AuthenticatedClient> = OnceLock::new();
 
+/// Env var set automatically by Cloud Run on services.
+const K_SERVICE_ENV: &str = "K_SERVICE";
+/// Env var set automatically by Cloud Run on jobs.
+const CLOUD_RUN_JOB_ENV: &str = "CLOUD_RUN_JOB";
+
+/// Returns `true` when running inside a Cloud Run service or job.
+pub(crate) fn is_cloud_env(env_fn: impl Fn(&str) -> Option<String>) -> bool {
+    [K_SERVICE_ENV, CLOUD_RUN_JOB_ENV]
+        .iter()
+        .any(|key| env_fn(key).is_some_and(|v| !v.trim().is_empty()))
+}
+
 /// Returns a global instance of the AuthenticatedClient
 pub fn get_client() -> &'static AuthenticatedClient {
     CLIENT.get_or_init(|| {
-        // Check if running in Cloud Run (var present) or generic prod env
-        let is_cloud = env::var("EA__DATABASE__CLOUD").is_ok() || env::var("K_SERVICE").is_ok();
+        let is_cloud = is_cloud_env(|k| env::var(k).ok());
         AuthenticatedClient::new(is_cloud)
     })
 }
@@ -141,3 +152,29 @@ pub use users::{
     resend_staff_invite, resend_verification, restore_user, soft_delete_user, staff_users_list_url,
     update_staff_listings, update_user, update_user_at, verify_user, verify_user_at,
 };
+
+#[cfg(test)]
+mod cloud_env_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn map_env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |k: &str| map.get(k).cloned()
+    }
+
+    #[test]
+    fn is_cloud_env_detects_cloud_run_vars_and_ignores_legacy_db_cloud() {
+        assert!(is_cloud_env(map_env(&[(K_SERVICE_ENV, "booking-api-dev")])));
+        assert!(is_cloud_env(map_env(&[(
+            CLOUD_RUN_JOB_ENV,
+            "calendar-sync-dev"
+        )])));
+        assert!(!is_cloud_env(map_env(&[])));
+        assert!(!is_cloud_env(map_env(&[(K_SERVICE_ENV, "   ")])));
+        assert!(!is_cloud_env(map_env(&[("EA__DATABASE__CLOUD", "true")])));
+    }
+}
