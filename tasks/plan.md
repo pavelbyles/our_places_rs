@@ -57,7 +57,7 @@ Task 2 + Task 5 ──► Task 8 (Local dev: docker-compose.yml, devenv.nix, 6 r
   - **Verification Command:** `cargo test -p db_core --lib connection && SQLX_OFFLINE=true cargo clippy -p db_core --all-targets --all-features -- -D warnings -D missing_docs`
   - **Dependencies:** None
 
-- [ ] **Task 2: Build `db_migrate` Binary (`migrate` + `drop-schema`) and `Dockerfile.db_migrate`**
+- [x] **Task 2: Build `db_migrate` Binary (`migrate` + `drop-schema`) and `Dockerfile.db_migrate`**
   - **Scope:** M
   - **Description:** Add `tracing-subscriber` and `[[bin]] name = "db-migrate"` to `db_core/Cargo.toml`. Implement `db_core/src/bin/db_migrate.rs` with pure testable CLI/env parsing (`migrate`, `drop-schema`, `--help`), dedicated `PoolConnection`-pinned `pg_advisory_lock(hashtext('db_migrate:' || $1))`, `CREATE SCHEMA IF NOT EXISTS` (tolerating `23505`), explicit `search_path` (`public` when unset), `db_core::run_migrations`, `initialize_system_admin`, and guarded `DROP SCHEMA IF EXISTS ... CASCADE`. Add `Dockerfile.db_migrate` matching `Dockerfile.calendar_sync_job`.
   - **Files Touched:**
