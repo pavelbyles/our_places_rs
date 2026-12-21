@@ -41,7 +41,7 @@ Task 2 + Task 5 ──► Task 8 (Local dev: docker-compose.yml, devenv.nix, 6 r
 
 ## Tasks
 
-- [ ] **Task 1: Implement Unified `db_core::connection` Builder, Redaction, Pool Tuning & Fallible `run_migrations`**
+- [x] **Task 1: Implement Unified `db_core::connection` Builder, Redaction, Pool Tuning & Fallible `run_migrations`**
   - **Scope:** M
   - **Description:** Refactor `db_core/src/connection.rs` to provide `DbConnectionError`, `DbConnectConfig` (with redacted `Debug`), `DbPoolConfig` (with strict `validate()`), `redact_database_url` (userinfo + `?password=` + parse-failure fallback), `validate_schema_name`, `ensure_droppable_schema`, `build_connect_options`, `create_connection_pool_lazy`, and `create_connection_pool_eager` (removing `std::thread::sleep` and `std::process::exit(1)`). Update `db_core::run_migrations` to return `Result<(), sqlx::migrate::MigrateError>` (removing `.expect()`). Keep temporary compatibility wrappers only if needed until Task 5, or update directly in Task 1/5 cleanly.
   - **Files Touched:**
