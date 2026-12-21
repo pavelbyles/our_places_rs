@@ -127,7 +127,7 @@ Task 2 + Task 5 ──► Task 8 (Local dev: docker-compose.yml, devenv.nix, 6 r
   - **Verification Command:** `SQLX_OFFLINE=true cargo check --workspace --all-features --tests && cargo test --verbose --workspace --exclude web_client --exclude web_ui_common --exclude web_ui_guest --exclude web_ui_admin`
   - **Dependencies:** Task 1, Task 4
 
-- [ ] **Task 6: Provision Terraform VPC (`/20` + PSA), Cloud SQL Private IP/SSL/`ignore_changes`, Secret Manager Shells & IAM**
+- [x] **Task 6: Provision Terraform VPC (`/20` + PSA), Cloud SQL Private IP/SSL/`ignore_changes`, Secret Manager Shells & IAM**
   - **Scope:** M
   - **Description:** Repair `infra/modules/network/main.tf` (custom VPC, `/20` subnet `10.0.0.0/20`, `VPC_PEERING` `/16` at `10.10.0.0`, `google_service_networking_connection`, outputs). Update `infra/modules/db/main.tf` (`ip_configuration` with `db_ipv4_enabled` default `false`, `private_network`, `ssl_mode = "ENCRYPTED_ONLY"`, optional `db_max_connections` flag, `lifecycle { ignore_changes }` on `root_password` and `password`, `db-password-${var.env_prefix}` and `system-admin-password-${var.env_prefix}` secret shells + outputs). Update `infra/modules/accounts/main.tf` (`sa-db-migrate-${var.env_prefix}`, `data "google_service_account"` for the 6 existing runtime SAs, secret-scoped `roles/secretmanager.secretAccessor` bindings). Wire modules in `infra/main.tf` and `infra/variables.tf`.
   - **Files Touched:**

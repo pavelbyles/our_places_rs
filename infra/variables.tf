@@ -66,3 +66,21 @@ variable "db_app_api_password" {
   type      = string
   sensitive = true
 }
+
+variable "db_ipv4_enabled" {
+  type        = bool
+  default     = false
+  description = "Enable Cloud SQL public IPv4 only during Step A/B Private IP cutover, then set false."
+}
+
+variable "db_max_connections" {
+  type        = string
+  default     = null
+  description = "Optional explicit PostgreSQL max_connections database flag override."
+}
+
+variable "runtime_service_account_ids" {
+  type        = list(string)
+  default     = []
+  description = "Existing runtime service account IDs granted roles/secretmanager.secretAccessor on db-password-<env>."
+}
