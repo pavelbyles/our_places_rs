@@ -19,6 +19,25 @@ services:
       timeout: 5s
       retries: 5
 
+  db_migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.db_migrate
+      args:
+        BUILD_TYPE: debug
+        BUILD_OUTPUT: debug
+        RELEASE_FLAG: ""
+    command: [ "migrate" ]
+    environment:
+      - RUST_LOG=info,db_core=debug
+      - EA__DATABASE__DATABASE_URL=postgres://postgres@db:5432/our_places
+      - EA__DATABASE__PASSWORD=password
+      - EA__DATABASE__SCHEMA=public
+      - SYSTEM_ADMIN_PASSWORD=${SYSTEM_ADMIN_PASSWORD:-admin_changeme_2026}
+    depends_on:
+      db:
+        condition: service_healthy
+
   booking_api:
     build:
       context: .
@@ -37,10 +56,11 @@ services:
       - EA__DATABASE__USERNAME=postgres
       - EA__DATABASE__PASSWORD=password
       - EA__DATABASE__DATABASE_NAME=our_places
-      - EA__DATABASE__CLOUD=false
     depends_on:
       db:
         condition: service_healthy
+      db_migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: [ "CMD", "curl", "-f", "http://0.0.0.0:8080/health" ]
       interval: 10s
@@ -65,7 +85,6 @@ services:
       - EA__DATABASE__USERNAME=postgres
       - EA__DATABASE__PASSWORD=password
       - EA__DATABASE__DATABASE_NAME=our_places
-      - EA__DATABASE__CLOUD=false
       - GCS_RAW_BUCKET=our-places-gcs-img-raw
       - GOOGLE_APPLICATION_CREDENTIALS=/home/pav/Downloads/our-places-dev-sa-listing-api.json
     volumes:
@@ -73,6 +92,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      db_migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: [ "CMD", "curl", "-f", "http://0.0.0.0:8080/health" ]
       interval: 10s
@@ -97,10 +118,11 @@ services:
       - EA__DATABASE__USERNAME=postgres
       - EA__DATABASE__PASSWORD=password
       - EA__DATABASE__DATABASE_NAME=our_places
-      - EA__DATABASE__CLOUD=false
     depends_on:
       db:
         condition: service_healthy
+      db_migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: [ "CMD", "curl", "-f", "http://0.0.0.0:8080/health" ]
       interval: 10s
@@ -124,11 +146,12 @@ services:
       - EA__DATABASE__USERNAME=postgres
       - EA__DATABASE__PASSWORD=password
       - EA__DATABASE__DATABASE_NAME=our_places
-      - EA__DATABASE__CLOUD=false
       - GCS_RAW_BUCKET=our-places-gcs-img-raw
     depends_on:
       db:
         condition: service_healthy
+      db_migrate:
+        condition: service_completed_successfully
       listing_api:
         condition: service_healthy
 

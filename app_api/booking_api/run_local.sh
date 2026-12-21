@@ -44,6 +44,7 @@ TAJ_SUPPLIER_NAME="${TAJ_SUPPLIER_NAME:-Our Places Jamaica Limited}" \
 TAJ_SUPPLIER_ADDRESS="${TAJ_SUPPLIER_ADDRESS:-Main Street, Ocho Rios, St. Ann, Jamaica}" \
 EA__SERVER__PORT="${EA__SERVER__PORT:-8081}" \
 EA__DATABASE__HOST="${EA__DATABASE__HOST:-localhost}" \
+EA__DATABASE__PASSWORD="${EA__DATABASE__PASSWORD:-password}" \
 GCS_RAW_BUCKET="${GCS_RAW_BUCKET:-our-places-gcs-img-raw-${SAFE_BRANCH}}" \
 GOOGLE_APPLICATION_CREDENTIALS="${GOOGLE_APPLICATION_CREDENTIALS:-/home/pav/Downloads/our-places-dev-sa-listing-api.json}" \
 exec cargo run

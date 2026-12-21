@@ -156,7 +156,7 @@ Task 2 + Task 5 ──► Task 8 (Local dev: docker-compose.yml, devenv.nix, 6 r
   - **Verification Command:** `python3 -c "import yaml; yaml.safe_load(open('.github/workflows/cicd_full_stack.yml')); yaml.safe_load(open('.github/workflows/cleanup_feature.yml'))" && ! rg -n 'EA__DATABASE__CLOUD|EA__DATABASE__INSTANCE_NAME|cloud-sql-proxy|EA__DATABASE__PASSWORD=' .github/workflows/`
   - **Dependencies:** Task 2, Task 5, Task 6
 
-- [ ] **Task 8: Update Local Dev (`docker-compose.yml`, `devenv.nix`, `run_local.sh`) and `docs/ENVIRONMENT.md`**
+- [x] **Task 8: Update Local Dev (`docker-compose.yml`, `devenv.nix`, `run_local.sh`) and `docs/ENVIRONMENT.md`**
   - **Scope:** M
   - **Description:** Update `docker-compose.yml` to add a `db_migrate` init service (`condition: service_completed_successfully`) and remove `EA__DATABASE__CLOUD`. Update `devenv.nix` (`apis`, `apis-start`, `fullstack`) to run `db-migrate migrate`. Update all 6 `app_api/*/run_local.sh` scripts for the standardized `EA__DATABASE__*` config (including local password since `Default.toml` omits `password`). Update `docs/ENVIRONMENT.md` with the standardized DB variables, `db_migrate` job, Direct VPC Egress, Cloud SQL tier `max_connections` sizing, two-phase Private IP rollout + Step B Private IP check, Terraform `ignore_changes`/import guidance, and Secret Manager rotation runbook (`printf '%s'`).
   - **Files Touched:**
