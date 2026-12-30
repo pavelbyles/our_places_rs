@@ -29,9 +29,9 @@ variable "portal_service_account_ids" {
 }
 
 resource "google_service_account" "service_account_build" {
-  account_id   = "sa-build-deploy"
-  display_name = "Service account - Build and Deploy"
-  description  = "Service account to build and deploy OurPlaces.io app"
+  account_id   = "sa-build-deploy-${var.env_prefix}"
+  display_name = "Service account - Build and Deploy (${var.env_prefix})"
+  description  = "Service account to build and deploy OurPlaces.io app (${var.env_prefix})"
 }
 
 resource "google_project_iam_member" "cloud_run_admin_to_service_account_build" {
@@ -43,6 +43,31 @@ resource "google_project_iam_member" "cloud_run_admin_to_service_account_build" 
 resource "google_project_iam_member" "storage_admin_to_service_account_build" {
   project = var.project
   role    = "roles/storage.admin"
+  member  = "serviceAccount:${google_service_account.service_account_build.email}"
+}
+
+resource "google_project_iam_member" "artifact_registry_writer_to_service_account_build" {
+  project = var.project
+  role    = "roles/artifactregistry.writer"
+  member  = "serviceAccount:${google_service_account.service_account_build.email}"
+}
+
+resource "google_project_iam_member" "pubsub_admin_to_service_account_build" {
+  project = var.project
+  role    = "roles/pubsub.admin"
+  member  = "serviceAccount:${google_service_account.service_account_build.email}"
+}
+
+resource "google_project_iam_member" "cloud_scheduler_admin_to_service_account_build" {
+  project = var.project
+  role    = "roles/cloudscheduler.admin"
+  member  = "serviceAccount:${google_service_account.service_account_build.email}"
+}
+
+# Minimal read-only project metadata access (e.g. `gcloud projects describe` for projectNumber).
+resource "google_project_iam_member" "browser_to_service_account_build" {
+  project = var.project
+  role    = "roles/browser"
   member  = "serviceAccount:${google_service_account.service_account_build.email}"
 }
 
@@ -108,4 +133,22 @@ resource "google_project_iam_member" "telemetry_traces_writer" {
   project  = var.project
   role     = "roles/telemetry.tracesWriter"
   member   = "serviceAccount:${each.value.email}"
+}
+
+# Allow this environment's build/deploy SA to deploy Cloud Run services/jobs running as
+# this environment's runtime and portal service accounts (and never the other environment's).
+resource "google_service_account_iam_member" "build_deploy_uses_workload_sas" {
+  for_each           = merge(data.google_service_account.runtime, data.google_service_account.portal)
+  service_account_id = each.value.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.service_account_build.email}"
+}
+
+# Allow CI/CD to set SA-level IAM bindings (e.g. iam.serviceAccountTokenCreator on listing/email SAs)
+# scoped strictly to this environment's runtime service accounts.
+resource "google_service_account_iam_member" "build_deploy_manages_runtime_sa_iam" {
+  for_each           = data.google_service_account.runtime
+  service_account_id = each.value.name
+  role               = "roles/iam.serviceAccountAdmin"
+  member             = "serviceAccount:${google_service_account.service_account_build.email}"
 }
