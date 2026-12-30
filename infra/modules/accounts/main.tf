@@ -71,6 +71,13 @@ resource "google_project_iam_member" "browser_to_service_account_build" {
   member  = "serviceAccount:${google_service_account.service_account_build.email}"
 }
 
+# Required by `gcloud storage buckets notifications` (sends X-Goog-User-Project billing/quota header).
+resource "google_project_iam_member" "service_usage_consumer_to_service_account_build" {
+  project = var.project
+  role    = "roles/serviceusage.serviceUsageConsumer"
+  member  = "serviceAccount:${google_service_account.service_account_build.email}"
+}
+
 # Dedicated service account for the db-migrate Cloud Run Job.
 resource "google_service_account" "db_migrate" {
   account_id   = "sa-db-migrate-${var.env_prefix}"
