@@ -219,7 +219,7 @@ flowchart LR
     end
 
     subgraph GHA_SEC["GitHub Actions Secrets"]
-        S_AUTH["GCP_PROJECT<br/>GCP_CREDENTIALS (deploy/cleanup)<br/>GCP_TERRAFORM_CREDENTIALS (terraform)"]
+        S_AUTH["GCP_PROJECT<br/>GCP_CREDENTIALS_DEV / _PROD (deploy/cleanup)<br/>GCP_TERRAFORM_CREDENTIALS (terraform)"]
         S_TF["DB_ROOT_PASSWORD_DEV / _PROD<br/>DB_PASSWORD_DEV / _PROD"]
         S_APP["JWT_SECRET_*<br/>SMTP_PASS_*<br/>CRON_SECRET_*<br/>LOCATION_OFFSET_KEY_*<br/>GOOGLE_CLIENT_SECRET_*"]
     end
@@ -272,7 +272,7 @@ flowchart LR
 | Secret | Workflow(s) | How It Is Used |
 | :--- | :--- | :--- |
 | `GCP_PROJECT` | `terraform`, `cicd_full_stack`, `cleanup_feature` | Target GCP Project ID for `gcloud`, Terraform, and Artifact Registry paths |
-| `GCP_CREDENTIALS` | `cicd_full_stack`, `cleanup_feature` | Service account JSON key (`sa-build-deploy-*`) for builds, deploys, bucket/Pub/Sub/Scheduler wiring, and preview teardown |
+| `GCP_CREDENTIALS_DEV` / `GCP_CREDENTIALS_PROD` | `cicd_full_stack`, `cleanup_feature` | Per-environment service account JSON key (`sa-build-deploy-dev` / `sa-build-deploy-prod`) for builds, deploys, bucket/Pub/Sub/Scheduler wiring, and preview teardown |
 | `GCP_TERRAFORM_CREDENTIALS` | `terraform` | Dedicated Terraform service account JSON key for GCS state and GCP infra provisioning |
 | `DB_ROOT_PASSWORD_DEV` / `_PROD` | `terraform` only | Initial Cloud SQL `postgres` root password (`TF_VAR_db_password`, falls back to `DB_PASSWORD_*`; `ignore_changes` after creation) |
 | `DB_PASSWORD_DEV` / `_PROD` | `terraform` only | Initial Cloud SQL `api_usr` password (`TF_VAR_db_app_api_password`; `ignore_changes` after creation; not read by `cicd_full_stack.yml`) |
@@ -299,7 +299,7 @@ flowchart LR
 | Service Account | Created By | Key IAM Roles & Scoped Bindings |
 | :--- | :--- | :--- |
 | Terraform SA (`GCP_TERRAFORM_CREDENTIALS`) | Manual bootstrap | GCS state bucket (`ourplaces-terraform-state`), Network, Cloud SQL, Secret Manager, and IAM admin |
-| `sa-build-deploy-<env>` (`GCP_CREDENTIALS`) | Terraform (`modules/accounts`) | `roles/run.admin`, `roles/storage.admin`, `roles/artifactregistry.writer`, `roles/pubsub.admin`, `roles/cloudscheduler.admin`, `roles/browser`; `roles/iam.serviceAccountUser` on workload/portal/migrate SAs; `roles/iam.serviceAccountAdmin` on runtime SAs |
+| `sa-build-deploy-<env>` (`GCP_CREDENTIALS_<ENV>`) | Terraform (`modules/accounts`) | `roles/run.admin`, `roles/storage.admin`, `roles/artifactregistry.writer`, `roles/pubsub.admin`, `roles/cloudscheduler.admin`, `roles/browser`; `roles/iam.serviceAccountUser` on workload/portal/migrate SAs; `roles/iam.serviceAccountAdmin` on runtime SAs |
 | `sa-db-migrate-<env>` | Terraform (`modules/accounts`) | `roles/cloudsql.client`; `roles/secretmanager.secretAccessor` on `db-password-<env>` and `system-admin-password-<env>` |
 | `INFRA_SA_LISTING_API_*` | Manual bootstrap + Terraform/CI IAM | `roles/cloudsql.client`, `roles/secretmanager.secretAccessor` (`db-password-<env>`), `roles/telemetry.tracesWriter`, `roles/storage.objectCreator` (raw bucket), `roles/iam.serviceAccountTokenCreator` (self, for V4 signed URLs), `roles/pubsub.publisher` (email topic) |
 | `INFRA_SA_BOOKING_API_*` | Manual bootstrap + Terraform/CI IAM | `roles/cloudsql.client`, `roles/secretmanager.secretAccessor` (`db-password-<env>`), `roles/telemetry.tracesWriter`, `roles/pubsub.publisher` (email topic), `roles/run.invoker` (self, for Cloud Scheduler sweeps) |
