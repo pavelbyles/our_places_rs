@@ -163,7 +163,7 @@ async fn run_migrate(cfg: &MigrateConfig) -> Result<()> {
                 && !is_unique_violation(&err)
             {
                 return Err(anyhow::Error::new(err))
-                    .context(format!("creating schema '{valid_schema}'"));
+                    .with_context(|| format!("creating schema '{valid_schema}'"));
             }
         }
 
@@ -230,7 +230,7 @@ async fn run_drop_schema(cfg: &MigrateConfig) -> Result<()> {
     let res = sqlx::query(&drop_sql)
         .execute(&pool)
         .await
-        .context(format!("dropping schema '{valid_schema}'"));
+        .with_context(|| format!("dropping schema '{valid_schema}'"));
     pool.close().await;
     res?;
 

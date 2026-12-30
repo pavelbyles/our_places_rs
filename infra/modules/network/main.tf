@@ -21,6 +21,12 @@ resource "google_compute_subnetwork" "subnet_a" {
   region                   = var.region
   network                  = google_compute_network.vpc_network.id
   private_ip_google_access = true
+
+  log_config {
+    aggregation_interval = "INTERVAL_10_MIN"
+    flow_sampling        = 0.5
+    metadata             = "INCLUDE_ALL_METADATA"
+  }
 }
 
 # Non-overlapping /16 range reserved for Cloud SQL Private Services Access peering.
