@@ -127,6 +127,7 @@ flowchart TD
 ## 🏛️ Architecture Documentation
 
 * **System Architecture**: See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for monorepo crate taxonomies, database locking, and tri-currency pricing flows.
+* **Deployment Architecture**: See [`docs/DEPLOYMENT_ARCHITECTURE.md`](docs/DEPLOYMENT_ARCHITECTURE.md) for CI/CD & Terraform pipelines, GCP runtime/VPC topology, and the GitHub Actions vs. Secret Manager configuration boundary.
 * **Agent Rules & Invariants**: See [`.agents/AGENTS.md`](.agents/AGENTS.md) for hard monorepo rules, performance budgets (<300ms), and token efficiency directives.
 * **Environment & Deployment Config**: See [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md) for every environment variable per service and the GitHub Actions variables and secrets the deploy workflow needs.
 
