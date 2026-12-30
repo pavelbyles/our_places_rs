@@ -97,11 +97,11 @@ fn load_config(cmd: &Command, env_fn: impl Fn(&str) -> Option<String>) -> Result
 
     let connect = DbConnectConfig {
         database_url: Some(database_url),
-        host: String::new(),
+        host: String::default(),
         port: 5432,
-        username: String::new(),
+        username: String::default(),
         password,
-        database_name: String::new(),
+        database_name: String::default(),
         schema: None,
     };
 
@@ -240,9 +240,7 @@ async fn run_drop_schema(cfg: &MigrateConfig) -> Result<()> {
 
 fn init_logging() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let is_json = env::var(LOG_FORMAT_ENV)
-        .map(|v| v.eq_ignore_ascii_case("json"))
-        .unwrap_or(false);
+    let is_json = env::var(LOG_FORMAT_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("json"));
     if is_json {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)
@@ -386,11 +384,11 @@ mod tests {
 
         let base_connect = DbConnectConfig {
             database_url: Some(base_url),
-            host: String::new(),
+            host: String::default(),
             port: 5432,
-            username: String::new(),
+            username: String::default(),
             password: None,
-            database_name: String::new(),
+            database_name: String::default(),
             schema: None,
         };
 

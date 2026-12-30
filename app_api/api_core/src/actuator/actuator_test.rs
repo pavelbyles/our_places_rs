@@ -298,9 +298,10 @@ async fn test_cloud_trace_context_extraction() {
 #[actix_web::test]
 async fn test_readiness_probe_with_unreachable_lazy_pool_returns_503()
 -> Result<(), Box<dyn std::error::Error>> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        listener.local_addr()?.port()
+    };
 
     let cfg = db_core::connection::DbConnectConfig {
         database_url: None,
