@@ -668,7 +668,7 @@ jobs:
             --vpc-egress private-ranges-only \
             --set-env-vars "$ENV_ARG" \
             --set-secrets "EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest,SYSTEM_ADMIN_PASSWORD=system-admin-password-${{ env.ENV_PREFIX }}:latest" \
-            --task-timeout=300s --max-retries=0 --memory=256Mi --cpu=1 --quiet
+            --task-timeout=300s --max-retries=0 --memory=512Mi --cpu=1 --quiet
           gcloud run jobs execute "db-migrate-$SUFFIX" \
             --region "${{ env.REGION }}" \
             --args=migrate \
@@ -908,7 +908,7 @@ jobs:
             SMTP_PASS=${{ env.SMTP_PASS }}
             SMTP_FROM=${{ env.SMTP_FROM }}
             USE_MOCK_EMAIL_PROVIDER=false
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_EMAIL_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --memory=256Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --startup-probe=httpGet.path=/health/readiness,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=3 --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_EMAIL_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --startup-probe=httpGet.path=/health/readiness,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=3 --quiet"
 
       - name: Grant Pub/Sub Service Account Invoker Permission
         run: |
@@ -1134,7 +1134,7 @@ jobs:
             TAJ_SUPPLIER_ADDRESS=${{ env.TAJ_SUPPLIER_ADDRESS_ESCAPED }}
             CRON_SECRET=${{ env.CRON_SECRET }}
             JWT_SECRET=${{ env.JWT_SECRET }}
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_BOOKING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=256Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_BOOKING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
 
       - name: Verify Booking API Readiness
         env:
@@ -1180,7 +1180,7 @@ jobs:
             EMAIL_PUBSUB_TOPIC_ID=our-places-email-notifications-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
             GCP_PROJECT_ID=${{ env.PROJECT_ID }}
             EA__CALENDAR_SYNC__ALLOW_PRIVATE_HOSTS=false
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_LISTING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=256Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_LISTING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
 
       - name: Verify Listing API Readiness
         env:
@@ -1341,7 +1341,7 @@ jobs:
             JWT_SECRET=${{ env.JWT_SECRET }}
             GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
             GOOGLE_CLIENT_SECRET=${{ env.GOOGLE_CLIENT_SECRET }}
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_USER_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=256Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD,SYSTEM_ADMIN_PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_USER_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD,SYSTEM_ADMIN_PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
 
       - name: Verify User API Readiness
         env:
