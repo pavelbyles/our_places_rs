@@ -75,14 +75,12 @@ mod user_identity_tests;
 pub use sqlx::PgPool;
 use tracing::info;
 
-/// Applies pending migrations, and stops the service if they fail.
-pub async fn run_migrations(pool: &PgPool) {
+/// Applies pending migrations, returning any migration error to the caller.
+pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     info!("Running database migrations");
-    sqlx::migrate!("./migrations")
-        .run(pool)
-        .await
-        .expect("Failed to run migrations");
+    sqlx::migrate!("./migrations").run(pool).await?;
     info!("Database migrations complete");
+    Ok(())
 }
 
 /// Env var holding the test database URL (tests only).

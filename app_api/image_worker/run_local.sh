@@ -34,4 +34,5 @@ ensure_db_running
 # Run Image Worker service (8080 is the email worker's port locally)
 EA__SERVER__PORT="${EA__SERVER__PORT:-8084}" \
 EA__DATABASE__HOST="${EA__DATABASE__HOST:-localhost}" \
+EA__DATABASE__PASSWORD="${EA__DATABASE__PASSWORD:-password}" \
 exec cargo run

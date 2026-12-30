@@ -17,8 +17,12 @@ async fn start() -> anyhow::Result<()> {
     let fetcher = api_core::calendar::fetcher_config(&calendar)
         .await
         .map_err(|e| anyhow::anyhow!("calendar fetcher misconfigured: {e}"))?;
+    let connect_options = config
+        .database
+        .connect_options()
+        .context("invalid database connection settings")?;
     let job = JobConfig {
-        database_url: config.database.connection_string(),
+        connect_options,
         concurrency: calendar.job_concurrency,
         deadline: RUN_DEADLINE,
         admin_base_url: std::env::var(ADMIN_BASE_URL_ENV)

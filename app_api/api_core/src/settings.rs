@@ -189,24 +189,118 @@ pub struct Server {
 
 // Database settings model
 /// Database connection settings.
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Deserialize, Clone)]
 pub struct DatabaseSettings {
-    /// Database user.
+    /// Database user (fallback when `database_url` is unset).
+    #[serde(default = "default_db_username")]
     pub username: String,
-    /// Database password.
-    pub password: String,
-    /// Database port.
+    /// Optional password override (overrides any URL password when non-empty).
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Database port (fallback when `database_url` is unset).
+    #[serde(default = "default_db_port")]
     pub port: u16,
-    /// Database host.
+    /// Database host (fallback when `database_url` is unset).
+    #[serde(default = "default_db_host")]
     pub host: String,
-    /// Database name.
+    /// Database name (fallback when `database_url` is unset).
+    #[serde(default = "default_db_name")]
     pub database_name: String,
-    /// Whether to connect through the Cloud SQL socket.
-    pub cloud: bool,
-    /// Cloud SQL instance, when `cloud` is set.
-    pub instance_name: String,
-    /// Full connection URL, if given.
+    /// Full connection URL (TCP locally/CI, or Cloud SQL Unix socket `?host=/cloudsql/...`).
+    #[serde(default)]
     pub database_url: Option<String>,
+    /// Optional PostgreSQL schema attached as `search_path`.
+    #[serde(default)]
+    pub schema: Option<String>,
+    /// Maximum connections in the pool (`EA__DATABASE__MAX_CONNECTIONS`, default `5`).
+    #[serde(default = "default_max_connections")]
+    pub max_connections: u32,
+    /// Idle connection timeout in seconds (default `60`).
+    #[serde(default = "default_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
+    /// Maximum connection lifetime in seconds (default `1800`).
+    #[serde(default = "default_max_lifetime_secs")]
+    pub max_lifetime_secs: u64,
+    /// Connection acquire timeout in seconds (default `10`).
+    #[serde(default = "default_acquire_timeout_secs")]
+    pub acquire_timeout_secs: u64,
+}
+
+fn default_db_username() -> String {
+    "postgres".to_string()
+}
+
+fn default_db_port() -> u16 {
+    5432
+}
+
+fn default_db_host() -> String {
+    "localhost".to_string()
+}
+
+fn default_db_name() -> String {
+    "our_places".to_string()
+}
+
+fn default_max_connections() -> u32 {
+    db_core::connection::DEFAULT_MAX_CONNECTIONS
+}
+
+fn default_idle_timeout_secs() -> u64 {
+    db_core::connection::DEFAULT_IDLE_TIMEOUT_SECS
+}
+
+fn default_max_lifetime_secs() -> u64 {
+    db_core::connection::DEFAULT_MAX_LIFETIME_SECS
+}
+
+fn default_acquire_timeout_secs() -> u64 {
+    db_core::connection::DEFAULT_ACQUIRE_TIMEOUT_SECS
+}
+
+impl Default for DatabaseSettings {
+    fn default() -> Self {
+        Self {
+            username: default_db_username(),
+            password: None,
+            port: default_db_port(),
+            host: default_db_host(),
+            database_name: default_db_name(),
+            database_url: None,
+            schema: None,
+            max_connections: default_max_connections(),
+            idle_timeout_secs: default_idle_timeout_secs(),
+            max_lifetime_secs: default_max_lifetime_secs(),
+            acquire_timeout_secs: default_acquire_timeout_secs(),
+        }
+    }
+}
+
+impl fmt::Debug for DatabaseSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_url = self
+            .database_url
+            .as_deref()
+            .map(db_core::connection::redact_database_url);
+        let redacted_pw = self
+            .password
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|_| "[REDACTED]");
+        f.debug_struct("DatabaseSettings")
+            .field("username", &self.username)
+            .field("password", &redacted_pw)
+            .field("port", &self.port)
+            .field("host", &self.host)
+            .field("database_name", &self.database_name)
+            .field("database_url", &redacted_url)
+            .field("schema", &self.schema)
+            .field("max_connections", &self.max_connections)
+            .field("idle_timeout_secs", &self.idle_timeout_secs)
+            .field("max_lifetime_secs", &self.max_lifetime_secs)
+            .field("acquire_timeout_secs", &self.acquire_timeout_secs)
+            .finish()
+    }
 }
 
 // Log level model
@@ -256,26 +350,38 @@ impl TryFrom<String> for Env {
 }
 
 impl DatabaseSettings {
-    /// Builds the correct connection string based on the configuration.
-    /// It will build a standard TCP connection string for local dev,
-    /// and a Unix socket connection string when `cloud` is "YES".
-    pub fn connection_string(&self) -> String {
-        if let Some(url) = &self.database_url {
-            return url.clone();
+    fn to_connect_config(&self) -> db_core::connection::DbConnectConfig {
+        db_core::connection::DbConnectConfig {
+            database_url: self.database_url.clone(),
+            host: self.host.clone(),
+            port: self.port,
+            username: self.username.clone(),
+            password: self.password.clone(),
+            database_name: self.database_name.clone(),
+            schema: self.schema.clone(),
         }
-        if self.cloud {
-            // Build the Cloud SQL Unix socket connection string
-            format!(
-                "postgres://{}:{}@localhost/{}?host=/cloudsql/{}",
-                self.username, self.password, self.database_name, self.instance_name
-            )
-        } else {
-            // Build the regular TCP connection string for local/other environments
-            format!(
-                "postgres://{}:{}@{}:{}/{}",
-                self.username, self.password, self.host, self.port, self.database_name
-            )
+    }
+
+    /// Builds [`sqlx::postgres::PgConnectOptions`] from the standardized settings.
+    pub fn connect_options(
+        &self,
+    ) -> Result<sqlx::postgres::PgConnectOptions, db_core::connection::DbConnectionError> {
+        db_core::connection::build_connect_options(&self.to_connect_config())
+    }
+
+    /// Returns the validated pool lifecycle configuration for this service.
+    pub fn pool_config(&self) -> db_core::connection::DbPoolConfig {
+        db_core::connection::DbPoolConfig {
+            max_connections: self.max_connections,
+            idle_timeout_secs: self.idle_timeout_secs,
+            max_lifetime_secs: self.max_lifetime_secs,
+            acquire_timeout_secs: self.acquire_timeout_secs,
         }
+    }
+
+    /// Returns a non-sensitive summary of the target database host/URL, DB name, and schema.
+    pub fn safe_target_summary(&self) -> String {
+        db_core::connection::safe_target_summary(&self.to_connect_config())
     }
 }
 
@@ -519,5 +625,129 @@ pub fn check_cloud_guard(
             CALENDAR_EXTRA_ROOT_CA_PATH_ENV,
         )),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod database_settings_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    fn load_db(env: &[(&str, &str)]) -> Result<DatabaseSettings, ConfigError> {
+        let env: HashMap<String, String> = env
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        Config::builder()
+            .add_source(
+                config::Environment::with_prefix("EA__DATABASE")
+                    .separator("__")
+                    .source(Some(env)),
+            )
+            .build()?
+            .try_deserialize()
+    }
+
+    #[test]
+    fn database_settings_loads_defaults_and_env_overrides() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let defaults = load_db(&[])?;
+        assert_eq!(defaults.host, "localhost");
+        assert_eq!(defaults.port, 5432);
+        assert_eq!(defaults.max_connections, 5);
+        assert_eq!(defaults.idle_timeout_secs, 60);
+        assert_eq!(defaults.max_lifetime_secs, 1800);
+        assert_eq!(defaults.acquire_timeout_secs, 10);
+        assert!(defaults.password.is_none());
+        assert!(defaults.pool_config().validate().is_ok());
+
+        let overridden = load_db(&[
+            (
+                "EA__DATABASE__DATABASE_URL",
+                "postgres://api_usr@localhost/ourplaces?host=/cloudsql/p:r:i",
+            ),
+            ("EA__DATABASE__PASSWORD", "Secret_Pw_42"),
+            ("EA__DATABASE__SCHEMA", "feat_151"),
+            ("EA__DATABASE__MAX_CONNECTIONS", "3"),
+        ])?;
+        assert_eq!(overridden.max_connections, 3);
+        assert_eq!(overridden.schema.as_deref(), Some("feat_151"));
+        let opts = overridden.connect_options()?;
+        assert_eq!(
+            opts.get_socket().map(std::path::PathBuf::as_path),
+            Some(Path::new("/cloudsql/p:r:i"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn database_settings_rejects_invalid_max_connections() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let zero = load_db(&[("EA__DATABASE__MAX_CONNECTIONS", "0")])?;
+        assert!(zero.pool_config().validate().is_err());
+
+        assert!(load_db(&[("EA__DATABASE__MAX_CONNECTIONS", "-2")]).is_err());
+        assert!(load_db(&[("EA__DATABASE__MAX_CONNECTIONS", "not_a_num")]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn safe_target_summary_and_debug_redact_across_all_three_shapes() {
+        let secret = "TopSecret_999";
+        let shapes = [
+            DatabaseSettings {
+                database_url: Some(format!("postgres://u:{secret}@db.local:5432/app")),
+                password: Some(secret.to_string()),
+                schema: Some("feat_151".to_string()),
+                ..DatabaseSettings::default()
+            },
+            DatabaseSettings {
+                database_url: Some(format!(
+                    "postgres://u@localhost/app?host=/cloudsql/p:r:i&password={secret}"
+                )),
+                password: Some(secret.to_string()),
+                ..DatabaseSettings::default()
+            },
+            DatabaseSettings {
+                database_url: None,
+                password: Some(secret.to_string()),
+                ..DatabaseSettings::default()
+            },
+        ];
+
+        for cfg in shapes {
+            let summary = cfg.safe_target_summary();
+            let dbg = format!("{cfg:?}");
+            assert!(!summary.contains(secret), "summary leaked: {summary}");
+            assert!(!dbg.contains(secret), "Debug leaked: {dbg}");
+        }
+    }
+
+    #[test]
+    fn all_six_service_default_tomls_deserialize_without_password()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for service in [
+            "booking_api",
+            "listing_api",
+            "user_api",
+            "image_worker",
+            "email_worker",
+            "calendar_sync_job",
+        ] {
+            let path = root.join(service).join("config/Default.toml");
+            let settings: Settings = Config::builder()
+                .add_source(File::from(path.as_path()))
+                .set_override("env", "Development")?
+                .build()?
+                .try_deserialize()?;
+            assert!(
+                settings.database.password.is_none(),
+                "{service}/config/Default.toml must not define a default password"
+            );
+            assert!(settings.database.pool_config().validate().is_ok());
+        }
+        Ok(())
     }
 }

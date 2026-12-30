@@ -31,14 +31,19 @@ pub const REPUBLISH_LIMIT: i64 = 100;
 /// What a run needs to know.
 #[derive(Debug, Clone)]
 pub struct JobConfig {
-    /// Database URL.
-    pub database_url: String,
+    /// PostgreSQL connection options.
+    pub connect_options: db_core::connection::PgConnectOptions,
     /// Feeds fetched at once.
     pub concurrency: u16,
     /// When to stop starting feeds, from the start of the run.
     pub deadline: Duration,
     /// The admin portal's base URL, for links in emails.
     pub admin_base_url: String,
+}
+
+/// Computes the connection pool cap for a scheduled sync run (`concurrency.max(1) + 2`).
+pub fn job_pool_max_connections(concurrency: u16) -> u32 {
+    u32::from(concurrency.max(1)) + 2
 }
 
 /// What a run is given.
@@ -75,12 +80,13 @@ pub async fn run(config: JobConfig, deps: JobDeps) -> anyhow::Result<RunSummary>
     let started = Instant::now();
     let deadline = started + config.deadline;
     let concurrency = usize::from(config.concurrency.max(1));
-    let pool = db_core::connection::create_connection_pool_sized(
-        &config.database_url,
-        u32::from(config.concurrency.max(1)) + 2,
-    )
-    .await
-    .context("calendar sync job cannot reach the database")?;
+    let pool_cfg = db_core::connection::DbPoolConfig {
+        max_connections: job_pool_max_connections(config.concurrency),
+        ..db_core::connection::DbPoolConfig::default()
+    };
+    let pool = db_core::connection::create_connection_pool_eager(config.connect_options, &pool_cfg)
+        .await
+        .context("calendar sync job cannot reach the database")?;
     let fetcher = GuardedFetcher::new(deps.fetcher)
         .map_err(|e| anyhow::anyhow!("calendar fetcher misconfigured: {e}"))?;
     let sync = SyncDeps {

@@ -2,6 +2,7 @@ name: Full Stack CI/CD
 
 env:
   ENV_SUFFIX: ${{ github.ref == 'refs/heads/main' && 'PROD' || 'DEV' }}
+  ENV_PREFIX: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
   PROJECT_ID: ${{ secrets.GCP_PROJECT }}
   GAR_REPO: ${{ vars.GAR_REPO}}
   REGION: us-central1
@@ -379,6 +380,7 @@ jobs:
           elif [[ $SAFE_SCHEMA_name =~ ^[0-9] ]]; then
             SAFE_SCHEMA_name="_$SAFE_SCHEMA_name"
           fi
+          SAFE_SCHEMA_name=$(echo "$SAFE_SCHEMA_name" | cut -c 1-63)
           SAFE_BUCKET_slug=$("$GITHUB_WORKSPACE/scripts/gcs_bucket_suffix.sh" "$SAFE_BRANCH_slug")
           echo "SERVICE_SUFFIX=$SAFE_BRANCH_slug" >> $GITHUB_OUTPUT
           echo "BUCKET_SUFFIX=$SAFE_BUCKET_slug" >> $GITHUB_OUTPUT
@@ -566,16 +568,17 @@ jobs:
   # =========================================================
   # DEPLOY IMAGE WORKER
   # =========================================================
-  deploy-image-worker:
-    name: Build & Deploy Image Worker
+  # =========================================================
+  # DATABASE SCHEMA & MIGRATION JOB (db-migrate)
+  # =========================================================
+  migrate-db:
+    name: Run Database Migrations (Cloud Run Job)
     runs-on: ubuntu-latest
-    needs: [setup-gcs-image-gcs-items, changes]
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || needs.changes.outputs.image_worker == 'true')
+    needs: [audit, lint-check, test-api, changes]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.image_worker == 'true' || needs.changes.outputs.email_worker == 'true' || needs.changes.outputs.docs_only != 'true')
     env:
-      SA_IMAGE_WORKER: ${{ vars[format('INFRA_SA_IMAGE_WORKER_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
-      GCS_BUCKET_RAW_PREFIX: ${{ vars.INFRA_GCS_BUCKET_RAW_PREFIX }}
+      SA_DB_MIGRATE: ${{ vars[format('INFRA_SA_DB_MIGRATE_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] || format('sa-db-migrate-{0}', github.ref == 'refs/heads/main' && 'prod' || 'dev') }}
       DB_USER: ${{ vars[format('DB_USER_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
-      DB_PASS: ${{ secrets[format('DB_PASSWORD_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       DB_NAME: ${{ vars[format('DB_NAME_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       DB_INSTANCE_NAME: ${{ vars[format('DB_INSTANCE_NAME_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
     steps:
@@ -612,6 +615,111 @@ jobs:
           elif [[ $SAFE_SCHEMA_name =~ ^[0-9] ]]; then
             SAFE_SCHEMA_name="_$SAFE_SCHEMA_name"
           fi
+          SAFE_SCHEMA_name=$(echo "$SAFE_SCHEMA_name" | cut -c 1-63)
+          echo "SERVICE_SUFFIX=$SAFE_BRANCH_slug" >> $GITHUB_OUTPUT
+          echo "SCHEMA_NAME=$SAFE_SCHEMA_name" >> $GITHUB_OUTPUT
+
+      - name: Set Build Arguments
+        env:
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            echo "RELEASE_FLAG=--release" >> $GITHUB_ENV
+            echo "BUILD_OUTPUT=release" >> $GITHUB_ENV
+          else
+            echo "RELEASE_FLAG=" >> $GITHUB_ENV
+            echo "BUILD_OUTPUT=debug" >> $GITHUB_ENV
+          fi
+
+      - name: Build and Push db-migrate Job
+        run: |
+          docker buildx build \
+            --cache-from type=gha,scope=db-migrate \
+            --cache-to type=gha,mode=max,scope=db-migrate \
+            --build-arg "RELEASE_FLAG=$RELEASE_FLAG" \
+            --build-arg "BUILD_OUTPUT=$BUILD_OUTPUT" \
+            -t ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.GAR_REPO }}/db-migrate:${{ github.sha }} \
+            -t ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.GAR_REPO }}/db-migrate:${{ steps.branch_name.outputs.SERVICE_SUFFIX }} \
+            -f Dockerfile.db_migrate \
+            --push .
+
+      - name: Deploy and Execute db-migrate Job
+        env:
+          SUFFIX: ${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
+          SCHEMA_NAME: ${{ steps.branch_name.outputs.SCHEMA_NAME }}
+        run: |
+          INSTANCE="${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}"
+          VARS=(
+            "LOG_FORMAT=json"
+            "RUST_LOG=info"
+            "EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}@localhost/${{ env.DB_NAME }}?host=/cloudsql/$INSTANCE"
+            "EA__DATABASE__SCHEMA=$SCHEMA_NAME"
+          )
+          ENV_ARG="^##^"
+          for V in "${VARS[@]}"; do ENV_ARG+="$V##"; done
+          ENV_ARG=${ENV_ARG%##}
+          gcloud run jobs deploy "db-migrate-$SUFFIX" \
+            --image "${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.GAR_REPO }}/db-migrate:${{ github.sha }}" \
+            --region "${{ env.REGION }}" \
+            --service-account "${{ env.SA_DB_MIGRATE }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com" \
+            --set-cloudsql-instances "$INSTANCE" \
+            --network "vpc-${{ env.ENV_PREFIX }}" \
+            --subnet "${{ env.ENV_PREFIX }}-subnet-a" \
+            --vpc-egress private-ranges-only \
+            --set-env-vars "$ENV_ARG" \
+            --set-secrets "EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest,SYSTEM_ADMIN_PASSWORD=system-admin-password-${{ env.ENV_PREFIX }}:latest" \
+            --task-timeout=300s --max-retries=0 --memory=512Mi --cpu=1 --quiet
+          gcloud run jobs execute "db-migrate-$SUFFIX" \
+            --region "${{ env.REGION }}" \
+            --args=migrate \
+            --wait
+
+  deploy-image-worker:
+    name: Build & Deploy Image Worker
+    runs-on: ubuntu-latest
+    needs: [setup-gcs-image-gcs-items, migrate-db, changes]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || needs.changes.outputs.image_worker == 'true')
+    env:
+      SA_IMAGE_WORKER: ${{ vars[format('INFRA_SA_IMAGE_WORKER_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
+      GCS_BUCKET_RAW_PREFIX: ${{ vars.INFRA_GCS_BUCKET_RAW_PREFIX }}
+      DB_USER: ${{ vars[format('DB_USER_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
+      DB_NAME: ${{ vars[format('DB_NAME_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
+      DB_INSTANCE_NAME: ${{ vars[format('DB_INSTANCE_NAME_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - id: "auth"
+        name: "Authenticate to Google Cloud"
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          credentials_json: "${{ secrets.GCP_CREDENTIALS }}"
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Configure Docker
+        env:
+          REGION: ${{ env.REGION }}
+        run: gcloud auth configure-docker "$REGION-docker.pkg.dev"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sanitize Branch Name
+        id: branch_name
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          SAFE_BRANCH_slug=$(echo "$REF_NAME" | tr '/' '-' | tr '_' '-' | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]//g' | cut -c 1-35 | sed 's/-$//')
+          SAFE_SCHEMA_name=$(echo "$REF_NAME" | tr '/' '_' | tr '-' '_' | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_]//g')
+          if [[ "$REF_NAME" == "main" ]]; then
+            SAFE_SCHEMA_name="public"
+          elif [[ $SAFE_SCHEMA_name =~ ^[0-9] ]]; then
+            SAFE_SCHEMA_name="_$SAFE_SCHEMA_name"
+          fi
+          SAFE_SCHEMA_name=$(echo "$SAFE_SCHEMA_name" | cut -c 1-63)
           SAFE_BUCKET_slug=$("$GITHUB_WORKSPACE/scripts/gcs_bucket_suffix.sh" "$SAFE_BRANCH_slug")
           echo "SERVICE_SUFFIX=$SAFE_BRANCH_slug" >> $GITHUB_OUTPUT
           echo "BUCKET_SUFFIX=$SAFE_BUCKET_slug" >> $GITHUB_OUTPUT
@@ -630,6 +738,7 @@ jobs:
         id: deploy_image_worker
         uses: google-github-actions/deploy-cloudrun@2028e2d7d30a78c6910e0632e48dd561b064884d # v3.0.1
         with:
+          gcloud_component: beta
           service: ${{ env.SERVICE_PREFIX_IMAGE_WORKER }}-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
           image: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.SERVICE_PREFIX_IMAGE_WORKER }}:${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
           region: ${{ env.REGION }}
@@ -641,15 +750,12 @@ jobs:
             RUST_LOG=info
             EA__SERVER__HOST=0.0.0.0
             EA__SERVER__PORT=8080
-            EA__DATABASE__CLOUD=true
-            EA__DATABASE__INSTANCE_NAME=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}
-            EA__DATABASE__USERNAME=${{ env.DB_USER }}
-            EA__DATABASE__PASSWORD=${{ env.DB_PASS }}
-            EA__DATABASE__DATABASE_NAME=${{ env.DB_NAME}}
-            EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}:${{ env.DB_PASS }}@localhost/${{ env.DB_NAME}}?host=/cloudsql/${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}&options=-c%20search_path%3D${{ steps.branch_name.outputs.SCHEMA_NAME }}
+            EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}@localhost/${{ env.DB_NAME }}?host=/cloudsql/${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}
+            EA__DATABASE__SCHEMA=${{ steps.branch_name.outputs.SCHEMA_NAME }}
+            EA__DATABASE__MAX_CONNECTIONS=2
             GCS_RAW_BUCKET=${{ env.GCS_BUCKET_RAW_PREFIX }}-${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
             GCS_PUBLIC_BUCKET=${{ env.GCS_PUBLIC_BUCKET_PREFIX }}-${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_IMAGE_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --concurrency=2 --memory=1Gi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_IMAGE_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --concurrency=2 --memory=1Gi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --startup-probe=httpGet.path=/health/readiness,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=3 --quiet"
 
       - name: Grant Pub/Sub Service Account Invoker Permission
         run: |
@@ -688,12 +794,11 @@ jobs:
   deploy-email-worker:
     name: Build & Deploy Email Worker
     runs-on: ubuntu-latest
-    needs: [audit, lint-check, test-api, changes]
+    needs: [audit, lint-check, test-api, migrate-db, changes]
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || needs.changes.outputs.email_worker == 'true')
     env:
       SA_EMAIL_WORKER: ${{ vars[format('INFRA_SA_EMAIL_WORKER_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] || vars[format('INFRA_SA_IMAGE_WORKER_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       DB_USER: ${{ vars[format('DB_USER_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
-      DB_PASS: ${{ secrets[format('DB_PASSWORD_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       DB_NAME: ${{ vars[format('DB_NAME_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       DB_INSTANCE_NAME: ${{ vars[format('DB_INSTANCE_NAME_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       SMTP_HOST: ${{ vars[format('SMTP_HOST_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
@@ -734,6 +839,7 @@ jobs:
           elif [[ $SAFE_SCHEMA_name =~ ^[0-9] ]]; then
             SAFE_SCHEMA_name="_$SAFE_SCHEMA_name"
           fi
+          SAFE_SCHEMA_name=$(echo "$SAFE_SCHEMA_name" | cut -c 1-63)
           echo "SERVICE_SUFFIX=$SAFE_BRANCH_slug" >> $GITHUB_OUTPUT
           echo "SCHEMA_NAME=$SAFE_SCHEMA_name" >> $GITHUB_OUTPUT
 
@@ -778,6 +884,7 @@ jobs:
         id: deploy_email_worker
         uses: google-github-actions/deploy-cloudrun@2028e2d7d30a78c6910e0632e48dd561b064884d # v3.0.1
         with:
+          gcloud_component: beta
           service: ${{ env.SERVICE_PREFIX_EMAIL_WORKER }}-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
           image: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.GAR_REPO }}/${{ env.SERVICE_PREFIX_EMAIL_WORKER }}:${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
           region: ${{ env.REGION }}
@@ -789,12 +896,9 @@ jobs:
             RUST_LOG=info
             EA__SERVER__HOST=0.0.0.0
             EA__SERVER__PORT=8080
-            EA__DATABASE__CLOUD=true
-            EA__DATABASE__INSTANCE_NAME=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}
-            EA__DATABASE__USERNAME=${{ env.DB_USER }}
-            EA__DATABASE__PASSWORD=${{ env.DB_PASS }}
-            EA__DATABASE__DATABASE_NAME=${{ env.DB_NAME}}
-            EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}:${{ env.DB_PASS }}@localhost/${{ env.DB_NAME}}?host=/cloudsql/${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}&options=-c%20search_path%3D${{ steps.branch_name.outputs.SCHEMA_NAME }}
+            EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}@localhost/${{ env.DB_NAME }}?host=/cloudsql/${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}
+            EA__DATABASE__SCHEMA=${{ steps.branch_name.outputs.SCHEMA_NAME }}
+            EA__DATABASE__MAX_CONNECTIONS=2
             SMTP_HOST=${{ env.SMTP_HOST }}
             SMTP_PORT=587
             SMTP_USERNAME=${{ env.SMTP_USER }}
@@ -804,7 +908,7 @@ jobs:
             SMTP_PASS=${{ env.SMTP_PASS }}
             SMTP_FROM=${{ env.SMTP_FROM }}
             USE_MOCK_EMAIL_PROVIDER=false
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_EMAIL_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --memory=256Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_EMAIL_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --startup-probe=httpGet.path=/health/readiness,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=3 --quiet"
 
       - name: Grant Pub/Sub Service Account Invoker Permission
         run: |
@@ -843,7 +947,7 @@ jobs:
   deploy-api:
     name: Build & Deploy APIs
     runs-on: ubuntu-latest
-    needs: [audit, lint-check, test-api, changes]
+    needs: [audit, lint-check, test-api, migrate-db, changes]
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.docs_only != 'true')
     defaults:
       run:
@@ -855,7 +959,6 @@ jobs:
       # Calendar sync job (#58): a dedicated account, created once by hand (docs/ENVIRONMENT.md).
       SA_CALENDAR_JOB: ${{ vars[format('INFRA_SA_CALENDAR_JOB_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       DB_USER: ${{ vars[format('DB_USER_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
-      DB_PASS: ${{ secrets[format('DB_PASSWORD_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       DB_NAME: ${{ vars[format('DB_NAME_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       DB_INSTANCE_NAME: ${{ vars[format('DB_INSTANCE_NAME_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       GCS_BUCKET_RAW_PREFIX: ${{ vars.INFRA_GCS_BUCKET_RAW_PREFIX }}
@@ -866,7 +969,6 @@ jobs:
       JWT_SECRET: ${{ secrets[format('JWT_SECRET_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       # Map view (#103, spec §1.4): fixes each approximate listing's offset. listing_api only.
       LOCATION_OFFSET_KEY: ${{ secrets[format('LOCATION_OFFSET_KEY_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
-      SYSTEM_ADMIN_PASSWORD: ${{ secrets[format('SYSTEM_ADMIN_PASSWORD_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       # Google OAuth 2.0 / OIDC (#107): optional; user_api only uses the secret.
       GOOGLE_CLIENT_ID: ${{ vars[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] || secrets[format('GOOGLE_CLIENT_ID_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
       GOOGLE_CLIENT_SECRET: ${{ secrets[format('GOOGLE_CLIENT_SECRET_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
@@ -915,6 +1017,7 @@ jobs:
           elif [[ $SAFE_SCHEMA_name =~ ^[0-9] ]]; then
             SAFE_SCHEMA_name="_$SAFE_SCHEMA_name"
           fi
+          SAFE_SCHEMA_name=$(echo "$SAFE_SCHEMA_name" | cut -c 1-63)
           SAFE_BUCKET_slug=$("$GITHUB_WORKSPACE/scripts/gcs_bucket_suffix.sh" "$SAFE_BRANCH_slug")
           echo "SERVICE_SUFFIX=$SAFE_BRANCH_slug" >> $GITHUB_OUTPUT
           echo "BUCKET_SUFFIX=$SAFE_BUCKET_slug" >> $GITHUB_OUTPUT
@@ -942,14 +1045,6 @@ jobs:
             echo "::error::Repository variable INFRA_SA_CALENDAR_JOB_${{ env.ENV_SUFFIX }} is not set. Bootstrap it once (docs/ENVIRONMENT.md, 'Calendar sync job'):"
             echo "  gcloud iam service-accounts create sa-calendar-sync-job-$ENV_LOWER --display-name=\"Calendar sync job ($ENV_LOWER)\""
             echo "  then grant roles/cloudsql.client, roles/pubsub.publisher on the email topic, and set INFRA_SA_CALENDAR_JOB_${{ env.ENV_SUFFIX }}=sa-calendar-sync-job-$ENV_LOWER"
-            exit 1
-          fi
-
-      # Every branch gets a fresh schema, so user_api creates the admin on first boot and refuses to start without this.
-      - name: Require System Admin Password
-        run: |
-          if [ ${#SYSTEM_ADMIN_PASSWORD} -lt 12 ]; then
-            echo "::error::Secret SYSTEM_ADMIN_PASSWORD_${{ env.ENV_SUFFIX }} is missing or shorter than 12 characters. user_api needs it to create the admin account."
             exit 1
           fi
 
@@ -981,36 +1076,6 @@ jobs:
             echo "RELEASE_FLAG=" >> $GITHUB_ENV
             echo "BUILD_OUTPUT=debug" >> $GITHUB_ENV
           fi
-
-      - name: Install SQLX CLI
-        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
-        with:
-          tool: sqlx-cli
-
-      - name: Setup Preview Schema
-        env:
-          DB_INSTANCE: ${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ vars[format('DB_INSTANCE_NAME_{0}', github.ref == 'refs/heads/main' && 'PROD' || 'DEV')] }}
-          SCHEMA_NAME: ${{ steps.branch_name.outputs.SCHEMA_NAME }}
-        run: |
-          sudo apt-get update && sudo apt-get install -y postgresql-client
-          wget https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.14.0/cloud-sql-proxy.linux.amd64 -O cloud-sql-proxy
-          chmod +x cloud-sql-proxy
-          ./cloud-sql-proxy --port 5432 $DB_INSTANCE &
-          PID=$!
-          sleep 5
-          echo "Creating schema $SCHEMA_NAME if not exists..."
-          export PGPASSWORD=$DB_PASS
-          psql -h "127.0.0.1" -U "$DB_USER" -d "$DB_NAME" -c "CREATE SCHEMA IF NOT EXISTS \"$SCHEMA_NAME\";"
-
-          # Run Migrations against the new schema
-          echo "Running migrations..."
-          # We need to set DATABASE_URL for sqlx. We point to the proxy on localhost.
-          # We also need to set the search_path to the new schema so migrations apply there!
-          export DATABASE_URL="postgres://$DB_USER:$DB_PASS@127.0.0.1:5432/$DB_NAME?options=-c%20search_path%3D$SCHEMA_NAME"
-          # Run migrations using the sqlx cli we installed
-          sqlx migrate run --source ../db_core/migrations
-
-          kill $PID
 
       - name: Ensure Email Pub/Sub Topic and Publisher IAM
         run: |
@@ -1045,6 +1110,7 @@ jobs:
             --push ..
 
       - name: Deploy Booking API
+        id: deploy_booking
         uses: google-github-actions/deploy-cloudrun@2028e2d7d30a78c6910e0632e48dd561b064884d # v3.0.1
         with:
           service: booking-api-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
@@ -1058,12 +1124,9 @@ jobs:
             RUST_LOG=info
             EA__SERVER__HOST=0.0.0.0
             EA__SERVER__PORT=8080
-            EA__DATABASE__CLOUD=true
-            EA__DATABASE__INSTANCE_NAME=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}
-            EA__DATABASE__USERNAME=${{ env.DB_USER }}
-            EA__DATABASE__PASSWORD=${{ env.DB_PASS }}
-            EA__DATABASE__DATABASE_NAME=${{ env.DB_NAME}}
-            EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}:${{ env.DB_PASS }}@localhost/${{ env.DB_NAME}}?host=/cloudsql/${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}&options=-c%20search_path%3D${{ steps.branch_name.outputs.SCHEMA_NAME }}
+            EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}@localhost/${{ env.DB_NAME }}?host=/cloudsql/${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}
+            EA__DATABASE__SCHEMA=${{ steps.branch_name.outputs.SCHEMA_NAME }}
+            EA__DATABASE__MAX_CONNECTIONS=3
             EMAIL_PUBSUB_TOPIC_ID=our-places-email-notifications-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
             GCP_PROJECT_ID=${{ env.PROJECT_ID }}
             TAJ_SUPPLIER_TRN=${{ env.TAJ_SUPPLIER_TRN }}
@@ -1071,7 +1134,14 @@ jobs:
             TAJ_SUPPLIER_ADDRESS=${{ env.TAJ_SUPPLIER_ADDRESS_ESCAPED }}
             CRON_SECRET=${{ env.CRON_SECRET }}
             JWT_SECRET=${{ env.JWT_SECRET }}
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_BOOKING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=256Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_BOOKING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
+
+      - name: Verify Booking API Readiness
+        env:
+          SERVICE_URL: ${{ steps.deploy_booking.outputs.url }}
+        run: |
+          TOKEN=$(gcloud auth print-identity-token --audiences="$SERVICE_URL")
+          curl -sf --retry 3 --retry-delay 2 -H "Authorization: Bearer $TOKEN" "$SERVICE_URL/health/readiness"
 
       # Listing API
       - name: Build and Push Listing API
@@ -1101,19 +1171,23 @@ jobs:
             RUST_LOG=info
             EA__SERVER__HOST=0.0.0.0
             EA__SERVER__PORT=8080
-            EA__DATABASE__CLOUD=true
-            EA__DATABASE__INSTANCE_NAME=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}
-            EA__DATABASE__USERNAME=${{ env.DB_USER }}
-            EA__DATABASE__PASSWORD=${{ env.DB_PASS }}
-            EA__DATABASE__DATABASE_NAME=${{ env.DB_NAME}}
-            EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}:${{ env.DB_PASS }}@localhost/${{ env.DB_NAME}}?host=/cloudsql/${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}&options=-c%20search_path%3D${{ steps.branch_name.outputs.SCHEMA_NAME }}
+            EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}@localhost/${{ env.DB_NAME }}?host=/cloudsql/${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}
+            EA__DATABASE__SCHEMA=${{ steps.branch_name.outputs.SCHEMA_NAME }}
+            EA__DATABASE__MAX_CONNECTIONS=3
             GCS_RAW_BUCKET=${{ env.GCS_BUCKET_RAW_PREFIX }}-${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
             JWT_SECRET=${{ env.JWT_SECRET }}
             LOCATION_OFFSET_KEY=${{ env.LOCATION_OFFSET_KEY }}
             EMAIL_PUBSUB_TOPIC_ID=our-places-email-notifications-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
             GCP_PROJECT_ID=${{ env.PROJECT_ID }}
             EA__CALENDAR_SYNC__ALLOW_PRIVATE_HOSTS=false
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_LISTING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=256Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_LISTING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
+
+      - name: Verify Listing API Readiness
+        env:
+          SERVICE_URL: ${{ steps.deploy_listing.outputs.url }}
+        run: |
+          TOKEN=$(gcloud auth print-identity-token --audiences="$SERVICE_URL")
+          curl -sf --retry 3 --retry-delay 2 -H "Authorization: Bearer $TOKEN" "$SERVICE_URL/health/readiness"
 
       # Calendar sync job (#58): built and deployed on every branch. Non-prod
       # environments sync by hand (gcloud run jobs execute, or "Sync now").
@@ -1142,12 +1216,8 @@ jobs:
             "RUST_LOG=info"
             "GOOGLE_CLOUD_PROJECT=${{ env.PROJECT_ID }}"
             "TRACE_EXPORTER=gcp"
-            "EA__DATABASE__CLOUD=true"
-            "EA__DATABASE__INSTANCE_NAME=$INSTANCE"
-            "EA__DATABASE__USERNAME=${{ env.DB_USER }}"
-            "EA__DATABASE__PASSWORD=${{ env.DB_PASS }}"
-            "EA__DATABASE__DATABASE_NAME=${{ env.DB_NAME }}"
-            "EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}:${{ env.DB_PASS }}@localhost/${{ env.DB_NAME }}?host=/cloudsql/$INSTANCE&options=-c%20search_path%3D$SCHEMA_NAME"
+            "EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}@localhost/${{ env.DB_NAME }}?host=/cloudsql/$INSTANCE"
+            "EA__DATABASE__SCHEMA=$SCHEMA_NAME"
             "EMAIL_PUBSUB_TOPIC_ID=our-places-email-notifications-$SUFFIX"
             "GCP_PROJECT_ID=${{ env.PROJECT_ID }}"
             "EA__CALENDAR_SYNC__ALLOW_PRIVATE_HOSTS=false"
@@ -1161,7 +1231,11 @@ jobs:
             --region "${{ env.REGION }}" \
             --service-account "${{ env.SA_CALENDAR_JOB }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com" \
             --set-cloudsql-instances "$INSTANCE" \
+            --network "vpc-${{ env.ENV_PREFIX }}" \
+            --subnet "${{ env.ENV_PREFIX }}-subnet-a" \
+            --vpc-egress private-ranges-only \
             --set-env-vars "$ENV_ARG" \
+            --set-secrets "EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest" \
             --task-timeout=600s --max-retries=0 --memory=512Mi --cpu=1 --quiet
 
       # Cloud Scheduler free tier: sweeps (dev and main) plus calendar sync (main) = 3.
@@ -1245,6 +1319,7 @@ jobs:
             --push ..
 
       - name: Deploy User API
+        id: deploy_user
         uses: google-github-actions/deploy-cloudrun@2028e2d7d30a78c6910e0632e48dd561b064884d # v3.0.1
         with:
           service: user-api-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
@@ -1258,19 +1333,22 @@ jobs:
             RUST_LOG=info
             EA__SERVER__HOST=0.0.0.0
             EA__SERVER__PORT=8080
-            EA__DATABASE__CLOUD=true
-            EA__DATABASE__INSTANCE_NAME=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}
-            EA__DATABASE__USERNAME=${{ env.DB_USER }}
-            EA__DATABASE__PASSWORD=${{ env.DB_PASS }}
-            EA__DATABASE__DATABASE_NAME=${{ env.DB_NAME}}
-            EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}:${{ env.DB_PASS }}@localhost/${{ env.DB_NAME}}?host=/cloudsql/${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}&options=-c%20search_path%3D${{ steps.branch_name.outputs.SCHEMA_NAME }}
+            EA__DATABASE__DATABASE_URL=postgres://${{ env.DB_USER }}@localhost/${{ env.DB_NAME }}?host=/cloudsql/${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }}
+            EA__DATABASE__SCHEMA=${{ steps.branch_name.outputs.SCHEMA_NAME }}
+            EA__DATABASE__MAX_CONNECTIONS=3
             EMAIL_PUBSUB_TOPIC_ID=our-places-email-notifications-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
             GCP_PROJECT_ID=${{ env.PROJECT_ID }}
             JWT_SECRET=${{ env.JWT_SECRET }}
-            SYSTEM_ADMIN_PASSWORD=${{ env.SYSTEM_ADMIN_PASSWORD }}
             GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
             GOOGLE_CLIENT_SECRET=${{ env.GOOGLE_CLIENT_SECRET }}
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_USER_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=256Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_USER_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD,SYSTEM_ADMIN_PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
+
+      - name: Verify User API Readiness
+        env:
+          SERVICE_URL: ${{ steps.deploy_user.outputs.url }}
+        run: |
+          TOKEN=$(gcloud auth print-identity-token --audiences="$SERVICE_URL")
+          curl -sf --retry 3 --retry-delay 2 -H "Authorization: Bearer $TOKEN" "$SERVICE_URL/health/readiness"
 
 
   # =========================================================

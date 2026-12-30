@@ -165,8 +165,10 @@
     '';
 
     db-migrate.exec = ''
-      echo "Running sqlx migrations from db_core/migrations..."
-      sqlx migrate run --source db_core/migrations
+      echo "Running db-migrate (schema, SQLx migrations, and system admin bootstrap)..."
+      SQLX_OFFLINE=true \
+      SYSTEM_ADMIN_PASSWORD="''${SYSTEM_ADMIN_PASSWORD:-admin_changeme_2026}" \
+      cargo run -p db_core --bin db-migrate -- migrate
     '';
 
     db-prepare.exec = ''
@@ -394,6 +396,7 @@
     apis.exec = ''
       ical-fixture-ca
       db-start
+      db-migrate
       pubsub-start
       gcs-start
       echo "Starting API microservices (listing_api, booking_api, user_api, email_worker, image_worker)..."
@@ -442,6 +445,7 @@
     fullstack.exec = ''
       echo "Starting full development stack (APIs, Frontends, Pub/Sub and Cloud Storage emulators, database)..."
       db-start
+      db-migrate
       pubsub-start
       gcs-start
       devenv up listing_api booking_api user_api email_worker image_worker web_ui_guest web_ui_admin "$@"

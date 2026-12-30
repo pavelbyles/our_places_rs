@@ -218,8 +218,8 @@ pub struct AuthenticatedClient {
 
 impl AuthenticatedClient {
     /// Creates a new authenticated client.
-    /// Detects environment: if `EA__DATABASE__CLOUD` (or generic `RUN_ENV=Production`) is set or metadata server is reachable, uses GoogleMetadataTokenProvider.
-    /// Otherwise defaults to LocalGcloudTokenProvider.
+    /// When `is_cloud` is `true` (e.g. `K_SERVICE` or `CLOUD_RUN_JOB` is set on Cloud Run),
+    /// uses `GoogleMetadataTokenProvider`. Otherwise defaults to `LocalGcloudTokenProvider`.
     pub fn new(is_cloud: bool) -> Self {
         let token_provider: Arc<dyn TokenProvider> = if is_cloud {
             Arc::new(GoogleMetadataTokenProvider::new())

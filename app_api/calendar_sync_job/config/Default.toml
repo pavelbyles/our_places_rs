@@ -7,12 +7,9 @@ level = "info"
 
 [database]
 username = "postgres"
-password = "password"
 port = "5432"
 host = "localhost"
 database_name = "our_places"
-cloud = false
-instance_name = ""
 
 
 env = "Development"
