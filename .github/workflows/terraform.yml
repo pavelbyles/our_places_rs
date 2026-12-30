@@ -1,0 +1,260 @@
+name: Terraform Infrastructure
+
+on:
+  push:
+    branches: ["dev", "main"]
+    paths:
+      - "infra/**"
+      - ".github/workflows/terraform.yml"
+  pull_request:
+    branches: ["dev", "main"]
+    paths:
+      - "infra/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: "dev"
+        type: choice
+        options:
+          - "dev"
+          - "prod"
+      action:
+        description: "Terraform action"
+        required: true
+        default: "plan"
+        type: choice
+        options:
+          - "plan"
+          - "apply"
+
+# Never cancel an in-flight Terraform plan/apply for the same environment.
+concurrency:
+  group: terraform-${{ github.event_name == 'workflow_dispatch' && inputs.environment || ((github.ref == 'refs/heads/main' || github.base_ref == 'main') && 'prod' || 'dev') }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: "1.16.4"
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  # =========================================================
+  # FORMAT & STATIC VALIDATION (no GCP credentials required)
+  # =========================================================
+  validate:
+    name: Terraform Validate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Check Formatting
+        run: terraform fmt -check -recursive
+
+      - name: Init (backend disabled) & Validate
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+  # =========================================================
+  # PLAN (PRs, dev, main, and manual workflow_dispatch)
+  # =========================================================
+  plan:
+    name: Terraform Plan
+    needs: [validate]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    env:
+      ENV_PREFIX: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || ((github.ref == 'refs/heads/main' || github.base_ref == 'main') && 'prod' || 'dev') }}
+      ENV_SUFFIX: ${{ ((github.event_name == 'workflow_dispatch' && inputs.environment == 'prod') || (github.event_name != 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.base_ref == 'main'))) && 'PROD' || 'DEV' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Verify Terraform Credentials Secret
+        env:
+          TF_CREDS: ${{ secrets.GCP_TERRAFORM_CREDENTIALS }}
+        run: |
+          if [ -z "$TF_CREDS" ]; then
+            echo "::error::Secret GCP_TERRAFORM_CREDENTIALS is not set. Create a dedicated Terraform service account and add its JSON key to repository secrets (see docs/ENVIRONMENT.md)."
+            exit 1
+          fi
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          credentials_json: ${{ secrets.GCP_TERRAFORM_CREDENTIALS }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Export Terraform Variables
+        env:
+          SA_LISTING_API: ${{ vars[format('INFRA_SA_LISTING_API_{0}', env.ENV_SUFFIX)] }}
+          SA_BOOKING_API: ${{ vars[format('INFRA_SA_BOOKING_API_{0}', env.ENV_SUFFIX)] }}
+          SA_USER_API: ${{ vars[format('INFRA_SA_USER_API_{0}', env.ENV_SUFFIX)] }}
+          SA_IMAGE_WORKER: ${{ vars[format('INFRA_SA_IMAGE_WORKER_{0}', env.ENV_SUFFIX)] }}
+          SA_EMAIL_WORKER: ${{ vars[format('INFRA_SA_EMAIL_WORKER_{0}', env.ENV_SUFFIX)] }}
+          SA_CALENDAR_JOB: ${{ vars[format('INFRA_SA_CALENDAR_JOB_{0}', env.ENV_SUFFIX)] }}
+          SA_WEB_APP: ${{ vars[format('INFRA_SA_WEB_APP_{0}', env.ENV_SUFFIX)] }}
+        run: |
+          RUNTIME_SAS=$(jq -cn --args '$ARGS.positional | map(select(length > 0)) | unique' \
+            "$SA_LISTING_API" \
+            "$SA_BOOKING_API" \
+            "$SA_USER_API" \
+            "$SA_IMAGE_WORKER" \
+            "$SA_EMAIL_WORKER" \
+            "$SA_CALENDAR_JOB")
+          PORTAL_SAS=$(jq -cn --args '$ARGS.positional | map(select(length > 0)) | unique' \
+            "$SA_WEB_APP")
+          echo "TF_VAR_runtime_service_account_ids=$RUNTIME_SAS" >> "$GITHUB_ENV"
+          echo "TF_VAR_portal_service_account_ids=$PORTAL_SAS" >> "$GITHUB_ENV"
+
+      - name: Terraform Init & Plan
+        env:
+          TF_VAR_base_project_id: ${{ secrets.GCP_PROJECT }}
+          TF_VAR_db_password: ${{ secrets[format('DB_ROOT_PASSWORD_{0}', env.ENV_SUFFIX)] || secrets[format('DB_PASSWORD_{0}', env.ENV_SUFFIX)] }}
+          TF_VAR_db_app_api_password: ${{ secrets[format('DB_PASSWORD_{0}', env.ENV_SUFFIX)] }}
+        run: |
+          terraform init -input=false -backend-config="prefix=${ENV_PREFIX}"
+          terraform plan -input=false -no-color -var-file="envs/${ENV_PREFIX}.tfvars" -out=tfplan | tee plan.txt
+          {
+            echo "### Terraform Plan (\`${ENV_PREFIX}\`)"
+            echo '```'
+            tail -n 200 plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # =========================================================
+  # APPLY DEV (automatic on push to dev or manual apply)
+  # =========================================================
+  apply-dev:
+    name: Terraform Apply (dev)
+    needs: [plan]
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/dev')
+      || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev' && inputs.action == 'apply')
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          credentials_json: ${{ secrets.GCP_TERRAFORM_CREDENTIALS }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Export Terraform Variables
+        env:
+          SA_LISTING_API: ${{ vars.INFRA_SA_LISTING_API_DEV }}
+          SA_BOOKING_API: ${{ vars.INFRA_SA_BOOKING_API_DEV }}
+          SA_USER_API: ${{ vars.INFRA_SA_USER_API_DEV }}
+          SA_IMAGE_WORKER: ${{ vars.INFRA_SA_IMAGE_WORKER_DEV }}
+          SA_EMAIL_WORKER: ${{ vars.INFRA_SA_EMAIL_WORKER_DEV }}
+          SA_CALENDAR_JOB: ${{ vars.INFRA_SA_CALENDAR_JOB_DEV }}
+          SA_WEB_APP: ${{ vars.INFRA_SA_WEB_APP_DEV }}
+        run: |
+          RUNTIME_SAS=$(jq -cn --args '$ARGS.positional | map(select(length > 0)) | unique' \
+            "$SA_LISTING_API" \
+            "$SA_BOOKING_API" \
+            "$SA_USER_API" \
+            "$SA_IMAGE_WORKER" \
+            "$SA_EMAIL_WORKER" \
+            "$SA_CALENDAR_JOB")
+          PORTAL_SAS=$(jq -cn --args '$ARGS.positional | map(select(length > 0)) | unique' \
+            "$SA_WEB_APP")
+          echo "TF_VAR_runtime_service_account_ids=$RUNTIME_SAS" >> "$GITHUB_ENV"
+          echo "TF_VAR_portal_service_account_ids=$PORTAL_SAS" >> "$GITHUB_ENV"
+
+      - name: Terraform Init & Apply (dev)
+        env:
+          TF_VAR_base_project_id: ${{ secrets.GCP_PROJECT }}
+          TF_VAR_db_password: ${{ secrets.DB_ROOT_PASSWORD_DEV || secrets.DB_PASSWORD_DEV }}
+          TF_VAR_db_app_api_password: ${{ secrets.DB_PASSWORD_DEV }}
+        run: |
+          terraform init -input=false -backend-config="prefix=dev"
+          terraform apply -input=false -auto-approve -var-file="envs/dev.tfvars"
+
+  # =========================================================
+  # APPLY PROD (gated by GitHub 'prod' Environment approval)
+  # =========================================================
+  apply-prod:
+    name: Terraform Apply (prod)
+    needs: [plan]
+    environment: prod
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      || (github.event_name == 'workflow_dispatch' && inputs.environment == 'prod' && inputs.action == 'apply')
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          credentials_json: ${{ secrets.GCP_TERRAFORM_CREDENTIALS }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Export Terraform Variables
+        env:
+          SA_LISTING_API: ${{ vars.INFRA_SA_LISTING_API_PROD }}
+          SA_BOOKING_API: ${{ vars.INFRA_SA_BOOKING_API_PROD }}
+          SA_USER_API: ${{ vars.INFRA_SA_USER_API_PROD }}
+          SA_IMAGE_WORKER: ${{ vars.INFRA_SA_IMAGE_WORKER_PROD }}
+          SA_EMAIL_WORKER: ${{ vars.INFRA_SA_EMAIL_WORKER_PROD }}
+          SA_CALENDAR_JOB: ${{ vars.INFRA_SA_CALENDAR_JOB_PROD }}
+          SA_WEB_APP: ${{ vars.INFRA_SA_WEB_APP_PROD }}
+        run: |
+          RUNTIME_SAS=$(jq -cn --args '$ARGS.positional | map(select(length > 0)) | unique' \
+            "$SA_LISTING_API" \
+            "$SA_BOOKING_API" \
+            "$SA_USER_API" \
+            "$SA_IMAGE_WORKER" \
+            "$SA_EMAIL_WORKER" \
+            "$SA_CALENDAR_JOB")
+          PORTAL_SAS=$(jq -cn --args '$ARGS.positional | map(select(length > 0)) | unique' \
+            "$SA_WEB_APP")
+          echo "TF_VAR_runtime_service_account_ids=$RUNTIME_SAS" >> "$GITHUB_ENV"
+          echo "TF_VAR_portal_service_account_ids=$PORTAL_SAS" >> "$GITHUB_ENV"
+
+      - name: Terraform Init & Apply (prod)
+        env:
+          TF_VAR_base_project_id: ${{ secrets.GCP_PROJECT }}
+          TF_VAR_db_password: ${{ secrets.DB_ROOT_PASSWORD_PROD || secrets.DB_PASSWORD_PROD }}
+          TF_VAR_db_app_api_password: ${{ secrets.DB_PASSWORD_PROD }}
+        run: |
+          terraform init -input=false -backend-config="prefix=prod"
+          terraform apply -input=false -auto-approve -var-file="envs/prod.tfvars"

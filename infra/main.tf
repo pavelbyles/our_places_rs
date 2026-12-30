@@ -46,4 +46,5 @@ module "accounts" {
   db_password_secret_id           = module.db.db_password_secret_id
   system_admin_password_secret_id = module.db.system_admin_password_secret_id
   runtime_service_account_ids     = var.runtime_service_account_ids
+  portal_service_account_ids      = var.portal_service_account_ids
 }

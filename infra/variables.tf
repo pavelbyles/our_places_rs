@@ -21,7 +21,8 @@ variable "region" {
 
 variable "image_tag" {
   type        = string
-  description = "Docker Image Tag"
+  default     = ""
+  description = "Docker Image Tag (unused by root module)"
 }
 
 variable "db_edition" {
@@ -82,5 +83,11 @@ variable "db_max_connections" {
 variable "runtime_service_account_ids" {
   type        = list(string)
   default     = []
-  description = "Existing runtime service account IDs granted roles/secretmanager.secretAccessor on db-password-<env>."
+  description = "Existing DB-accessing runtime service account IDs (APIs, workers, calendar job) granted roles/secretmanager.secretAccessor on db-password-<env> and roles/telemetry.tracesWriter."
+}
+
+variable "portal_service_account_ids" {
+  type        = list(string)
+  default     = []
+  description = "Existing portal runtime service account IDs (e.g., web_ui_guest / web_ui_admin) granted roles/telemetry.tracesWriter without DB secret access."
 }

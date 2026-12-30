@@ -11,7 +11,7 @@ resource "google_cloudrun_service" "service" {
   template {
     spec {
       containers {
-        image = "gcr.io/your-project-id/${var.env_prefix}-${var.service_name}:${var.image_tag}"
+        image    = "gcr.io/your-project-id/${var.env_prefix}-${var.service_name}:${var.image_tag}"
         env_vars = var.env_vars
       }
     }

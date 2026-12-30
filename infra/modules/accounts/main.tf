@@ -19,7 +19,13 @@ variable "system_admin_password_secret_id" {
 
 variable "runtime_service_account_ids" {
   type        = list(string)
-  description = "Existing runtime service account IDs (without @project.iam.gserviceaccount.com) granted access to db-password-<env>"
+  description = "Existing DB-accessing runtime service account IDs (without @project.iam.gserviceaccount.com) granted access to db-password-<env> and roles/telemetry.tracesWriter"
+}
+
+variable "portal_service_account_ids" {
+  type        = list(string)
+  default     = []
+  description = "Existing portal runtime service account IDs (without @project.iam.gserviceaccount.com) granted roles/telemetry.tracesWriter without DB secret access"
 }
 
 resource "google_service_account" "service_account_build" {
@@ -87,4 +93,19 @@ resource "google_secret_manager_secret_iam_member" "runtime_db_password" {
   secret_id = var.db_password_secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${each.value.email}"
+}
+
+data "google_service_account" "portal" {
+  for_each   = toset(var.portal_service_account_ids)
+  project    = var.project
+  account_id = each.value
+}
+
+# Cloud Trace OTLP export (telemetry.googleapis.com) requires roles/telemetry.tracesWriter
+# on every runtime service account running with TRACE_EXPORTER=gcp.
+resource "google_project_iam_member" "telemetry_traces_writer" {
+  for_each = merge(data.google_service_account.runtime, data.google_service_account.portal)
+  project  = var.project
+  role     = "roles/telemetry.tracesWriter"
+  member   = "serviceAccount:${each.value.email}"
 }
