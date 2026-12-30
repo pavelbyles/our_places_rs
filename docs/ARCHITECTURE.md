@@ -424,6 +424,7 @@ Secrets and per-environment variables are listed in [ENVIRONMENT.md](ENVIRONMENT
 - **Calendar sync job**: `calendar-sync-<branch>` is a Cloud Run Job deployed on every branch with the dedicated `SA_CALENDAR_JOB` account (Cloud SQL client, Pub/Sub publisher on the email topic, `run.invoker` on its own job). Only `main` has a Cloud Scheduler trigger (every 15 minutes); elsewhere run `gcloud run jobs execute calendar-sync-<branch> --wait` or use "Sync now". Scheduler jobs total 3: sweeps on dev and main, plus calendar sync on main.
 - **Known limit (calendar sync)**: a run claims pages of 32 and stops starting feeds at 9 minutes. At MVP scale (≤ 25 feeds) a run takes seconds; at 1000× (25k feeds) 8 workers with ~1 s fetches cover about 4k feeds per run, so the refresh interval grows to ~90 minutes and the "4 failures" alert to ~6 hours. Raise `EA__CALENDAR_SYNC__JOB_CONCURRENCY` first; per-listing fan-out is the follow-up. Watch `emails_republished` in the run summary: a steady non-zero value means post-commit publishes are failing.
 - **Terraform**: `infra/` holds network, Cloud SQL, accounts and a placeholder Cloud Run module. The workflow, not Terraform, is the source of truth for Cloud Run services today.
+- **Deployment diagrams & secret boundaries**: See [DEPLOYMENT_ARCHITECTURE.md](DEPLOYMENT_ARCHITECTURE.md) for end-to-end CI/CD, Terraform, VPC/Private IP networking, Cloud Run Jobs/Services, and GitHub Actions vs. Secret Manager diagrams.
 
 ---
 
