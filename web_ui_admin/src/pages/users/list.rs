@@ -8,7 +8,7 @@ use topcoat::{
 };
 use web_client::get_api_client;
 
-use super::{INPUT, LABEL, is_admin_account};
+use super::{INPUT, LABEL};
 use crate::support::admin_only;
 
 /// Directory filters.
@@ -33,7 +33,7 @@ fn notice_message(code: &str) -> Option<(&'static str, bool)> {
         "restored" => Some(("Account restored and reactivated.", false)),
         "purged" => Some(("Account permanently deleted.", false)),
         "admin-protected" => Some((
-            "Administrator accounts cannot be archived or deleted.",
+            "The last active administrator cannot be archived or deleted.",
             true,
         )),
         "self" => Some(("You cannot archive or delete your own account.", true)),
@@ -85,7 +85,7 @@ pub async fn users_page(cx: &Cx) -> Result<impl View> {
         .collect();
     let confirmations: Vec<UserResponse> = users
         .iter()
-        .filter(|u| !is_admin_account(u) && u.id != admin.user_id)
+        .filter(|u| u.id != admin.user_id)
         .cloned()
         .collect();
     let statuses = [
@@ -216,8 +216,7 @@ pub async fn users_page(cx: &Cx) -> Result<impl View> {
                         }
                         for u in users {
                             let archived = u.deleted_at.is_some();
-                            let protected = is_admin_account(&u)
-                                || u.id == admin.user_id;
+                            let protected = u.id == admin.user_id;
                             let state = if archived {
                                 "Archived"
                             } else if u.is_active {

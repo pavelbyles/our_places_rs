@@ -168,6 +168,30 @@ where
     Ok(user)
 }
 
+/// Counts active, verified, non-deleted administrator accounts other than `exclude_id`.
+#[tracing::instrument(skip(executor))]
+pub async fn count_other_active_admins<'e, E>(executor: E, exclude_id: Uuid) -> Result<i64>
+where
+    E: PgExecutor<'e>,
+{
+    let count = sqlx::query_scalar!(
+        r#"
+        SELECT COUNT(*) AS "count!"
+        FROM "user"
+        WHERE id <> $1
+          AND 'admin'::user_role = ANY(roles)
+          AND is_active = TRUE
+          AND is_verified = TRUE
+          AND deleted_at IS NULL
+        "#,
+        exclude_id
+    )
+    .fetch_one(executor)
+    .await?;
+
+    Ok(count)
+}
+
 /// Retrieves user specified by email
 #[tracing::instrument(skip(executor))]
 pub async fn get_user_by_email<'e, E>(executor: E, email: &str) -> Result<User>
