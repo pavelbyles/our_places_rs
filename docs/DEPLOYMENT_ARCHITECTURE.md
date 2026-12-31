@@ -20,7 +20,7 @@ As-built deployment, infrastructure provisioning, runtime networking, and secret
 Three GitHub Actions workflows manage infrastructure, full-stack deployments, and ephemeral feature-branch cleanup:
 
 - [`.github/workflows/terraform.yml`](../.github/workflows/terraform.yml) — provisions VPC, Private Services Access peering, Cloud SQL PostgreSQL 17, Secret Manager secret shells, and core IAM/Service Accounts.
-- [`.github/workflows/cicd_full_stack.yml`](../.github/workflows/cicd_full_stack.yml) — validates, tests, builds Docker images (`cargo-chef`, `SQLX_OFFLINE=true`), pushes to Artifact Registry, runs `db-migrate`, provisions per-branch GCS/Pub/Sub/Scheduler wiring, and deploys Cloud Run Services and Jobs.
+- [`.github/workflows/cicd_full_stack.yml`](../.github/workflows/cicd_full_stack.yml) — validates, tests, builds Docker images (`cargo-chef`, `SQLX_OFFLINE=true`, Buildx `type=registry` cache `:buildcache-<env>` in Artifact Registry), pushes to Artifact Registry, runs `db-migrate`, provisions per-branch GCS/Pub/Sub/Scheduler wiring, and deploys Cloud Run Services and Jobs in parallel.
 - [`.github/workflows/cleanup_feature.yml`](../.github/workflows/cleanup_feature.yml) — deletes feature-branch Cloud Run Services/Jobs, GCS buckets, Pub/Sub topics/subscriptions, and drops the feature DB schema via `db-migrate-dev --args=drop-schema` on PR close or branch delete.
 
 ```mermaid
@@ -49,19 +49,22 @@ flowchart TB
         MIG["migrate-db<br/>build & push db-migrate image<br/>deploy & execute db-migrate-branch --args=migrate"]
         IMGW["deploy-image-worker<br/>build, push, deploy image_worker<br/>+ Pub/Sub push sub"]
         EMLW["deploy-email-worker<br/>ensure email Pub/Sub, build, push,<br/>deploy email_worker + push sub"]
-        APIS["deploy-api<br/>build, push & deploy booking/listing/user APIs<br/>+ calendar-sync Job + Cloud Scheduler"]
+        BAPI["deploy-booking-api<br/>build, push, deploy booking_api<br/>+ hourly sweeps Scheduler"]
+        LAPI["deploy-listing-api<br/>build, push, deploy listing_api"]
+        UAPI["deploy-user-api<br/>build, push, deploy user_api"]
+        CJOB["deploy-calendar-sync-job<br/>build, push, deploy calendar-sync Job<br/>+ 15m Scheduler (main)"]
         GPORT["deploy-web-ui-guest<br/>build, push, grant run.invoker,<br/>deploy guest portal + reconcile URL"]
         APORT["deploy-web-ui-admin<br/>build, push, grant run.invoker,<br/>deploy admin portal + raw bucket CORS"]
-        LINKS["configure-email-links<br/>patch BASE_URL, ADMIN_BASE_URL,<br/>GUEST_PORTAL_URL on APIs/jobs/admin"]
+        LINKS["configure-email-links<br/>patch BASE_URL, ADMIN_BASE_URL,<br/>GUEST_PORTAL_URL on booking_api"]
 
         CHG & AUD & LNT & TAPI & MT --> GCS_SETUP
         CHG & AUD & LNT & TAPI --> MIG
         GCS_SETUP & MIG --> IMGW
         MIG --> EMLW
-        MIG --> APIS
-        APIS & TUI & GCS_SETUP & MT --> GPORT
-        APIS & TUI & GCS_SETUP & MT --> APORT
-        APIS & GPORT & APORT --> LINKS
+        MIG --> BAPI & LAPI & UAPI & CJOB
+        BAPI & LAPI & UAPI & TUI & GCS_SETUP & MT --> GPORT
+        BAPI & LAPI & UAPI & TUI & GCS_SETUP & MT --> APORT
+        BAPI & GPORT & APORT --> LINKS
     end
 
     subgraph CLN["Workflow: cleanup_feature.yml (PR closed / branch deleted, non-main/dev)"]
@@ -70,7 +73,7 @@ flowchart TB
 
     subgraph GCP_TARGET["GCP Deployment Targets (us-central1)"]
         TFSTATE[("GCS State Bucket<br/>ourplaces-terraform-state<br/>prefixes: dev/, prod/")]
-        GAR[("Artifact Registry<br/>us-central1-docker.pkg.dev/<br/>PROJECT/GAR_REPO<br/>9 service/job images")]
+        GAR[("Artifact Registry<br/>us-central1-docker.pkg.dev/<br/>PROJECT/GAR_REPO<br/>9 images + :buildcache-env<br/>cleanup: delete >14d, keep 5 + active tags")]
         INFRA_RES["Terraform-Managed Infra<br/>VPC, Subnet, PSA Peering,<br/>Cloud SQL, Secret Shells, IAM"]
         CR_JOBS["Cloud Run Jobs<br/>db-migrate-branch<br/>calendar-sync-branch"]
         CR_SVCS["Cloud Run Services<br/>2 Portals, 3 APIs, 2 Workers"]
@@ -84,14 +87,13 @@ flowchart TB
     TFP & TFAD & TFAP --> TFSTATE
     TFAD & TFAP --> INFRA_RES
 
-    MIG & IMGW & EMLW & APIS & GPORT & APORT -- "docker buildx --push<br/>(:sha and :branch)" --> GAR
+    MIG & IMGW & EMLW & BAPI & LAPI & UAPI & CJOB & GPORT & APORT -- "docker buildx --push<br/>(:sha, :branch, :buildcache-env)" --> GAR
     GAR --> CR_JOBS
     GAR --> CR_SVCS
 
-    MIG --> CR_JOBS
-    APIS --> CR_JOBS
-    IMGW & EMLW & APIS & GPORT & APORT & LINKS --> CR_SVCS
-    GCS_SETUP & EMLW & APIS & APORT --> PIPE_RES
+    MIG & CJOB --> CR_JOBS
+    IMGW & EMLW & BAPI & LAPI & UAPI & GPORT & APORT & LINKS --> CR_SVCS
+    GCS_SETUP & EMLW & BAPI & LAPI & UAPI & CJOB & APORT --> PIPE_RES
 
     TEARDOWN -. "deletes preview resources" .-> CR_SVCS
     TEARDOWN -. "deletes preview jobs & drops schema" .-> CR_JOBS
