@@ -32,8 +32,3 @@ google-cloud-storage = { workspace = true }
 tokio-stream = "0.1.18"
 
 rustls = { version = "0.23", features = ["aws_lc_rs"] }
-
-[dev-dependencies]
-sqlx-db-tester = { version = "0.7.1", default-features = false, features = [
-    "postgres",
-] }

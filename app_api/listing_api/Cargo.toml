@@ -11,7 +11,6 @@ serde-xml-rs = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 rust_decimal = { workspace = true }
-rust_decimal_macros = { workspace = true }
 config = { workspace = true }
 thiserror = { workspace = true }
 dotenvy = { workspace = true }
@@ -36,6 +35,7 @@ url = { workspace = true }
 api_core = { workspace = true, features = ["test-support"] }
 async-trait = { workspace = true }
 actix-http = "3"
+rust_decimal_macros = { workspace = true }
 sqlx-db-tester = { version = "0.7.1", default-features = false, features = [
     "postgres",
 ] }
