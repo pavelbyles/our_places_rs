@@ -401,7 +401,7 @@ async fn test_update_admin_user_password_and_protection() {
     // Demote second admin to booker -> 200 OK
     let req = test::TestRequest::patch()
         .uri(&format!("/api/v1/users/user/{}", second_admin.id))
-        .set_json(&json!({ "roles": ["booker"] }))
+        .set_json(json!({ "roles": ["booker"] }))
         .to_request();
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status(), 200);
@@ -411,7 +411,7 @@ async fn test_update_admin_user_password_and_protection() {
     // Promote second admin back, then soft-delete and hard-delete -> allowed while first admin remains
     let req = test::TestRequest::patch()
         .uri(&format!("/api/v1/users/user/{}", second_admin.id))
-        .set_json(&json!({ "roles": ["admin"] }))
+        .set_json(json!({ "roles": ["admin"] }))
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status(), 200);
 
