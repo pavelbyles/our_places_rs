@@ -357,6 +357,73 @@ async fn test_update_admin_user_password_and_protection() {
         .to_request();
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status(), 200);
+
+    // 7. Attempting to soft-delete or hard-delete the sole active admin -> 403 Forbidden
+    let req = test::TestRequest::delete()
+        .uri(&format!("/api/v1/users/user/{}", user_id))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 403);
+
+    let req = test::TestRequest::delete()
+        .uri(&format!("/api/v1/users/user/{}/hard", user_id))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 403);
+
+    // 8. Create a second active, verified admin -> secondary admin CAN be demoted, archived, and hard-deleted
+    let second_email = format!("admin_second_{}@example.com", Uuid::now_v7());
+    let second_body = json!({
+        "email": second_email,
+        "password": "second_admin_password_2026",
+        "first_name": "Second",
+        "last_name": "Admin",
+        "phone_number": "+18765550101",
+        "is_active": true,
+        "roles": ["admin"]
+    });
+    let req = test::TestRequest::post()
+        .uri("/api/v1/users")
+        .set_json(&second_body)
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 201);
+    let second_admin: UserResponse = test::read_body_json(resp).await;
+
+    // Ensure both admins are verified so both count as active verified admins
+    sqlx::query("UPDATE \"user\" SET is_verified = TRUE WHERE id IN ($1, $2)")
+        .bind(user_id)
+        .bind(second_admin.id)
+        .execute(&pool)
+        .await
+        .expect("mark both admins verified");
+
+    // Demote second admin to booker -> 200 OK
+    let req = test::TestRequest::patch()
+        .uri(&format!("/api/v1/users/user/{}", second_admin.id))
+        .set_json(json!({ "roles": ["booker"] }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), 200);
+    let demoted: UserResponse = test::read_body_json(resp).await;
+    assert!(!demoted.roles.contains(&UserRole::Admin.to_string()));
+
+    // Promote second admin back, then soft-delete and hard-delete -> allowed while first admin remains
+    let req = test::TestRequest::patch()
+        .uri(&format!("/api/v1/users/user/{}", second_admin.id))
+        .set_json(json!({ "roles": ["admin"] }))
+        .to_request();
+    assert_eq!(test::call_service(&app, req).await.status(), 200);
+
+    let req = test::TestRequest::delete()
+        .uri(&format!("/api/v1/users/user/{}", second_admin.id))
+        .to_request();
+    assert_eq!(test::call_service(&app, req).await.status(), 200);
+
+    let req = test::TestRequest::delete()
+        .uri(&format!("/api/v1/users/user/{}/hard", second_admin.id))
+        .to_request();
+    assert_eq!(test::call_service(&app, req).await.status(), 204);
 }
 
 #[actix_web::test]

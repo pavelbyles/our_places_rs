@@ -282,9 +282,14 @@ pub(super) async fn deactivate_account(
     }
 
     if user.roles.contains(&UserRole::Admin) {
-        return Err(ApiError::Forbidden(
-            "Cannot deactivate system admin".to_string(),
-        ));
+        let other_admins = db_core::user::count_other_active_admins(pool.get_ref(), user.id)
+            .await
+            .map_err(ApiError::Database)?;
+        if other_admins == 0 {
+            return Err(ApiError::Forbidden(
+                "Cannot deactivate the last active admin".to_string(),
+            ));
+        }
     }
 
     let updated = db_core::user::deactivate_user(pool.get_ref(), user.id)

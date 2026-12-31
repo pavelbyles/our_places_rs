@@ -101,7 +101,7 @@ The application is structured as an **Isomorphic Rust Monorepo** targeting **GCP
 ## 8. Testing Strategy & Isolation Rules
 
 - **Pure Unit Tests**: Unit tests for pricing logic, tax calculations, and domain validators live in `common/src/` and run without database dependencies (`cargo test -p common`).
-- **Database Integration Tests**: API & database tests require a local PostgreSQL instance (`docker compose up -d`) and utilize isolated test transactions.
+- **Database Integration Tests**: API & database tests require a local PostgreSQL instance started via `devenv` (`devenv up -d postgres`, or `db-start` inside `devenv shell` — **never** use `docker compose` / Docker for local databases) and utilize isolated test transactions.
 - **WASM Component Tests**: Frontend component logic in `web_app_common` is tested independently from backend HTTP servers.
 
 ---
@@ -139,8 +139,8 @@ Ensure the following keys are present in `.env`:
 ## 12. Workspace Development Commands
 
 ```bash
-# Start local infrastructure (Postgres, etc.)
-docker compose up -d
+# Start local PostgreSQL via devenv (never use Docker for local DBs)
+devenv up -d postgres
 
 # Build full workspace
 cargo build --workspace

@@ -13,7 +13,6 @@ use topcoat::{
 use uuid::Uuid;
 use web_client::get_api_client;
 
-use super::is_admin_account;
 use crate::support::admin_only;
 
 path_param!(id);
@@ -30,9 +29,9 @@ fn back(notice: &str) -> topcoat::Error {
     see_other(format!("/admin/users?status=all&notice={notice}")).into()
 }
 
-/// Archives or purges an account. Administrator accounts and the signed-in
-/// admin's own account are refused; purging an account with bookings,
-/// listings or financial records fails and suggests archiving instead.
+/// Archives or purges an account. The signed-in admin's own account and the
+/// last active administrator account are refused; purging an account with
+/// bookings, listings or financial records fails and suggests archiving instead.
 #[page(POST "/admin/users/{id}/delete")]
 pub async fn delete_user(
     cx: &Cx,
@@ -45,10 +44,6 @@ pub async fn delete_user(
         return Err(back("self"));
     }
     let api = get_api_client(cx);
-    let target = api.get_user_profile(id).await.map_err(|_| not_found())?;
-    if is_admin_account(&target) {
-        return Err(back("admin-protected"));
-    }
     let purge = form.purge == "true";
     let outcome = if purge {
         api.hard_delete_user(id).await.map(|_| "purged")
@@ -58,7 +53,9 @@ pub async fn delete_user(
     let notice = outcome.unwrap_or_else(|e| {
         tracing::warn!(user_id = %id, purge, "user delete failed: {e}");
         let text = e.to_string();
-        if purge && (text.contains("linked") || text.contains("23503")) {
+        if text.contains("last active admin") {
+            "admin-protected"
+        } else if purge && (text.contains("linked") || text.contains("23503")) {
             "linked"
         } else {
             "failed"

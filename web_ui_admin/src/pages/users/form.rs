@@ -510,7 +510,7 @@ pub async fn update_user(
                 )],
                 Err(e) => {
                     tracing::info!(user_id = %id, "user update rejected: {e}");
-                    vec!["The account could not be saved. Administrator roles cannot be removed, and emails must be unique.".to_string()]
+                    vec!["The account could not be saved. The last active administrator cannot be demoted or deactivated, and emails must be unique.".to_string()]
                 }
             }
         }
