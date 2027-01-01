@@ -170,7 +170,7 @@ test.describe('Admin Portal - Photo names (#122)', () => {
 
     await page.reload();
     await expect(page.locator(`#photo-name-${photo}`)).toHaveValue('Garden terrace');
-    await expect(page.locator('select[name="suite_1_image"] option', { hasText: 'Garden terrace' })).toHaveCount(1);
+    await expect(page.locator('[data-suite-slot="1"] [data-suite-photo-option]', { hasText: 'Garden terrace' })).toHaveCount(1);
 
     // The box stops at 80 characters; past that (a tampered form), the
     // server refuses with a reason, keeps the text and saves nothing.
@@ -187,7 +187,102 @@ test.describe('Admin Portal - Photo names (#122)', () => {
     await expect(page.locator(`#photo-name-form-${photo} [role="alert"]`)).toHaveCount(0);
     await expect.poll(() => psql(`SELECT COALESCE(name, '<null>') FROM listing_image WHERE id = '${photo}';`)).toBe('<null>');
     await page.reload();
-    await expect(page.locator('select[name="suite_1_image"] option', { hasText: 'Photo 1' })).toHaveCount(1);
+    await expect(page.locator('[data-suite-slot="1"] [data-suite-photo-option]', { hasText: 'Photo 1' })).toHaveCount(1);
+  });
+});
+
+test.describe('Admin Portal - Photo reordering & primary selection (#131)', () => {
+  test('reorders via drag-and-drop and move buttons, sets primary independently, and syncs preview and guest portals', NEW_ONLY, async ({ authenticatedAdminPage: page }) => {
+    const copy = createListingCopy();
+    const insertPhoto = (name: string, order: number, isPrimary: boolean): string =>
+      psql(
+        `INSERT INTO listing_image (listing_id, client_file_id, status, upload_url, display_order, is_primary, name)
+         VALUES ('${copy.id}', 'e2e-ord-${order}', 'Processed', 'https://storage.googleapis.com/our-places-e2e/listings/ord-${order}', ${order}, ${isPrimary}, '${name}')
+         RETURNING id;`,
+      )
+        .split('\n')[0]
+        .trim();
+
+    const p0 = insertPhoto('Pool deck', 0, true);
+    const p1 = insertPhoto('Ocean terrace', 1, false);
+    const p2 = insertPhoto('Garden suite', 2, false);
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/admin/listings/${copy.id}/edit`);
+
+    const cards = page.locator('#listing-photos > li[data-photo]');
+    const cardIds = () => cards.evaluateAll((els) => els.map((el) => el.getAttribute('data-photo')));
+
+    await expect(cards).toHaveCount(3);
+    expect(await cardIds()).toEqual([p0, p1, p2]);
+    await expect(page.locator(`[data-photo="${p0}"] [data-photo-primary-badge]`)).toHaveText('Primary');
+    await expect(cards.nth(0).locator('[data-photo-move="-1"]')).toBeDisabled();
+    await expect(cards.nth(2).locator('[data-photo-move="1"]')).toBeDisabled();
+
+    // Drag p2 (index 2) onto p0 (index 0) -> [p2, p0, p1], p0 remains primary
+    const dragSave = page.waitForResponse(
+      (res) => res.url().includes(`/admin/listings/${copy.id}/images/order`) && res.request().method() === 'POST',
+    );
+    await cards.nth(2).locator('[data-photo-frame]').dragTo(cards.nth(0).locator('[data-photo-frame]'));
+    expect((await dragSave).status()).toBe(200);
+    expect(await cardIds()).toEqual([p2, p0, p1]);
+    await expect(page.locator('#listing-photos-status')).toContainText('Garden suite');
+    await expect(page.locator(`[data-photo="${p0}"] [data-photo-primary-badge]`)).toHaveText('Primary');
+
+    // Click Move later on p2 (now index 0) -> [p0, p2, p1]
+    const btnSave = page.waitForResponse(
+      (res) => res.url().includes(`/admin/listings/${copy.id}/images/order`) && res.request().method() === 'POST',
+    );
+    await cards.nth(0).locator('[data-photo-move="1"]').click();
+    expect((await btnSave).status()).toBe(200);
+    expect(await cardIds()).toEqual([p0, p2, p1]);
+
+    // Persists across reload
+    await page.reload();
+    expect(await cardIds()).toEqual([p0, p2, p1]);
+    await expect(page.locator(`[data-photo="${p0}"] [data-photo-primary-badge]`)).toHaveText('Primary');
+
+    // Set primary independently on p1 (index 2) without changing display order
+    await page.locator(`[data-photo="${p1}"] [data-photo-set-primary]`).click();
+    await expect(page.locator(`[data-photo="${p1}"] [data-photo-primary-badge]`)).toHaveText('Primary');
+    await expect(page.locator(`[data-photo="${p0}"] [data-photo-set-primary]`)).toBeVisible();
+    expect(await cardIds()).toEqual([p0, p2, p1]);
+
+    await page.reload();
+    expect(await cardIds()).toEqual([p0, p2, p1]);
+    await expect(page.locator(`[data-photo="${p1}"] [data-photo-primary-badge]`)).toHaveText('Primary');
+
+    // Verify order on admin preview and guest portal
+    await page.goto(`/admin/listings/${copy.id}/preview`);
+    const previewCaptions = await page
+      .locator('#gallery-grid [data-lightbox-index]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-caption')));
+    expect(previewCaptions).toEqual(['Pool deck', 'Garden suite', 'Ocean terrace']);
+
+    await page.goto(`http://localhost:3010/listings/${copy.slug}`);
+    const guestCaptions = await page
+      .locator('#gallery-grid [data-lightbox-index]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-caption')));
+    expect(guestCaptions).toEqual(['Pool deck', 'Garden suite', 'Ocean terrace']);
+  });
+
+  test("keeps hosts from reordering or setting primary on another host's photos", NEW_ONLY, async ({ browser }) => {
+    const context = await browser.newContext({ baseURL: 'http://localhost:3012' });
+    const page = await context.newPage();
+    await loginAdminAs(page, createHost());
+
+    const reorderRes = await page.request.post(`/admin/listings/${SEEDED_LISTING_ID}/images/order`, {
+      form: { image_ids: '' },
+      headers: { Origin: 'http://localhost:3012' },
+    });
+    expect(reorderRes.status()).toBe(404);
+
+    const primaryRes = await page.request.post(`/admin/listings/${SEEDED_LISTING_ID}/images/primary`, {
+      form: { image_id: '00000000-0000-0000-0000-000000000000' },
+      headers: { Origin: 'http://localhost:3012' },
+    });
+    expect(primaryRes.status()).toBe(404);
+    await context.close();
   });
 });
 

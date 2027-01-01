@@ -83,9 +83,14 @@ pub(super) async fn soft_delete_user(
         .map_err(ApiError::Database)?;
 
     if target_user.roles.contains(&UserRole::Admin) {
-        return Err(ApiError::Unauthorized(
-            "Cannot delete admin users".to_string(),
-        ));
+        let other_admins = db_core::user::count_other_active_admins(pool.get_ref(), id)
+            .await
+            .map_err(ApiError::Database)?;
+        if other_admins == 0 {
+            return Err(ApiError::Forbidden(
+                "Cannot delete the last active admin".to_string(),
+            ));
+        }
     }
 
     // Revoke all active sessions across all namespaces immediately
@@ -166,9 +171,14 @@ pub(super) async fn hard_delete_user(
         .map_err(ApiError::Database)?;
 
     if target_user.roles.contains(&UserRole::Admin) {
-        return Err(ApiError::Unauthorized(
-            "Cannot hard delete admin users".to_string(),
-        ));
+        let other_admins = db_core::user::count_other_active_admins(pool.get_ref(), id)
+            .await
+            .map_err(ApiError::Database)?;
+        if other_admins == 0 {
+            return Err(ApiError::Forbidden(
+                "Cannot hard delete the last active admin".to_string(),
+            ));
+        }
     }
 
     // Revoke all active sessions across all namespaces

@@ -1,3 +1,7 @@
+use crate::addon::{AddonLineCalculation, round_currency};
+use crate::early_bird::{
+    AppliedEarlyBird, EarlyBirdError, EarlyBirdRule, EarlyBirdStay, EarlyBirdTerms,
+};
 use crate::models::{DynamicPricingQuote, FeeItem, NightlyRateBreakdown, PriceOverride};
 use crate::promo::PromoTerms;
 use chrono::NaiveDate;
@@ -19,6 +23,11 @@ pub enum PricingError {
         /// The nights asked for.
         provided: i32,
     },
+
+    /// The early-bird step failed: saved terms are corrupt, or the amounts
+    /// overflowed. A server-side failure, never answered with "no discount".
+    #[error("Early-bird discount could not be priced: {0}")]
+    EarlyBird(EarlyBirdError),
 }
 
 impl PricingError {
@@ -27,6 +36,7 @@ impl PricingError {
         match self {
             Self::InvalidDateRange => "INVALID_STAY_DATES",
             Self::MinNightsNotMet { .. } => MINIMUM_STAY_NOT_MET,
+            Self::EarlyBird(_) => "EARLY_BIRD_PRICING_FAILED",
         }
     }
 
@@ -39,6 +49,7 @@ impl PricingError {
             Self::MinNightsNotMet { required, .. } => {
                 format!("These dates need a stay of at least {required} nights.")
             }
+            Self::EarlyBird(_) => "This stay can't be priced right now.".to_string(),
         }
     }
 }
@@ -110,6 +121,17 @@ pub fn calculate_dynamic_quote(
 pub struct BaseRate;
 /// Marker state after applying weekly or monthly stay discounts.
 pub struct Discounted;
+/// Marker state after the early-bird step, which every pricing path must pass
+/// through before the promo step (#146). A promo can't be applied without it:
+///
+/// ```compile_fail
+/// use common::pricing::BookingCalculator;
+/// use rust_decimal::Decimal;
+/// let _ = BookingCalculator::with_subtotal(Decimal::ONE, 1, Decimal::ONE)
+///     .apply_discounts(None, None)
+///     .apply_promo(None);
+/// ```
+pub struct EarlyBirdApplied;
 /// Marker state after the promo step, which every pricing path must pass through.
 pub struct PromoApplied;
 /// Marker state after applying statutory taxes.
@@ -131,7 +153,13 @@ pub struct BookingCalculator<State> {
     pub sub_total_price: Decimal,
     /// Discount amount subtracted for weekly/monthly stays.
     pub discount_value: Option<Decimal>,
-    /// Net accommodation subtotal after subtracting `discount_value` and `promo_stay_discount`.
+    /// Early-bird discount taken from the stay, after weekly or monthly
+    /// discounts and before any promo (#146).
+    pub early_bird_discount: Decimal,
+    /// The early-bird rule applied, if any.
+    pub early_bird: Option<EarlyBirdTerms>,
+    /// Net accommodation subtotal after every discount: `discount_value`,
+    /// `early_bird_discount` and `promo_stay_discount`.
     pub discounted_subtotal: Decimal,
     /// One-time host cleaning fee, before any promo.
     pub cleaning_fee: Decimal,
@@ -149,39 +177,66 @@ pub struct BookingCalculator<State> {
     pub tax_rate: Decimal,
     /// Computed statutory tax amount.
     pub tax_value: Option<Decimal>,
+    /// Selected add-on service line calculations in checkout currency.
+    pub addons: Vec<AddonLineCalculation>,
+    /// Pre-tax subtotal across all add-on lines (`Σ line_subtotal`).
+    pub addons_subtotal: Decimal,
+    /// Pre-tax subtotal across taxable add-on lines.
+    pub taxable_addons_subtotal: Decimal,
+    /// Total statutory tax across all taxable add-on lines after remainder reconciliation.
+    pub addons_tax: Decimal,
     /// Itemized fee breakdown for receipts and UI display.
     pub fee_breakdown: Vec<FeeItem>,
-    /// Final guest total price (`discounted_subtotal + cleaning_net + tax_value + platform_fee + damage_deposit`).
+    /// Final guest total price (`discounted_subtotal + cleaning_net + addons_subtotal + tax_value + platform_fee + damage_deposit`).
     pub total_price: Decimal,
     /// Current type-state marker.
     pub state: State,
+}
+
+impl<State> BookingCalculator<State> {
+    fn with_state<NextState>(self, state: NextState) -> BookingCalculator<NextState> {
+        BookingCalculator {
+            actual_daily_rate: self.actual_daily_rate,
+            total_days: self.total_days,
+            extra_guests: self.extra_guests,
+            extra_guest_fee_per_night: self.extra_guest_fee_per_night,
+            extra_guest_fee_total: self.extra_guest_fee_total,
+            sub_total_price: self.sub_total_price,
+            discount_value: self.discount_value,
+            early_bird_discount: self.early_bird_discount,
+            early_bird: self.early_bird,
+            discounted_subtotal: self.discounted_subtotal,
+            cleaning_fee: self.cleaning_fee,
+            cleaning_net: self.cleaning_net,
+            promo_stay_discount: self.promo_stay_discount,
+            promo_cleaning_discount: self.promo_cleaning_discount,
+            damage_deposit: self.damage_deposit,
+            platform_fee: self.platform_fee,
+            tax_rate: self.tax_rate,
+            tax_value: self.tax_value,
+            addons: self.addons,
+            addons_subtotal: self.addons_subtotal,
+            taxable_addons_subtotal: self.taxable_addons_subtotal,
+            addons_tax: self.addons_tax,
+            fee_breakdown: self.fee_breakdown,
+            total_price: self.total_price,
+            state,
+        }
+    }
+
+    fn attach_addons_inner(&mut self, addons: Vec<AddonLineCalculation>) {
+        let (addons_subtotal, taxable_addons_subtotal) = summarize_addons(&addons);
+        self.addons = addons;
+        self.addons_subtotal = addons_subtotal;
+        self.taxable_addons_subtotal = taxable_addons_subtotal;
+    }
 }
 
 impl BookingCalculator<BaseRate> {
     /// Initializes a calculator from a flat nightly rate and stay duration.
     pub fn new(actual_daily_rate: Decimal, total_days: i32) -> Self {
         let sub_total_price = actual_daily_rate * Decimal::from(total_days.max(0));
-        Self {
-            actual_daily_rate,
-            total_days,
-            extra_guests: 0,
-            extra_guest_fee_per_night: Decimal::ZERO,
-            extra_guest_fee_total: Decimal::ZERO,
-            sub_total_price,
-            discount_value: None,
-            discounted_subtotal: sub_total_price,
-            cleaning_fee: Decimal::ZERO,
-            cleaning_net: Decimal::ZERO,
-            promo_stay_discount: Decimal::ZERO,
-            promo_cleaning_discount: Decimal::ZERO,
-            damage_deposit: Decimal::ZERO,
-            platform_fee: Decimal::ZERO,
-            tax_rate: Decimal::ZERO,
-            tax_value: None,
-            fee_breakdown: Vec::new(),
-            total_price: Decimal::ZERO,
-            state: BaseRate,
-        }
+        Self::with_subtotal(actual_daily_rate, total_days, sub_total_price)
     }
 
     /// Initializes a calculator with a pre-computed dynamic seasonal subtotal.
@@ -198,6 +253,8 @@ impl BookingCalculator<BaseRate> {
             extra_guest_fee_total: Decimal::ZERO,
             sub_total_price,
             discount_value: None,
+            early_bird_discount: Decimal::ZERO,
+            early_bird: None,
             discounted_subtotal: sub_total_price,
             cleaning_fee: Decimal::ZERO,
             cleaning_net: Decimal::ZERO,
@@ -207,6 +264,10 @@ impl BookingCalculator<BaseRate> {
             platform_fee: Decimal::ZERO,
             tax_rate: Decimal::ZERO,
             tax_value: None,
+            addons: Vec::new(),
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
+            addons_tax: Decimal::ZERO,
             fee_breakdown: Vec::new(),
             total_price: Decimal::ZERO,
             state: BaseRate,
@@ -253,35 +314,69 @@ impl BookingCalculator<BaseRate> {
             self.discounted_subtotal = self.sub_total_price - discount;
         }
 
-        BookingCalculator {
-            actual_daily_rate: self.actual_daily_rate,
-            total_days: self.total_days,
-            extra_guests: self.extra_guests,
-            extra_guest_fee_per_night: self.extra_guest_fee_per_night,
-            extra_guest_fee_total: self.extra_guest_fee_total,
-            sub_total_price: self.sub_total_price,
-            discount_value: self.discount_value,
-            discounted_subtotal: self.discounted_subtotal,
-            cleaning_fee: self.cleaning_fee,
-            cleaning_net: self.cleaning_net,
-            promo_stay_discount: self.promo_stay_discount,
-            promo_cleaning_discount: self.promo_cleaning_discount,
-            damage_deposit: self.damage_deposit,
-            platform_fee: self.platform_fee,
-            tax_rate: self.tax_rate,
-            tax_value: self.tax_value,
-            fee_breakdown: self.fee_breakdown,
-            total_price: self.total_price,
-            state: Discounted,
-        }
+        self.with_state(Discounted)
+    }
+}
+
+/// The stages at which fees and add-ons may be attached: before and after the
+/// early-bird step, never after the promo.
+mod fee_stage {
+    /// Sealed marker for [`super::Discounted`] and [`super::EarlyBirdApplied`].
+    pub trait FeeStage {}
+    impl FeeStage for super::Discounted {}
+    impl FeeStage for super::EarlyBirdApplied {}
+}
+
+impl<S: fee_stage::FeeStage> BookingCalculator<S> {
+    /// Configures host cleaning fee and security damage deposit.
+    pub fn with_fees(
+        mut self,
+        cleaning_fee: Option<Decimal>,
+        damage_deposit: Option<Decimal>,
+    ) -> Self {
+        self.cleaning_fee = cleaning_fee.unwrap_or(Decimal::ZERO).max(Decimal::ZERO);
+        self.cleaning_net = self.cleaning_fee;
+        self.damage_deposit = damage_deposit.unwrap_or(Decimal::ZERO).max(Decimal::ZERO);
+        self
+    }
+
+    /// Attaches itemized add-on lines to the booking calculation.
+    ///
+    /// Add-ons are excluded from early-bird and promo discounts and from the
+    /// 5% guest platform fee, and are taxed according to each line's
+    /// `is_taxable`.
+    pub fn with_addons(mut self, addons: Vec<AddonLineCalculation>) -> Self {
+        self.attach_addons_inner(addons);
+        self
     }
 }
 
 impl BookingCalculator<Discounted> {
+    /// Takes the early-bird discount off the stay, after weekly or monthly
+    /// discounts (#146). Pass `None` when no rule applies. The amount comes
+    /// from [`crate::early_bird::select`] or [`crate::early_bird::reapply`].
+    pub fn apply_early_bird(
+        mut self,
+        applied: Option<AppliedEarlyBird>,
+    ) -> BookingCalculator<EarlyBirdApplied> {
+        if let Some(applied) = applied {
+            let amount = applied
+                .amount
+                .clamp(Decimal::ZERO, self.discounted_subtotal);
+            self.early_bird_discount = amount;
+            self.discounted_subtotal -= amount;
+            self.early_bird = Some(applied.terms);
+        }
+        self.with_state(EarlyBirdApplied)
+    }
+}
+
+impl BookingCalculator<EarlyBirdApplied> {
     /// Replaces the whole accommodation subtotal (seasonal nights, extra-guest
-    /// fees and any weekly or monthly discount) with a host's custom quote,
-    /// already in the payment currency. Cleaning fee and deposit are kept, and
-    /// the promo, tax and platform-fee steps that follow recalculate from it.
+    /// fees, any weekly or monthly discount and any early bird) with a host's
+    /// custom quote, already in the payment currency. Cleaning fee and deposit
+    /// are kept, and the promo, tax and platform-fee steps that follow
+    /// recalculate from it.
     ///
     /// The nightly rate becomes the total spread over the nights, for display.
     pub fn with_custom_stay_price(mut self, stay_total: Decimal) -> Self {
@@ -296,25 +391,16 @@ impl BookingCalculator<Discounted> {
         self.extra_guest_fee_total = Decimal::ZERO;
         self.sub_total_price = stay_total;
         self.discount_value = None;
+        self.early_bird_discount = Decimal::ZERO;
+        self.early_bird = None;
         self.discounted_subtotal = stay_total;
         self
     }
 
-    /// Configures host cleaning fee and security damage deposit.
-    pub fn with_fees(
-        mut self,
-        cleaning_fee: Option<Decimal>,
-        damage_deposit: Option<Decimal>,
-    ) -> Self {
-        self.cleaning_fee = cleaning_fee.unwrap_or(Decimal::ZERO).max(Decimal::ZERO);
-        self.cleaning_net = self.cleaning_fee;
-        self.damage_deposit = damage_deposit.unwrap_or(Decimal::ZERO).max(Decimal::ZERO);
-        self
-    }
-
-    /// Applies a promo code's discount, after weekly or monthly discounts and
-    /// before tax. Pass `None` for a booking with no code. Whether the code may
-    /// be used is checked before this step, by the rules in [`crate::promo`].
+    /// Applies a promo code's discount, after the weekly or monthly and
+    /// early-bird discounts and before tax. Pass `None` for a booking with no
+    /// code. Whether the code may be used is checked before this step, by the
+    /// rules in [`crate::promo`].
     pub fn apply_promo(mut self, terms: Option<&PromoTerms>) -> BookingCalculator<PromoApplied> {
         if let Some(terms) = terms {
             let (stay, cleaning) = terms.discounts(self.discounted_subtotal, self.cleaning_fee);
@@ -324,64 +410,59 @@ impl BookingCalculator<Discounted> {
             self.cleaning_net = self.cleaning_fee - cleaning;
         }
 
-        BookingCalculator {
-            actual_daily_rate: self.actual_daily_rate,
-            total_days: self.total_days,
-            extra_guests: self.extra_guests,
-            extra_guest_fee_per_night: self.extra_guest_fee_per_night,
-            extra_guest_fee_total: self.extra_guest_fee_total,
-            sub_total_price: self.sub_total_price,
-            discount_value: self.discount_value,
-            discounted_subtotal: self.discounted_subtotal,
-            cleaning_fee: self.cleaning_fee,
-            cleaning_net: self.cleaning_net,
-            promo_stay_discount: self.promo_stay_discount,
-            promo_cleaning_discount: self.promo_cleaning_discount,
-            damage_deposit: self.damage_deposit,
-            platform_fee: self.platform_fee,
-            tax_rate: self.tax_rate,
-            tax_value: self.tax_value,
-            fee_breakdown: self.fee_breakdown,
-            total_price: self.total_price,
-            state: PromoApplied,
-        }
+        self.with_state(PromoApplied)
     }
 }
 
 impl BookingCalculator<PromoApplied> {
-    /// Computes statutory tax on the taxable base (`discounted_subtotal + cleaning_net`).
-    pub fn apply_taxes(mut self, tax_rate: Decimal) -> BookingCalculator<Taxed> {
-        let taxable_base = self.discounted_subtotal + self.cleaning_net;
-        let tax_value_decimal = (taxable_base * tax_rate).round_dp(2);
-        self.tax_rate = tax_rate;
-        self.tax_value = Some(tax_value_decimal);
+    /// Attaches itemized add-on lines to the booking calculation prior to tax.
+    ///
+    /// Add-ons are excluded from promo discounts and from the 5% guest platform
+    /// fee, and are taxed according to each line's `is_taxable`.
+    pub fn with_addons(mut self, addons: Vec<AddonLineCalculation>) -> Self {
+        self.attach_addons_inner(addons);
+        self
+    }
 
-        BookingCalculator {
-            actual_daily_rate: self.actual_daily_rate,
-            total_days: self.total_days,
-            extra_guests: self.extra_guests,
-            extra_guest_fee_per_night: self.extra_guest_fee_per_night,
-            extra_guest_fee_total: self.extra_guest_fee_total,
-            sub_total_price: self.sub_total_price,
-            discount_value: self.discount_value,
-            discounted_subtotal: self.discounted_subtotal,
-            cleaning_fee: self.cleaning_fee,
-            cleaning_net: self.cleaning_net,
-            promo_stay_discount: self.promo_stay_discount,
-            promo_cleaning_discount: self.promo_cleaning_discount,
-            damage_deposit: self.damage_deposit,
-            platform_fee: self.platform_fee,
-            tax_rate: self.tax_rate,
-            tax_value: self.tax_value,
-            fee_breakdown: self.fee_breakdown,
-            total_price: self.total_price,
-            state: Taxed,
-        }
+    /// Computes statutory tax on the taxable base
+    /// (`discounted_subtotal + cleaning_net + taxable_addons_subtotal`) and
+    /// reconciles per-line `line_tax` values on any attached add-ons.
+    pub fn apply_taxes(mut self, tax_rate: Decimal) -> BookingCalculator<Taxed> {
+        let stay_and_cleaning_base = self.discounted_subtotal + self.cleaning_net;
+        let stay_and_cleaning_tax = round_currency(stay_and_cleaning_base * tax_rate);
+
+        let (addons_subtotal, taxable_addons_subtotal) = summarize_addons(&self.addons);
+        let total_tax =
+            round_currency((stay_and_cleaning_base + taxable_addons_subtotal) * tax_rate);
+        let addons_tax = reconcile_addon_line_taxes(
+            &mut self.addons,
+            tax_rate,
+            total_tax - stay_and_cleaning_tax,
+        );
+
+        self.addons_subtotal = addons_subtotal;
+        self.taxable_addons_subtotal = taxable_addons_subtotal;
+        self.addons_tax = addons_tax;
+        self.tax_rate = tax_rate;
+        self.tax_value = Some(total_tax);
+
+        self.with_state(Taxed)
+    }
+
+    /// Attaches add-on lines and computes statutory tax with per-line tax
+    /// reconciliation in a single step.
+    pub fn apply_taxes_with_addons(
+        self,
+        tax_rate: Decimal,
+        addons: Vec<AddonLineCalculation>,
+    ) -> BookingCalculator<Taxed> {
+        self.with_addons(addons).apply_taxes(tax_rate)
     }
 }
 
 impl BookingCalculator<Taxed> {
-    /// Finalizes the calculation by computing the 5% platform fee and total price.
+    /// Finalizes the calculation by computing the 5% platform fee (on
+    /// `discounted_subtotal` only, excluding add-ons) and total price.
     pub fn finalize(mut self) -> Self {
         let platform_fee = (self.discounted_subtotal * Decimal::new(5, 2)).round_dp(2);
         self.platform_fee = platform_fee;
@@ -405,12 +486,62 @@ impl BookingCalculator<Taxed> {
 
         let taxable_base = self.discounted_subtotal + self.cleaning_net;
         self.total_price = taxable_base
+            + self.addons_subtotal
             + self.tax_value.unwrap_or(Decimal::ZERO)
             + platform_fee
             + self.damage_deposit;
 
         self
     }
+}
+
+fn summarize_addons(addons: &[AddonLineCalculation]) -> (Decimal, Decimal) {
+    let mut addons_subtotal = Decimal::ZERO;
+    let mut taxable_addons_subtotal = Decimal::ZERO;
+    for line in addons {
+        addons_subtotal += line.line_subtotal;
+        if line.is_taxable {
+            taxable_addons_subtotal += line.line_subtotal;
+        }
+    }
+    (addons_subtotal, taxable_addons_subtotal)
+}
+
+/// Computes each add-on line's rounded statutory tax and allocates any 1-cent
+/// rounding difference vs. `expected_addons_tax` onto the last taxable line
+/// (spilling backward only if needed to keep every `line_tax >= 0`).
+fn reconcile_addon_line_taxes(
+    addons: &mut [AddonLineCalculation],
+    tax_rate: Decimal,
+    expected_addons_tax: Decimal,
+) -> Decimal {
+    let mut sum_line_tax = Decimal::ZERO;
+    for line in addons.iter_mut() {
+        line.line_tax = if line.is_taxable {
+            round_currency(line.line_subtotal * tax_rate)
+        } else {
+            Decimal::ZERO
+        };
+        sum_line_tax += line.line_tax;
+    }
+
+    let mut remainder = expected_addons_tax - sum_line_tax;
+    if remainder != Decimal::ZERO {
+        for line in addons.iter_mut().rev().filter(|l| l.is_taxable) {
+            if remainder > Decimal::ZERO || line.line_tax + remainder >= Decimal::ZERO {
+                line.line_tax += remainder;
+                break;
+            }
+            if line.line_tax > Decimal::ZERO {
+                remainder += line.line_tax;
+                line.line_tax = Decimal::ZERO;
+            }
+        }
+    }
+
+    addons
+        .iter()
+        .fold(Decimal::ZERO, |acc, line| acc + line.line_tax)
 }
 
 /// Largest amount the booking table's `NUMERIC(10,2)` money columns can hold.
@@ -421,10 +552,13 @@ pub fn fits_booking_columns(calculator: &BookingCalculator<Taxed>) -> bool {
     [
         calculator.sub_total_price,
         calculator.discount_value.unwrap_or(Decimal::ZERO),
+        calculator.early_bird_discount,
         calculator.promo_stay_discount,
         calculator.promo_cleaning_discount,
         calculator.tax_value.unwrap_or(Decimal::ZERO),
         calculator.cleaning_fee,
+        calculator.addons_subtotal,
+        calculator.taxable_addons_subtotal,
         calculator.damage_deposit,
         calculator.platform_fee,
         calculator.total_price,
@@ -461,16 +595,55 @@ pub struct StayPricingInput<'a> {
     pub weekly_discount_percentage: Option<Decimal>,
     /// Discount percentage for stays of 28 nights or more.
     pub monthly_discount_percentage: Option<Decimal>,
+    /// How the early-bird step is decided for this stay (#146).
+    pub early_bird: EarlyBirdInput<'a>,
 }
 
-/// Converts and prices a stay up to the promo step. Quotes, holds and search
-/// totals all start here, so they can't disagree.
+/// How a stay's early-bird discount is decided.
+#[derive(Debug, Clone, Copy)]
+pub enum EarlyBirdInput<'a> {
+    /// No early bird: a custom price, or a path without rules.
+    NotApplicable,
+    /// Match the offered `rules` for a stay booked on `booked_on` (Jamaica).
+    Match {
+        /// The listing's offered rules.
+        rules: &'a [EarlyBirdRule],
+        /// The date the stay is booked.
+        booked_on: NaiveDate,
+    },
+    /// Re-apply a booking's saved terms to the same dates (spec D2).
+    Reapply(&'a EarlyBirdTerms),
+}
+
+/// A stay priced up to the promo step, with the nights the early-bird step saw.
+pub struct PricedBeforePromo {
+    /// The calculation so far.
+    pub calculator: BookingCalculator<EarlyBirdApplied>,
+    /// The stay as the early-bird step sees it, for re-checking the match later
+    /// (a hold re-runs it under the listing lock, spec D11).
+    pub early_bird_stay: EarlyBirdStay,
+}
+
+/// [`price_before_promo`], also returning the [`EarlyBirdStay`] it matched on.
+pub fn price_before_promo_detailed(
+    input: StayPricingInput<'_>,
+) -> Result<PricedBeforePromo, PricingError> {
+    price_stay_before_promo(input)
+}
+
+/// Converts and prices a stay up to the promo step, including the early bird.
+/// Quotes, holds, search totals, changes and staff edits all start here, so
+/// they can't disagree.
 ///
 /// The nightly rate always rounds to 2 places. Other amounts are left as they
 /// are at a rate of 1, and round otherwise.
 pub fn price_before_promo(
     input: StayPricingInput<'_>,
-) -> Result<BookingCalculator<Discounted>, PricingError> {
+) -> Result<BookingCalculator<EarlyBirdApplied>, PricingError> {
+    price_stay_before_promo(input).map(|priced| priced.calculator)
+}
+
+fn price_stay_before_promo(input: StayPricingInput<'_>) -> Result<PricedBeforePromo, PricingError> {
     let total_days = i32::try_from((input.check_out - input.check_in).num_days())
         .map_err(|_| PricingError::InvalidDateRange)?;
     let convert = |amount: Decimal| {
@@ -499,7 +672,7 @@ pub fn price_before_promo(
         input.check_out,
     )?;
 
-    Ok(BookingCalculator::with_subtotal(
+    let discounted = BookingCalculator::with_subtotal(
         dynamic_quote.effective_daily_rate,
         total_days,
         dynamic_quote.subtotal,
@@ -512,11 +685,47 @@ pub fn price_before_promo(
     .apply_discounts(
         input.monthly_discount_percentage,
         input.weekly_discount_percentage,
-    )
-    .with_fees(
+    );
+    let stay = early_bird_stay(&discounted, &dynamic_quote, input.check_in);
+    let applied = match input.early_bird {
+        EarlyBirdInput::NotApplicable => None,
+        EarlyBirdInput::Match { rules, booked_on } => {
+            crate::early_bird::select(rules, &stay, booked_on).map_err(PricingError::EarlyBird)?
+        }
+        EarlyBirdInput::Reapply(terms) => {
+            Some(crate::early_bird::reapply(terms, &stay).map_err(PricingError::EarlyBird)?)
+        }
+    };
+    let calculator = discounted.apply_early_bird(applied).with_fees(
         Some(convert(input.cleaning_fee)),
         Some(convert(input.damage_deposit)),
-    ))
+    );
+    Ok(PricedBeforePromo {
+        calculator,
+        early_bird_stay: stay,
+    })
+}
+
+/// The stay as the early-bird step sees it: each night's converted rate plus
+/// its extra-guest fees, the subtotal `S`, and `A` after weekly or monthly.
+pub fn early_bird_stay(
+    discounted: &BookingCalculator<Discounted>,
+    quote: &DynamicPricingQuote,
+    check_in: NaiveDate,
+) -> EarlyBirdStay {
+    let extra_per_night =
+        Decimal::from(discounted.extra_guests) * discounted.extra_guest_fee_per_night;
+    let nights = quote
+        .nightly_breakdown
+        .iter()
+        .map(|night| (night.date, night.rate + extra_per_night))
+        .collect();
+    EarlyBirdStay::new(
+        check_in,
+        nights,
+        discounted.sub_total_price,
+        discounted.discounted_subtotal,
+    )
 }
 
 /// Converts a host's custom stay price from the listing's base currency into
@@ -526,11 +735,26 @@ pub fn custom_stay_total(base_price: Decimal, rate: Decimal) -> Decimal {
     (base_price * rate).round_dp(2)
 }
 
+/// Computes a host's gross payout in the host's currency, covering net
+/// accommodation, net cleaning fee, and add-on services subtotal.
+///
+/// The refundable deposit, GCT, and the guest platform fee are never part of
+/// the host's gross payout.
+pub fn host_gross_with_addons(
+    accommodation_net: Decimal,
+    cleaning_net: Decimal,
+    addons_subtotal: Decimal,
+    rate: Decimal,
+) -> Decimal {
+    ((accommodation_net + cleaning_net + addons_subtotal) * rate).round_dp(2)
+}
+
 /// The one formula for a host's gross payout, in the host's currency. It covers
-/// the net accommodation and the net cleaning fee. The refundable deposit, GCT
+/// the net accommodation and the net cleaning fee (delegating to
+/// [`host_gross_with_addons`] with zero add-ons). The refundable deposit, GCT
 /// and the guest platform fee are never part of it.
 pub fn host_gross(accommodation_net: Decimal, cleaning_net: Decimal, rate: Decimal) -> Decimal {
-    ((accommodation_net + cleaning_net) * rate).round_dp(2)
+    host_gross_with_addons(accommodation_net, cleaning_net, Decimal::ZERO, rate)
 }
 
 /// Calculates host platform commission fee and net payout amount using Banker's rounding.
@@ -635,6 +859,7 @@ mod promo_tests {
         BookingCalculator::with_subtotal(dec!(142.86), 7, dec!(1000))
             .apply_discounts(None, Some(dec!(10)))
             .with_fees(Some(cleaning), Some(dec!(200)))
+            .apply_early_bird(None)
             .apply_promo(promo)
             .apply_taxes(dec!(0.15))
             .finalize()
@@ -802,6 +1027,7 @@ mod tests {
         let daily_rate = Decimal::new(100, 0); // $100
         let calc = BookingCalculator::new(daily_rate, 3)
             .apply_discounts(None, None)
+            .apply_early_bird(None)
             .apply_promo(None)
             .apply_taxes(Decimal::new(15, 2))
             .finalize();
@@ -821,6 +1047,7 @@ mod tests {
         let daily_rate = Decimal::new(100, 0);
         let calc = BookingCalculator::new(daily_rate, 7)
             .apply_discounts(Some(Decimal::new(20, 0)), Some(Decimal::new(10, 0)))
+            .apply_early_bird(None)
             .apply_promo(None)
             .apply_taxes(Decimal::new(15, 2))
             .finalize();
@@ -838,6 +1065,7 @@ mod tests {
         let daily_rate = Decimal::new(100, 0);
         let calc = BookingCalculator::new(daily_rate, 30)
             .apply_discounts(Some(Decimal::new(25, 0)), Some(Decimal::new(10, 0)))
+            .apply_early_bird(None)
             .apply_promo(None)
             .apply_taxes(Decimal::new(15, 2))
             .finalize();
@@ -855,6 +1083,7 @@ mod tests {
         let daily_rate = Decimal::new(100, 0);
         let calc = BookingCalculator::new(daily_rate, -2)
             .apply_discounts(None, None)
+            .apply_early_bird(None)
             .apply_promo(None)
             .apply_taxes(Decimal::new(15, 2))
             .finalize();
@@ -992,6 +1221,7 @@ mod tests {
             quote.subtotal,
         )
         .apply_discounts(None, None)
+        .apply_early_bird(None)
         .apply_promo(None)
         .apply_taxes(Decimal::new(15, 2))
         .finalize();
@@ -1028,6 +1258,7 @@ mod tests {
             quote.subtotal,
         )
         .apply_discounts(None, None)
+        .apply_early_bird(None)
         .apply_promo(None)
         .apply_taxes(Decimal::new(15, 2))
         .finalize();
@@ -1076,6 +1307,7 @@ mod tests {
             quote.subtotal,
         )
         .apply_discounts(None, None)
+        .apply_early_bird(None)
         .apply_promo(None)
         .apply_taxes(Decimal::new(15, 2))
         .finalize();
@@ -1097,6 +1329,7 @@ mod tests {
         let calc = BookingCalculator::new(daily_rate, 4) // 4 nights = $800
             .apply_discounts(None, None)
             .with_fees(Some(cleaning_fee), Some(damage_deposit))
+            .apply_early_bird(None)
             .apply_promo(None)
             .apply_taxes(tax_rate)
             .finalize();
@@ -1166,6 +1399,7 @@ mod tests {
                 .with_extra_guests(number_of_persons, guests_included, extra_guest_fee)
                 .apply_discounts(monthly_discount, weekly_discount)
                 .with_fees(cleaning_fee, damage_deposit)
+                .apply_early_bird(None)
                 .apply_promo(None)
                 .apply_taxes(tax_rate)
                 .finalize();
@@ -1197,6 +1431,7 @@ mod tests {
         let within = BookingCalculator::new(daily_rate, 4)
             .with_extra_guests(2, 2, extra_fee)
             .apply_discounts(None, None)
+            .apply_early_bird(None)
             .apply_promo(None)
             .apply_taxes(Decimal::new(15, 2))
             .finalize();
@@ -1208,6 +1443,7 @@ mod tests {
         let above = BookingCalculator::new(daily_rate, 4)
             .with_extra_guests(4, 2, extra_fee)
             .apply_discounts(None, None)
+            .apply_early_bird(None)
             .apply_promo(None)
             .apply_taxes(Decimal::new(15, 2))
             .finalize();
@@ -1232,6 +1468,7 @@ mod tests {
         let weekly = BookingCalculator::new(daily_rate, 7)
             .with_extra_guests(4, 2, extra_fee)
             .apply_discounts(Some(Decimal::new(20, 0)), Some(Decimal::new(10, 0)))
+            .apply_early_bird(None)
             .apply_promo(None)
             .apply_taxes(Decimal::new(15, 2))
             .finalize();
@@ -1247,6 +1484,7 @@ mod tests {
         let monthly = BookingCalculator::new(daily_rate, 28)
             .with_extra_guests(3, 2, extra_fee)
             .apply_discounts(Some(Decimal::new(20, 0)), Some(Decimal::new(10, 0)))
+            .apply_early_bird(None)
             .apply_promo(None)
             .apply_taxes(Decimal::new(15, 2))
             .finalize();
@@ -1384,7 +1622,60 @@ mod pricing_core_tests {
         }
     }
 
-    fn finish(calculator: BookingCalculator<Discounted>) -> BookingCalculator<Taxed> {
+    /// A case's early-bird rules, created in file order.
+    fn early_bird_rules(case: &serde_json::Value) -> Vec<crate::early_bird::EarlyBirdRule> {
+        case["early_bird_rules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(i, row)| {
+                let input: crate::early_bird::EarlyBirdRuleInput =
+                    match serde_json::from_value(row.clone()) {
+                        Ok(input) => input,
+                        Err(e) => panic!("early_bird_rules[{i}]: {e}"),
+                    };
+                crate::early_bird::EarlyBirdRule {
+                    id: uuid::Uuid::from_u128(i as u128 + 1),
+                    kind: input.kind,
+                    percent: input.percent,
+                    created_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH
+                        + chrono::Duration::seconds(i as i64),
+                }
+            })
+            .collect()
+    }
+
+    /// A case's percentage promo, if it has one.
+    fn promo_terms(value: &serde_json::Value) -> Option<PromoTerms> {
+        (!value.is_null()).then(|| PromoTerms {
+            code: "GOLDEN".to_string(),
+            discount_type: crate::promo::PromoDiscountType::Percentage,
+            discount_value: amount(&value["percent"]),
+            scope: match value["scope"].as_str() {
+                Some("stay_and_cleaning") => crate::promo::PromoScope::StayAndCleaning,
+                _ => crate::promo::PromoScope::Stay,
+            },
+            currency: None,
+            exchange_rate: Decimal::ONE,
+            min_nights: None,
+            min_booking_value: None,
+            stay_from: None,
+            stay_to: None,
+        })
+    }
+
+    fn finish_with(
+        calculator: BookingCalculator<EarlyBirdApplied>,
+        promo: Option<&PromoTerms>,
+    ) -> BookingCalculator<Taxed> {
+        calculator
+            .apply_promo(promo)
+            .apply_taxes(SupportedCountry::tax_rate_for("Jamaica"))
+            .finalize()
+    }
+
+    fn finish(calculator: BookingCalculator<EarlyBirdApplied>) -> BookingCalculator<Taxed> {
         calculator
             .apply_promo(None)
             .apply_taxes(SupportedCountry::tax_rate_for("Jamaica"))
@@ -1414,6 +1705,15 @@ mod pricing_core_tests {
                     )
                 })
                 .collect();
+            let rules = early_bird_rules(&case);
+            let early_bird = match case["booked_on"].as_str() {
+                Some(_) => EarlyBirdInput::Match {
+                    rules: &rules,
+                    booked_on: date(&case["booked_on"]),
+                },
+                None => EarlyBirdInput::NotApplicable,
+            };
+            let promo = promo_terms(&case["promo"]);
             let priced = price_before_promo(StayPricingInput {
                 base_nightly_rate: amount(&fields["price_per_night"]),
                 minimum_stay: 1,
@@ -1428,8 +1728,9 @@ mod pricing_core_tests {
                 damage_deposit: amount(&fields["damage_deposit"]),
                 weekly_discount_percentage: optional(&fields["weekly"]),
                 monthly_discount_percentage: optional(&fields["monthly"]),
+                early_bird,
             })
-            .map(finish);
+            .map(|calculator| finish_with(calculator, promo.as_ref()));
             let priced = match priced {
                 Ok(priced) => priced,
                 Err(e) => panic!("{name}: {e}"),
@@ -1444,6 +1745,16 @@ mod pricing_core_tests {
             assert_eq!(
                 priced.discount_value.unwrap_or(Decimal::ZERO),
                 amount(&expected["stay_discount"]),
+                "{name}"
+            );
+            assert_eq!(
+                priced.early_bird_discount,
+                optional(&expected["early_bird_discount"]).unwrap_or(Decimal::ZERO),
+                "{name}"
+            );
+            assert_eq!(
+                priced.promo_stay_discount,
+                optional(&expected["promo_stay_discount"]).unwrap_or(Decimal::ZERO),
                 "{name}"
             );
             assert_eq!(
@@ -1482,6 +1793,7 @@ mod pricing_core_tests {
             damage_deposit: dec!(10.005),
             weekly_discount_percentage: None,
             monthly_discount_percentage: None,
+            early_bird: EarlyBirdInput::NotApplicable,
         }
     }
 
@@ -1606,6 +1918,7 @@ mod custom_stay_price_tests {
             damage_deposit: amount(&fields["damage_deposit"]),
             weekly_discount_percentage: optional(&fields["weekly"]),
             monthly_discount_percentage: optional(&fields["monthly"]),
+            early_bird: EarlyBirdInput::NotApplicable,
         }) {
             Ok(discounted) => discounted,
             Err(e) => panic!("{}: {e}", case["name"]),
@@ -1699,5 +2012,447 @@ mod custom_stay_price_tests {
         assert_eq!(custom_stay_total(dec!(30000), dec!(0.0064)), dec!(192.00));
         assert_eq!(custom_stay_total(dec!(100.01), dec!(0.333333)), dec!(33.34));
         assert_eq!(custom_stay_total(dec!(650.00), Decimal::ONE), dec!(650.00));
+    }
+}
+
+#[cfg(test)]
+mod addon_pricing_tests {
+    use super::*;
+    use crate::addon::{AddonLineInput, AddonPricingUnit, calculate_addon_line};
+    use crate::promo::{
+        PromoDiscountType, PromoRefusal, PromoScope, PromoStay, PromoTerms, check_stay_rules,
+    };
+    use rust_decimal_macros::dec;
+    use uuid::Uuid;
+
+    fn sample_line(
+        name: &str,
+        unit: AddonPricingUnit,
+        unit_price: Decimal,
+        quantity: i32,
+        is_taxable: bool,
+    ) -> Result<AddonLineCalculation, Box<dyn std::error::Error>> {
+        let line = calculate_addon_line(&AddonLineInput {
+            listing_addon_id: Uuid::new_v4(),
+            catalogue_id: None,
+            name: name.to_string(),
+            pricing_unit: unit,
+            unit_price_listing: Some(unit_price),
+            quantity,
+            nights: 3,
+            guests: 2,
+            service_date: None,
+            guest_note: None,
+            is_taxable,
+            exchange_rate: Decimal::ONE,
+            tax_rate: dec!(0.15),
+        })?;
+        Ok(line)
+    }
+
+    #[test]
+    fn zero_addons_matches_legacy_calculation_exactly() -> Result<(), Box<dyn std::error::Error>> {
+        let without_call = BookingCalculator::new(dec!(200.00), 4)
+            .apply_discounts(None, None)
+            .with_fees(Some(dec!(75.00)), Some(dec!(300.00)))
+            .apply_early_bird(None)
+            .apply_promo(None)
+            .apply_taxes(dec!(0.15))
+            .finalize();
+
+        let with_empty = BookingCalculator::new(dec!(200.00), 4)
+            .apply_discounts(None, None)
+            .with_fees(Some(dec!(75.00)), Some(dec!(300.00)))
+            .with_addons(Vec::new())
+            .apply_early_bird(None)
+            .apply_promo(None)
+            .apply_taxes(dec!(0.15))
+            .finalize();
+
+        assert_eq!(with_empty.addons_subtotal, Decimal::ZERO);
+        assert_eq!(with_empty.taxable_addons_subtotal, Decimal::ZERO);
+        assert_eq!(with_empty.addons_tax, Decimal::ZERO);
+        assert_eq!(with_empty.tax_value, without_call.tax_value);
+        assert_eq!(with_empty.platform_fee, without_call.platform_fee);
+        assert_eq!(with_empty.total_price, without_call.total_price);
+        assert_eq!(
+            host_gross(dec!(800.00), dec!(75.00), Decimal::ONE),
+            host_gross_with_addons(dec!(800.00), dec!(75.00), Decimal::ZERO, Decimal::ONE)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn taxable_and_non_taxable_addons_gct_and_platform_fee_exclusion()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Stay: 3 nights * 200 = 600; Cleaning: 100; Deposit: 250.
+        // Taxable chef: 150 * 1 = 150.00; Exempt transfer: 80 * 1 = 80.00.
+        let chef = sample_line(
+            "Private Chef",
+            AddonPricingUnit::PerStay,
+            dec!(150.00),
+            1,
+            true,
+        )?;
+        let transfer = sample_line(
+            "Airport Transfer",
+            AddonPricingUnit::PerTrip,
+            dec!(80.00),
+            1,
+            false,
+        )?;
+
+        let calc = BookingCalculator::new(dec!(200.00), 3)
+            .apply_discounts(None, None)
+            .with_fees(Some(dec!(100.00)), Some(dec!(250.00)))
+            .with_addons(vec![chef, transfer])
+            .apply_early_bird(None)
+            .apply_promo(None)
+            .apply_taxes(dec!(0.15))
+            .finalize();
+
+        assert_eq!(calc.addons_subtotal, dec!(230.00));
+        assert_eq!(calc.taxable_addons_subtotal, dec!(150.00));
+        // GCT = (600 + 100 + 150) * 0.15 = 850 * 0.15 = 127.50
+        assert_eq!(calc.tax_value, Some(dec!(127.50)));
+        assert_eq!(calc.addons_tax, dec!(22.50));
+        assert_eq!(calc.addons[0].line_tax, dec!(22.50));
+        assert_eq!(calc.addons[1].line_tax, Decimal::ZERO);
+        // 5% platform fee applies ONLY to discounted_subtotal (600), excluding add-ons
+        assert_eq!(calc.platform_fee, dec!(30.00));
+        // Total = 600 + 100 + 230 + 127.50 + 30 + 250 = 1337.50
+        assert_eq!(calc.total_price, dec!(1337.50));
+        Ok(())
+    }
+
+    #[test]
+    fn line_tax_reconciles_positive_and_negative_one_cent_remainders()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Positive +0.01 remainder:
+        // Stay = 100.00 -> stay_tax = 15.00
+        // Taxable line1 = 10.03 -> raw 1.5045 -> 1.50
+        // Taxable line2 = 10.03 -> raw 1.5045 -> 1.50
+        // Non-taxable line3 = 50.00 -> 0.00
+        // Combined taxable = 120.06 -> total_tax = 18.009 -> 18.01
+        // Expected addons tax = 18.01 - 15.00 = 3.01; remainder +0.01 goes to last TAXABLE line (line2)
+        let l1 = sample_line("Taxable 1", AddonPricingUnit::PerStay, dec!(10.03), 1, true)?;
+        let l2 = sample_line("Taxable 2", AddonPricingUnit::PerStay, dec!(10.03), 1, true)?;
+        let l3 = sample_line("Exempt 3", AddonPricingUnit::PerStay, dec!(50.00), 1, false)?;
+
+        let pos = BookingCalculator::with_subtotal(dec!(100.00), 1, dec!(100.00))
+            .apply_discounts(None, None)
+            .apply_early_bird(None)
+            .apply_promo(None)
+            .apply_taxes_with_addons(dec!(0.15), vec![l1, l2, l3])
+            .finalize();
+
+        assert_eq!(pos.tax_value, Some(dec!(18.01)));
+        assert_eq!(pos.addons_tax, dec!(3.01));
+        assert_eq!(pos.addons[0].line_tax, dec!(1.50));
+        assert_eq!(pos.addons[1].line_tax, dec!(1.51));
+        assert_eq!(pos.addons[2].line_tax, dec!(0));
+
+        // Negative remainder with zero-subtotal trailing taxable line:
+        // Stay = 0.10 -> stay_tax = 0.015 -> 0.02
+        // Line1 = 0.10 (taxable) -> raw 0.015 -> 0.02
+        // Line2 = 0.00 (taxable) -> raw 0.00
+        // Combined taxable = 0.20 -> total_tax = 0.03
+        // Expected addons tax = 0.03 - 0.02 = 0.01 -> remainder = -0.01 spills to Line1 so Line2 stays >= 0
+        let z1 = sample_line("Small 1", AddonPricingUnit::PerStay, dec!(0.10), 1, true)?;
+        let z2 = sample_line("Zero 2", AddonPricingUnit::PerStay, dec!(0.00), 1, true)?;
+        let neg = BookingCalculator::with_subtotal(dec!(0.10), 1, dec!(0.10))
+            .apply_discounts(None, None)
+            .apply_early_bird(None)
+            .apply_promo(None)
+            .apply_taxes_with_addons(dec!(0.15), vec![z1, z2])
+            .finalize();
+
+        assert_eq!(neg.tax_value, Some(dec!(0.03)));
+        assert_eq!(neg.addons_tax, dec!(0.01));
+        assert_eq!(neg.addons[0].line_tax, dec!(0.01));
+        assert_eq!(neg.addons[1].line_tax, dec!(0.00));
+        Ok(())
+    }
+
+    #[test]
+    fn addons_are_excluded_from_promo_min_value_and_discounts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let terms = PromoTerms {
+            code: "VIP500".to_string(),
+            discount_type: PromoDiscountType::Percentage,
+            discount_value: dec!(20),
+            scope: PromoScope::StayAndCleaning,
+            currency: None,
+            exchange_rate: Decimal::ONE,
+            min_nights: None,
+            min_booking_value: Some(dec!(500.00)),
+            stay_from: None,
+            stay_to: None,
+        };
+        let stay = PromoStay {
+            check_in: NaiveDate::from_ymd_opt(2026, 9, 1).ok_or("bad date")?,
+            check_out: NaiveDate::from_ymd_opt(2026, 9, 4).ok_or("bad date")?,
+        };
+
+        // Stay = 300, Cleaning = 50 (eligible = 350 < 500), Add-ons = 400.
+        // Even though stay + cleaning + addons = 750 >= 500, promo min_booking_value must fail.
+        let eligible = terms.eligible_amount(dec!(300.00), dec!(50.00));
+        assert_eq!(eligible, dec!(350.00));
+        assert_eq!(
+            check_stay_rules(&terms, stay, eligible),
+            Err(PromoRefusal::MinValueNotMet)
+        );
+
+        // When eligible >= 500 (stay = 500, cleaning = 100), promo discounts stay & cleaning only,
+        // leaving add-ons (400) completely untouched.
+        let addon = sample_line("Chef", AddonPricingUnit::PerStay, dec!(400.00), 1, true)?;
+        let calc = BookingCalculator::with_subtotal(dec!(200.00), 3, dec!(500.00))
+            .apply_discounts(None, None)
+            .with_fees(Some(dec!(100.00)), None)
+            .with_addons(vec![addon])
+            .apply_early_bird(None)
+            .apply_promo(Some(&terms))
+            .apply_taxes(dec!(0.15))
+            .finalize();
+
+        assert_eq!(calc.promo_stay_discount, dec!(100.00));
+        assert_eq!(calc.promo_cleaning_discount, dec!(20.00));
+        assert_eq!(calc.discounted_subtotal, dec!(400.00));
+        assert_eq!(calc.cleaning_net, dec!(80.00));
+        assert_eq!(calc.addons_subtotal, dec!(400.00));
+        // GCT = (400 + 80 + 400) * 0.15 = 132.00; platform_fee = 5% of 400 = 20.00
+        assert_eq!(calc.tax_value, Some(dec!(132.00)));
+        assert_eq!(calc.platform_fee, dec!(20.00));
+        assert_eq!(calc.total_price, dec!(1032.00));
+        Ok(())
+    }
+
+    #[test]
+    fn host_gross_and_commission_include_addons() {
+        // Stay net = 810.00, Cleaning net = 90.00, Add-ons = 230.00, FX rate = 1.50
+        // Gross = round((810 + 90 + 230) * 1.50) = round(1130 * 1.50) = 1695.00
+        let gross = host_gross_with_addons(dec!(810.00), dec!(90.00), dec!(230.00), dec!(1.50));
+        assert_eq!(gross, dec!(1695.00));
+        let (commission, net) = calculate_host_payout(gross, dec!(0.10), Decimal::ZERO);
+        assert_eq!(commission, dec!(169.50));
+        assert_eq!(net, dec!(1525.50));
+    }
+}
+
+#[cfg(test)]
+mod early_bird_calc_tests {
+    use super::*;
+    use crate::early_bird::{EarlyBirdKind, EarlyBirdRule};
+    use crate::promo::{PromoDiscountType, PromoRefusal, PromoScope, PromoStay, check_stay_rules};
+    use rust_decimal_macros::dec;
+
+    fn day(m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2030, m, d).unwrap_or_default()
+    }
+
+    fn lead_rule(pct: Decimal) -> EarlyBirdRule {
+        EarlyBirdRule {
+            id: uuid::Uuid::from_u128(1),
+            kind: EarlyBirdKind::LeadTime { lead_days: 90 },
+            percent: pct,
+            created_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        }
+    }
+
+    /// 10 nights at 1000 from 18 Dec, weekly 10%, cleaning 200.
+    fn input<'a>(rate: Decimal, early_bird: EarlyBirdInput<'a>) -> StayPricingInput<'a> {
+        StayPricingInput {
+            base_nightly_rate: rate,
+            minimum_stay: 1,
+            overrides: &[],
+            rate: Decimal::ONE,
+            check_in: day(12, 18),
+            check_out: day(12, 28),
+            number_of_persons: 2,
+            guests_included: 2,
+            extra_guest_fee: Decimal::ZERO,
+            cleaning_fee: dec!(200),
+            damage_deposit: Decimal::ZERO,
+            weekly_discount_percentage: Some(dec!(10)),
+            monthly_discount_percentage: None,
+            early_bird,
+        }
+    }
+
+    fn priced(input: StayPricingInput<'_>) -> BookingCalculator<EarlyBirdApplied> {
+        match price_before_promo(input) {
+            Ok(c) => c,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    fn promo(scope: PromoScope, min: Option<Decimal>) -> PromoTerms {
+        PromoTerms {
+            code: "TEN".to_string(),
+            discount_type: PromoDiscountType::Percentage,
+            discount_value: dec!(10),
+            scope,
+            currency: None,
+            exchange_rate: Decimal::ONE,
+            min_nights: None,
+            min_booking_value: min,
+            stay_from: None,
+            stay_to: None,
+        }
+    }
+
+    #[test]
+    fn weekly_then_early_bird_then_a_stay_promo() {
+        let rules = [lead_rule(dec!(10))];
+        let calc = priced(input(
+            dec!(1000),
+            EarlyBirdInput::Match {
+                rules: &rules,
+                booked_on: day(1, 1),
+            },
+        ));
+        assert_eq!(calc.discount_value, Some(dec!(1000.00)));
+        assert_eq!(calc.early_bird_discount, dec!(900.00));
+        assert_eq!(calc.discounted_subtotal, dec!(8100.00));
+        assert_eq!(
+            calc.early_bird.as_ref().map(|t| t.rule_id),
+            Some(rules[0].id)
+        );
+        let done = calc.apply_promo(Some(&promo(PromoScope::Stay, None)));
+        assert_eq!(done.promo_stay_discount, dec!(810.00));
+        assert_eq!(done.promo_cleaning_discount, dec!(0));
+        assert_eq!(done.discounted_subtotal, dec!(7290.00));
+    }
+
+    #[test]
+    fn a_stay_and_cleaning_promo_leaves_cleaning_out_of_the_early_bird() {
+        let rules = [lead_rule(dec!(10))];
+        let done = priced(input(
+            dec!(1000),
+            EarlyBirdInput::Match {
+                rules: &rules,
+                booked_on: day(1, 1),
+            },
+        ))
+        .apply_promo(Some(&promo(PromoScope::StayAndCleaning, None)));
+        assert_eq!(done.early_bird_discount, dec!(900.00));
+        assert_eq!(done.promo_stay_discount, dec!(810.00));
+        assert_eq!(done.promo_cleaning_discount, dec!(20.00));
+        assert_eq!(done.cleaning_net, dec!(180.00));
+    }
+
+    #[test]
+    fn a_promo_minimum_is_measured_after_the_early_bird() {
+        // A = 9000 passes a 8500 minimum; A_e = 8100 doesn't (D6).
+        let rules = [lead_rule(dec!(10))];
+        let calc = priced(input(
+            dec!(1000),
+            EarlyBirdInput::Match {
+                rules: &rules,
+                booked_on: day(1, 1),
+            },
+        ));
+        let terms = promo(PromoScope::Stay, Some(dec!(8500)));
+        let stay = PromoStay {
+            check_in: day(12, 18),
+            check_out: day(12, 28),
+        };
+        let eligible = terms.eligible_amount(calc.discounted_subtotal, calc.cleaning_fee);
+        assert_eq!(
+            check_stay_rules(&terms, stay, eligible),
+            Err(PromoRefusal::MinValueNotMet)
+        );
+        assert_eq!(check_stay_rules(&terms, stay, dec!(9000)), Ok(()));
+    }
+
+    #[test]
+    fn no_match_leaves_the_stay_unchanged() {
+        let rules = [lead_rule(dec!(10))];
+        let calc = priced(input(
+            dec!(1000),
+            EarlyBirdInput::Match {
+                rules: &rules,
+                booked_on: day(12, 1),
+            },
+        ));
+        assert_eq!(calc.early_bird_discount, dec!(0));
+        assert_eq!(calc.early_bird, None);
+        assert_eq!(calc.discounted_subtotal, dec!(9000.00));
+    }
+
+    #[test]
+    fn a_custom_price_clears_the_early_bird() {
+        let rules = [lead_rule(dec!(10))];
+        let calc = priced(input(
+            dec!(1000),
+            EarlyBirdInput::Match {
+                rules: &rules,
+                booked_on: day(1, 1),
+            },
+        ))
+        .with_custom_stay_price(dec!(5000));
+        assert_eq!(calc.early_bird_discount, dec!(0));
+        assert_eq!(calc.early_bird, None);
+        assert_eq!(calc.discounted_subtotal, dec!(5000.00));
+    }
+
+    #[test]
+    fn overflowing_deadline_math_is_an_error_not_no_discount() {
+        let rules = [EarlyBirdRule {
+            kind: EarlyBirdKind::BookingDeadline {
+                book_by: day(3, 31),
+                window_start: day(12, 18),
+                window_end: day(12, 31),
+            },
+            ..lead_rule(dec!(99.99))
+        }];
+        let huge = Decimal::from(10_u64.pow(15));
+        let result = price_before_promo(input(
+            huge,
+            EarlyBirdInput::Match {
+                rules: &rules,
+                booked_on: day(1, 1),
+            },
+        ));
+        assert!(
+            matches!(
+                result,
+                Err(PricingError::EarlyBird(EarlyBirdError::Overflow))
+            ),
+            "{:?}",
+            result.err()
+        );
+    }
+
+    #[test]
+    fn a_large_early_bird_is_checked_against_the_columns() {
+        let rules = [lead_rule(dec!(50))];
+        let done = priced(input(
+            dec!(30000000),
+            EarlyBirdInput::Match {
+                rules: &rules,
+                booked_on: day(1, 1),
+            },
+        ))
+        .apply_promo(None)
+        .apply_taxes(Decimal::ZERO)
+        .finalize();
+        // E = 135,000,000 is one of the amounts checked against the column.
+        assert_eq!(done.early_bird_discount, dec!(135000000.00));
+        assert!(!fits_booking_columns(&done));
+    }
+
+    #[test]
+    fn corrupt_saved_terms_fail_pricing() {
+        let terms = EarlyBirdTerms {
+            rule_id: uuid::Uuid::nil(),
+            kind: EarlyBirdKind::LeadTime { lead_days: 0 },
+            percent: dec!(10),
+        };
+        let result = price_before_promo(input(dec!(1000), EarlyBirdInput::Reapply(&terms)));
+        assert!(matches!(
+            result,
+            Err(PricingError::EarlyBird(EarlyBirdError::CorruptTerms))
+        ));
     }
 }

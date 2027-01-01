@@ -2,7 +2,7 @@
 """Unit tests for create_worktree.py helper functions."""
 
 import unittest
-from create_worktree import clean_title_tags, format_branch_name, slugify
+from create_worktree import clean_title_tags, format_branch_name, sanitize_gcs_restricted, slugify
 
 
 class TestCreateWorktree(unittest.TestCase):
@@ -88,6 +88,29 @@ class TestCreateWorktree(unittest.TestCase):
         branch = format_branch_name(123, long_title, prefix="feat", max_length=62)
         self.assertLess(len(branch), 63)
         self.assertFalse(branch.endswith("-"))
+
+    def test_gcs_restricted_google_variants_sanitized(self):
+        self.assertEqual(
+            format_branch_name(107, "feat: Social Login with Google", prefix="feat"),
+            "feat/107-social-login-with-gl",
+        )
+        self.assertEqual(
+            format_branch_name(107, "Google", prefix="feat"),
+            "feat/107-gl",
+        )
+        for variant in ("Google", "g00gle", "GOOG", "goog1e", "go0gl3", "gooogle"):
+            branch = format_branch_name(123, f"Add {variant} Integration", prefix="feat")
+            self.assertEqual(branch, "feat/123-add-gl-integration")
+            self.assertNotIn("goog", branch)
+            self.assertNotIn("google", branch)
+            self.assertFalse(branch.endswith("-"))
+
+        self.assertEqual(sanitize_gcs_restricted("social-login-with-google"), "social-login-with-gl")
+
+    def test_gcs_restricted_prefix_rejected(self):
+        for bad_prefix in ("google", "goog", "g00gle"):
+            with self.assertRaises(ValueError):
+                format_branch_name(107, "Social Login", prefix=bad_prefix)
 
 
 if __name__ == "__main__":

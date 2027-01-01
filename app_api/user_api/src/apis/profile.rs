@@ -1,6 +1,6 @@
 //! Reading and updating a user, and their listings and bookings.
 
-use super::{UserResponse, field_error, map_user_to_response};
+use super::{UserResponse, field_error, locale_field, map_user_to_response};
 use actix_web::{HttpRequest, Responder, web};
 use api_core::error::ApiError;
 use api_core::models::{
@@ -44,13 +44,14 @@ pub(super) async fn update_user(
         .map(common::slug::user_slug)
         .transpose()
         .map_err(|msg| field_error("slug", msg))?;
+    let preferred_locale = locale_field(req_data.preferred_locale.as_deref())?;
 
     let id = path.into_inner();
 
     let target_user = db_core::user::get_user_by_id(pool.get_ref(), id)
         .await
         .map_err(ApiError::Database)?;
-    reject_admin_lockout(&target_user.roles, &req_data)?;
+    reject_admin_lockout(pool.get_ref(), id, &target_user.roles, &req_data).await?;
 
     let password_hash = hash_new_password(req_data.password.as_deref()).await?;
 
@@ -77,6 +78,7 @@ pub(super) async fn update_user(
         attributes: req_data.attributes.clone(),
         roles,
         default_currency: req_data.default_currency.clone(),
+        preferred_locale,
         slug,
     };
 
@@ -102,9 +104,11 @@ fn parse_roles(roles: &[String]) -> Vec<UserRole> {
         .collect()
 }
 
-/// An admin may not be demoted, deactivated or unverified through this
-/// endpoint, so the system can never lose its last way in.
-fn reject_admin_lockout(
+/// The last remaining active, verified admin may not be demoted, deactivated,
+/// or unverified through this endpoint, so the system can never lose its last way in.
+async fn reject_admin_lockout(
+    pool: &PgPool,
+    target_user_id: Uuid,
     target_roles: &[UserRole],
     req_data: &UpdateUserRequest,
 ) -> Result<(), ApiError> {
@@ -119,9 +123,14 @@ fn reject_admin_lockout(
     let is_unverifying = req_data.is_verified == Some(false);
 
     if is_demoting_admin || is_deactivating || is_unverifying {
-        return Err(ApiError::Forbidden(
-            "Cannot modify roles or active status of the system admin".to_string(),
-        ));
+        let other_admins = db_core::user::count_other_active_admins(pool, target_user_id)
+            .await
+            .map_err(ApiError::Database)?;
+        if other_admins == 0 {
+            return Err(ApiError::Forbidden(
+                "Cannot demote, deactivate, or unverify the last active admin".to_string(),
+            ));
+        }
     }
     Ok(())
 }

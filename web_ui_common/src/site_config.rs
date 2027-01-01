@@ -166,15 +166,29 @@ pub async fn site_metadata(cx: &Cx) -> topcoat::Result<Metadata> {
         Some(handle) => twitter.site(handle.to_string()),
         None => twitter,
     };
+    let (title, description) = default_title_and_description(crate::l10n::active_or_en(cx));
     let metadata = Metadata::new()
-        .title(page_title(DEFAULT_PAGE_TITLE))
-        .description(SITE_DESCRIPTION)
+        .title(page_title(&title))
+        .description(description)
         .open_graph(OpenGraph::new().site_name(SITE_NAME))
         .twitter(twitter);
     Ok(match try_base_url(cx) {
         Some(base) => metadata.canonical(base.join(uri(cx).path())),
         None => metadata,
     })
+}
+
+/// The site-wide default title (without the site name) and description in
+/// `locale` (spec 108 FR-16). English is [`DEFAULT_PAGE_TITLE`] and
+/// [`SITE_DESCRIPTION`]. Resolved in `locale` directly, so a context with no
+/// locale (the admin portal, error pages) still gets text, not keys.
+pub fn default_title_and_description(locale: common::locale::SupportedLocale) -> (String, String) {
+    use crate::l10n::{strip_isolation, t, to_topcoat};
+    let locale = to_topcoat(locale);
+    (
+        strip_isolation(&t!(site_default_title).resolve_in(&locale)),
+        strip_isolation(&t!(site_description).resolve_in(&locale)),
+    )
 }
 
 /// The default Open Graph image (a bundled asset), registered on the router

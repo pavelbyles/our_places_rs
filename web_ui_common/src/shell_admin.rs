@@ -131,6 +131,13 @@ pub async fn admin_chrome(
                                     </span>
                                 }
                             </a>
+                            <a
+                                id="admin-sidebar-message-templates-link"
+                                href="/admin/message-templates"
+                                class=(NAV_LINK)
+                            >
+                                "Message templates"
+                            </a>
                             <a href="/admin/payouts" class=(NAV_LINK)>"Payouts"</a>
                             <a href="/admin/promo-codes" class=(NAV_LINK)>"Promo codes"</a>
                             <a href="/admin/exchange-rates" class=(NAV_LINK)>
@@ -219,6 +226,13 @@ pub async fn admin_chrome(
                                             </span>
                                         }
                                     </a>
+                                    <a
+                                        id="admin-mobile-message-templates-link"
+                                        href="/admin/message-templates"
+                                        class=(NAV_LINK)
+                                    >
+                                        "Message templates"
+                                    </a>
                                     <a href="/admin/payouts" class=(NAV_LINK)>"Payouts"</a>
                                     <a href="/admin/promo-codes" class=(NAV_LINK)>
                                         "Promo codes"
@@ -241,6 +255,13 @@ pub async fn admin_chrome(
                                     (user.email)
                                 </p>
                             </div>
+                            <a
+                                id="admin-top-account-link"
+                                href="/account"
+                                class="inline-flex h-10 shrink-0 items-center whitespace-nowrap rounded-full border border-border px-3 text-xs no-underline hover:bg-muted sm:px-4 sm:text-sm"
+                            >
+                                "Account"
+                            </a>
                             <form method="post" action="/logout" class="shrink-0">
                                 <button
                                     type="submit"

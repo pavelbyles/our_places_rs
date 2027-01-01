@@ -94,12 +94,24 @@ async fn feed(pool: &PgPool, s: &TestServer, listing: Uuid, path: &str) -> Uuid 
 }
 
 fn config(url: String, concurrency: u16, deadline: Duration) -> JobConfig {
+    let connect_options =
+        match <db_core::connection::PgConnectOptions as std::str::FromStr>::from_str(&url) {
+            Ok(opts) => opts,
+            Err(e) => panic!("invalid test DB URL: {e}"),
+        };
     JobConfig {
-        database_url: url,
+        connect_options,
         concurrency,
         deadline,
         admin_base_url: "https://admin.test".into(),
     }
+}
+
+#[test]
+fn job_pool_max_connections_adds_two_and_clamps_zero_concurrency() {
+    assert_eq!(crate::run::job_pool_max_connections(0), 3);
+    assert_eq!(crate::run::job_pool_max_connections(1), 3);
+    assert_eq!(crate::run::job_pool_max_connections(8), 10);
 }
 
 #[tokio::test(flavor = "multi_thread")]

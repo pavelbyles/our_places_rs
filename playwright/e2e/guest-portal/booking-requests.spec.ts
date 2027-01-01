@@ -111,7 +111,7 @@ test.describe('Guest Portal - Enquiries and requests to book (#105)', () => {
     const host = await hostPage(browser, villa.host);
     await host.goto(`/admin/enquiries/${enquiryId}`);
     await host.locator('#admin-message-text').fill('Yes, all year round.');
-    await host.locator('#admin-message-text').press('Enter');
+    await host.locator('#admin-message-text').press('Control+Enter');
     await expect(host.locator('#admin-messages-list')).toContainText('Yes, all year round.');
     await host.context().close();
 

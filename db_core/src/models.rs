@@ -67,6 +67,9 @@ pub struct User {
     pub roles: Vec<UserRole>,
     /// Preferred currency code.
     pub default_currency: String,
+    /// Preferred guest-portal language (`common::locale::SupportedLocale`
+    /// code), or `None` until one is saved.
+    pub preferred_locale: Option<String>,
     /// When this was soft-deleted, if it was.
     pub deleted_at: Option<DateTime<Utc>>,
     /// Unique public handle, e.g. `jane-brown` (see `common::slug`).
@@ -136,6 +139,8 @@ pub struct NewUser {
     pub roles: Option<Vec<UserRole>>,
     /// Preferred currency code.
     pub default_currency: String,
+    /// Preferred guest-portal language code, if known at sign-up.
+    pub preferred_locale: Option<String>,
 }
 
 pub use common::models::{NewBookerProfile, NewHostProfile};
@@ -167,6 +172,8 @@ pub struct UpdatedUser {
     pub roles: Option<Vec<UserRole>>,
     /// Updated preferred currency code.
     pub default_currency: Option<String>,
+    /// Updated preferred guest-portal language code.
+    pub preferred_locale: Option<String>,
     /// New slug, already cleaned up with `common::slug::user_slug`.
     pub slug: Option<String>,
 }
@@ -251,6 +258,16 @@ pub struct Booking {
     pub promo_stay_discount: Decimal,
     /// Promo discount taken from the cleaning fee.
     pub promo_cleaning_discount: Decimal,
+    /// Early-bird rule applied to this booking, if any (#146).
+    pub early_bird_rule_id: Option<Uuid>,
+    /// Immutable copy of the early-bird rule's terms.
+    pub early_bird_terms: Option<Json<common::early_bird::EarlyBirdTerms>>,
+    /// Early-bird discount taken from the stay, after weekly or monthly.
+    pub early_bird_discount: Decimal,
+    /// Pre-tax subtotal of snapshotted add-on services in `currency`.
+    pub addons_subtotal: Decimal,
+    /// Pre-tax subtotal of taxable add-on services in `currency`.
+    pub taxable_addons_subtotal: Decimal,
 
     /// Creation timestamp.
     pub created_at: DateTime<Utc>,
@@ -259,10 +276,12 @@ pub struct Booking {
 }
 
 impl Booking {
-    /// Net accommodation price after weekly or monthly discounts and any promo.
+    /// Net accommodation price after weekly or monthly discounts, any early
+    /// bird and any promo.
     pub fn accommodation_net(&self) -> Decimal {
         self.sub_total_price
             - self.discount_value.unwrap_or(Decimal::ZERO)
+            - self.early_bird_discount
             - self.promo_stay_discount
     }
 
@@ -362,6 +381,38 @@ pub struct NewBooking {
     /// The promo code this booking redeems, if any.
     #[serde(default)]
     pub promo: Option<NewBookingPromo>,
+    /// The early-bird terms applied, if any. The rule id is `terms.rule_id`.
+    #[serde(default)]
+    pub early_bird_terms: Option<common::early_bird::EarlyBirdTerms>,
+    /// The early-bird discount taken from the stay.
+    #[serde(default)]
+    pub early_bird_discount: Decimal,
+    /// What the stay was matched on, so the hold can re-run the match under
+    /// the listing lock (spec D11). `None` skips the check: a request's
+    /// accepted price is honoured as it is (D1).
+    #[serde(skip)]
+    pub early_bird_check: Option<EarlyBirdCheck>,
+    /// Pre-tax subtotal of add-on services in `currency`.
+    #[serde(default)]
+    pub addons_subtotal: Decimal,
+    /// Pre-tax subtotal of taxable add-on services in `currency`.
+    #[serde(default)]
+    pub taxable_addons_subtotal: Decimal,
+    /// Pre-calculated add-on lines (used for request-to-book offer conversion or pre-priced holds).
+    #[serde(default)]
+    pub addons: Vec<common::addon::AddonLineCalculation>,
+    /// Guest-selected add-on inputs to re-validate and price under the listing lock.
+    #[serde(default)]
+    pub selected_addons: Vec<common::addon::SelectedAddonInput>,
+}
+
+/// The inputs an instant hold's early-bird match was made on (#146 D11).
+#[derive(Debug, Clone)]
+pub struct EarlyBirdCheck {
+    /// The Jamaica date the stay was priced as booked on.
+    pub booked_on: chrono::NaiveDate,
+    /// The nights, subtotal and post-length-discount amount that were priced.
+    pub stay: common::early_bird::EarlyBirdStay,
 }
 
 /// A promo code being redeemed by a new booking.
@@ -425,6 +476,26 @@ pub struct UpdatedBooking {
     pub promo_cleaning_discount: Option<Decimal>,
     /// Removes the promo and frees its use, because the new stay doesn't qualify.
     pub clear_promo: bool,
+    /// Early-bird terms after repricing. Written outright, with
+    /// `early_bird_discount`, when `replace_discounts` is true: `None` clears
+    /// them. Ignored otherwise.
+    pub early_bird_terms: Option<common::early_bird::EarlyBirdTerms>,
+    /// Early-bird discount after repricing; see `early_bird_terms`.
+    pub early_bird_discount: Decimal,
+    /// The saved early-bird terms a same-dates repricing re-applied, read
+    /// before the booking lock. The update re-reads them under the lock and
+    /// refuses with `PriceChanged` if they differ (#146). `None` skips it.
+    #[serde(skip)]
+    pub expected_early_bird: Option<ExpectedEarlyBird>,
+    /// When true, a transition to `Cancelled` is host-initiated (100% refund, zero retained payout).
+    pub host_cancellation: bool,
+}
+
+/// The early-bird terms a repricing assumed the booking still has (#146).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExpectedEarlyBird {
+    /// The saved terms, or `None` when the booking had none.
+    pub terms: Option<common::early_bird::EarlyBirdTerms>,
 }
 
 /// Immutable audit log entry capturing booking status transitions.
@@ -471,6 +542,16 @@ pub struct BookingHistory {
     pub metadata: Json<BookingMetadata>,
     /// Smart door access code.
     pub door_access_code: Option<String>,
+    /// Snapshotted booking add-on rows at the time of this transition.
+    pub addons_snapshot: Json<Vec<common::addon::BookingAddonSnapshot>>,
+    /// Pre-tax add-on services subtotal at the time of this transition.
+    pub addons_subtotal: Decimal,
+    /// Early-bird rule applied at the time of this transition.
+    pub early_bird_rule_id: Option<Uuid>,
+    /// Early-bird terms at the time of this transition.
+    pub early_bird_terms: Option<Json<common::early_bird::EarlyBirdTerms>>,
+    /// Early-bird discount at the time of this transition.
+    pub early_bird_discount: Decimal,
 
     /// User who performed the change.
     pub changed_by_id: Option<Uuid>,
@@ -587,6 +668,10 @@ pub struct NewTaxDocument {
     pub promo_code: Option<String>,
     /// The whole promo discount. Already reflected in the net amounts.
     pub promo_discount: Decimal,
+    /// The early-bird percentage, when the stay had one (#146).
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount. Already reflected in the net amounts.
+    pub early_bird_discount: Decimal,
 }
 
 /// Row entity representation of a compliance tax document in PostgreSQL.
@@ -668,6 +753,10 @@ pub struct TaxDocumentRow {
     pub promo_code: Option<String>,
     /// The whole promo discount. Already reflected in the net amounts.
     pub promo_discount: Decimal,
+    /// The early-bird percentage, when the stay had one (#146).
+    pub early_bird_percent: Option<Decimal>,
+    /// The early-bird discount. Already reflected in the net amounts.
+    pub early_bird_discount: Decimal,
     /// When this was created.
     pub created_at: DateTime<Utc>,
 }
@@ -676,6 +765,12 @@ impl From<TaxDocumentRow> for common::tax_document::TaxDocumentResponse {
     fn from(r: TaxDocumentRow) -> Self {
         let line_items: Vec<common::tax_document::InvoiceLineItem> =
             serde_json::from_value(r.line_items).unwrap_or_default();
+        let addons_subtotal = line_items
+            .iter()
+            .filter(|item| item.kind == common::tax_document::InvoiceLineKind::Addon)
+            .fold(Decimal::ZERO, |acc, item| {
+                acc + (item.total_amount - item.tax_amount)
+            });
         Self {
             id: r.id,
             document_type: r.document_type,
@@ -715,6 +810,9 @@ impl From<TaxDocumentRow> for common::tax_document::TaxDocumentResponse {
             line_items,
             promo_code: r.promo_code,
             promo_discount: r.promo_discount,
+            early_bird_percent: r.early_bird_percent,
+            early_bird_discount: r.early_bird_discount,
+            addons_subtotal,
             created_at: r.created_at,
         }
     }
@@ -978,6 +1076,9 @@ pub struct UpdatedListing {
     /// Updated display name.
     #[validate(length(min = 1, message = "Name cannot be empty"))]
     pub name: Option<String>,
+
+    /// Updated URL slug. `None` leaves the existing slug unchanged.
+    pub slug: Option<String>,
 
     /// Updated longer description.
     #[validate(length(
@@ -1414,8 +1515,12 @@ pub struct DbPayoutLedgerEntry {
     pub net_payout_amount: Decimal,
     /// Part of the gross that is the cleaning fee, in this row's currency.
     pub cleaning_fee_amount: Decimal,
+    /// Part of the gross that is add-on services, in this row's currency.
+    pub addons_subtotal: Decimal,
     /// The promo discount the host funded, in this row's currency.
     pub promo_discount_amount: Decimal,
+    /// The early-bird discount the host funded, in this row's currency (#146).
+    pub early_bird_discount_amount: Decimal,
     /// The promo code the booking redeemed, if any.
     pub promo_code: Option<String>,
     /// Payout status.
@@ -1453,6 +1558,8 @@ impl From<DbPayoutLedgerEntry> for common::payout::PayoutLedgerEntry {
             net_payout_amount: e.net_payout_amount,
             cleaning_fee_amount: e.cleaning_fee_amount,
             promo_discount_amount: e.promo_discount_amount,
+            early_bird_discount_amount: e.early_bird_discount_amount,
+            addons_subtotal: e.addons_subtotal,
             promo_code: e.promo_code,
             status: e.status,
             gateway_reference: e.gateway_reference,
@@ -1534,8 +1641,9 @@ pub struct EmailOutbox {
 }
 
 pub use common::models::{
-    ChangeInitiatorRole, ChangeSettlementStatus, ReservationChangePricingSnapshot,
-    ReservationChangeRequestResponse, ReservationChangeStatus,
+    ChangeInitiatorRole, ChangeSettlementStatus, QuoteReservationChangeRequest,
+    ReservationChangeAddonDelta, ReservationChangeAddonQuoteInput,
+    ReservationChangePricingSnapshot, ReservationChangeRequestResponse, ReservationChangeStatus,
 };
 
 /// Parameters required to insert a new `reservation_change_request` row into PostgreSQL.
@@ -1585,6 +1693,10 @@ pub struct NewReservationChangeRequest {
     pub host_payout_delta: Decimal,
     /// Full pricing snapshot for atomic booking, receipt, and payout updates.
     pub pricing_snapshot: ReservationChangePricingSnapshot,
+    /// Add-on delta operations attached to this change request.
+    pub addons_delta: Vec<ReservationChangeAddonDelta>,
+    /// Whether this request requires a host quote (`pending_host_quote` initial status).
+    pub requires_host_quote: bool,
     /// Initial payment settlement status (`not_required`, `pending_charge`, or `pending_refund`).
     pub settlement_status: ChangeSettlementStatus,
     /// Optional initiator reason note.
@@ -1644,6 +1756,12 @@ pub struct ReservationChangeRequestRow {
     pub host_payout_delta: Decimal,
     /// JSONB pricing calculation snapshot.
     pub pricing_snapshot: Json<ReservationChangePricingSnapshot>,
+    /// JSONB add-on delta operations.
+    pub addons_delta: Json<Vec<ReservationChangeAddonDelta>>,
+    /// Whether this request requires a host quote (`quote_on_request` add-ons).
+    pub requires_host_quote: bool,
+    /// Expiration timestamp for a host quote awaiting guest acceptance.
+    pub quote_expires_at: Option<DateTime<Utc>>,
     /// Payment settlement status.
     pub settlement_status: ChangeSettlementStatus,
     /// Payment gateway reference string if settled.
@@ -1691,6 +1809,9 @@ impl From<ReservationChangeRequestRow> for ReservationChangeRequestResponse {
             proposed_net_payout: r.proposed_net_payout,
             host_payout_delta: r.host_payout_delta,
             pricing_snapshot: r.pricing_snapshot.0,
+            addons_delta: r.addons_delta.0,
+            requires_host_quote: r.requires_host_quote,
+            quote_expires_at: r.quote_expires_at,
             settlement_status: r.settlement_status,
             gateway_reference: r.gateway_reference,
             reason: r.reason,
@@ -1801,6 +1922,8 @@ pub struct DbBookingRequest {
     pub decline_note: Option<String>,
     /// The booking it became, once converted.
     pub booking_id: Option<Uuid>,
+    /// Requested add-on services snapshotted at submission and host-quote time.
+    pub requested_addons: Json<Vec<common::booking_request::RequestedAddonSnapshot>>,
     /// When it was submitted.
     pub created_at: DateTime<Utc>,
     /// Last change.
@@ -1811,12 +1934,18 @@ impl DbBookingRequest {
     /// The `pending` booking this request becomes when the guest takes up the
     /// offer, priced exactly as `snapshot` (the request's own, or its current
     /// quote's).
+    ///
+    /// The early bird is copied as frozen: callers check it first with
+    /// `StayPriceSnapshot::checked_early_bird`.
     pub fn to_new_booking(
         &self,
         snapshot: &common::booking_request::StayPriceSnapshot,
         confirmation_code: String,
     ) -> NewBooking {
         NewBooking {
+            early_bird_check: None,
+            early_bird_terms: snapshot.early_bird.clone(),
+            early_bird_discount: snapshot.early_bird_discount,
             confirmation_code,
             guest_id: self.guest_id,
             listing_id: self.listing_id,
@@ -1845,6 +1974,10 @@ impl DbBookingRequest {
                 stay_discount: p.stay_discount,
                 cleaning_discount: p.cleaning_discount,
             }),
+            addons_subtotal: snapshot.addons_subtotal,
+            taxable_addons_subtotal: snapshot.taxable_addons_subtotal,
+            addons: snapshot.addons.clone(),
+            selected_addons: Vec::new(),
         }
     }
 }
@@ -1880,6 +2013,9 @@ mod tests {
     #[test]
     fn test_booking_accommodation_net_with_and_without_discount() {
         let mut booking = Booking {
+            early_bird_rule_id: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             id: Uuid::new_v4(),
             confirmation_code: "ABCDEF12".to_string(),
             guest_id: Uuid::new_v4(),
@@ -1908,6 +2044,8 @@ mod tests {
             promo_terms: None,
             promo_stay_discount: Decimal::ZERO,
             promo_cleaning_discount: Decimal::ZERO,
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
@@ -1954,6 +2092,8 @@ mod request_model_tests {
 
     fn snapshot() -> StayPriceSnapshot {
         StayPriceSnapshot {
+            early_bird: None,
+            early_bird_discount: Decimal::ZERO,
             currency: "EUR".to_string(),
             exchange_rate: dec!(0.920000),
             daily_rate: dec!(92.86),
@@ -1989,6 +2129,9 @@ mod request_model_tests {
                 stay_discount: dec!(63.00),
                 cleaning_discount: dec!(0),
             }),
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
+            addons: vec![],
         }
     }
 
@@ -2020,6 +2163,7 @@ mod request_model_tests {
             decline_reason: None,
             decline_note: None,
             booking_id: None,
+            requested_addons: Json(Vec::new()),
             created_at: now,
             updated_at: now,
         }

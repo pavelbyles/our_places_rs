@@ -19,8 +19,8 @@ variable "db_disk_autoresize" {
 }
 
 variable "db_disk_type" {
-  type = string
-  description = "SSD or HDD" 
+  type        = string
+  description = "SSD or HDD"
 }
 
 variable "db_backup_time" {
@@ -32,7 +32,7 @@ variable "db_backup_location" {
 }
 
 variable "db_password" {
-  type = string
+  type      = string
   sensitive = true
 }
 

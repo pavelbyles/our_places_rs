@@ -29,7 +29,7 @@ test.describe('Guest Portal - Theme', () => {
   test('renders the theme on the server and cycles light, dim, dark', NEW_ONLY, async ({ page, context }) => {
     await context.addCookies([{ name: 'op_theme', value: 'light', url: 'http://localhost:3010' }]);
     const res = await page.goto('/');
-    expect(await res?.text()).toMatch(/<html lang="en" class="">/);
+    expect(await res?.text()).toMatch(/<html lang="en" dir="ltr" class="">/);
 
     const toggle = page.locator('[data-theme-cycle]').first();
     await expect(toggle).toHaveAttribute('aria-label', 'Switch to dim theme');
@@ -37,7 +37,7 @@ test.describe('Guest Portal - Theme', () => {
     await expect(page.locator('html')).toHaveClass('dim');
 
     const reload = await page.reload();
-    expect(await reload?.text()).toContain('<html lang="en" class="dim">');
+    expect(await reload?.text()).toContain('<html lang="en" dir="ltr" class="dim">');
     await page.locator('[data-theme-cycle]').first().click();
     await page.reload();
     expect(await htmlClass(page)).toBe('dark');
@@ -51,7 +51,7 @@ test.describe('Guest Portal - Theme', () => {
       ]);
       const page = await context.newPage();
       const res = await page.request.get('http://localhost:3010/');
-      expect(await res.text(), `local ${hour}:00`).toContain(`<html lang="en" class="${expected}">`);
+      expect(await res.text(), `local ${hour}:00`).toContain(`<html lang="en" dir="ltr" class="${expected}">`);
       await context.close();
     }
   });
@@ -61,7 +61,7 @@ test.describe('Guest Portal - Theme', () => {
     const page = await context.newPage();
     const jamaicaHour = (new Date().getUTCHours() + 24 - 5) % 24;
     const res = await page.goto('http://localhost:3010/');
-    expect(await res?.text()).toContain(`<html lang="en" class="${defaultClass(jamaicaHour)}">`);
+    expect(await res?.text()).toContain(`<html lang="en" dir="ltr" class="${defaultClass(jamaicaHour)}">`);
     const cookies = await context.cookies();
     expect(cookies.find((c) => c.name === 'op_tz_offset')?.value).toBe('540');
     await context.close();

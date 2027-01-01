@@ -3,6 +3,8 @@
 
 /// Hashed single-use account action tokens for staff invites and password resets.
 pub mod action_token;
+/// Add-on catalogue, listing add-on, and booking add-on repository.
+pub mod addon;
 /// Booking domain entities and operations.
 pub mod booking;
 /// Guest-to-host booking messaging operations.
@@ -19,6 +21,12 @@ pub mod conversation;
 mod conversation_tests;
 /// Currency exchange rates and conversions.
 pub mod currency;
+/// Early-bird discount rules per listing (#146).
+pub mod early_bird;
+#[cfg(test)]
+mod early_bird_migration_tests;
+#[cfg(test)]
+mod early_bird_tests;
 /// Transactional email outbox storage and lifecycle management.
 pub mod email_outbox;
 /// Unified database error types.
@@ -27,6 +35,8 @@ pub mod error;
 pub mod exchange_rate;
 /// Listing and property management models and queries.
 pub mod listing;
+/// Per-host pre-arrival message template persistence.
+pub mod message_template;
 /// Core database entity models and DTOs.
 pub mod models;
 /// Transactional notification logs and candidate retrieval.
@@ -57,18 +67,20 @@ mod turnover_migration_tests;
 mod turnover_tests;
 /// User account and profile operations.
 pub mod user;
+/// External OAuth / OIDC identity links (`user_identities`).
+pub mod user_identity;
+#[cfg(test)]
+mod user_identity_tests;
 
 pub use sqlx::PgPool;
 use tracing::info;
 
-/// Applies pending migrations, and stops the service if they fail.
-pub async fn run_migrations(pool: &PgPool) {
+/// Applies pending migrations, returning any migration error to the caller.
+pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     info!("Running database migrations");
-    sqlx::migrate!("./migrations")
-        .run(pool)
-        .await
-        .expect("Failed to run migrations");
+    sqlx::migrate!("./migrations").run(pool).await?;
     info!("Database migrations complete");
+    Ok(())
 }
 
 /// Env var holding the test database URL (tests only).

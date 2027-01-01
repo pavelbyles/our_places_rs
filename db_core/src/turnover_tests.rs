@@ -723,6 +723,9 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
     let b1 = crate::booking::create_booking(
         &pool,
         &NewBooking {
+            early_bird_check: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             confirmation_code: format!("HK{}", &Uuid::now_v7().simple().to_string()[24..32])
                 .to_uppercase(),
             guest_id: guest,
@@ -750,6 +753,10 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
             tax_rate: dec!(0.1500),
             exchange_rate: Decimal::ONE,
             promo: None,
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
+            addons: Vec::new(),
+            selected_addons: Vec::new(),
         },
         120,
     )
@@ -806,6 +813,8 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
 
     let extended_to = to1 + Duration::days(2);
     let snap = ReservationChangePricingSnapshot {
+        early_bird: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         daily_rate: dec!(200.00),
         total_days: 5,
         extra_guests: 0,
@@ -820,6 +829,9 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
         cleaning_net: dec!(50.00),
         promo_retained: false,
         promo_lost_reason: None,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
+        addons: Vec::new(),
         damage_deposit: dec!(100.00),
         platform_fee: dec!(50.00),
         tax_rate: dec!(0.1500),
@@ -855,6 +867,8 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
             proposed_net_payout: dec!(945.00),
             host_payout_delta: dec!(405.00),
             pricing_snapshot: snap,
+            addons_delta: Vec::new(),
+            requires_host_quote: false,
             settlement_status: ChangeSettlementStatus::Charged,
             reason: Some("Extend stay".to_string()),
             expires_at_date: from1,
@@ -892,6 +906,9 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
     let b2 = crate::booking::create_booking(
         &pool,
         &NewBooking {
+            early_bird_check: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             confirmation_code: format!("HK{}", &Uuid::now_v7().simple().to_string()[24..32])
                 .to_uppercase(),
             guest_id: guest,
@@ -919,6 +936,10 @@ async fn booking_update_and_reservation_change_reconcile_turnovers_atomically()
             tax_rate: dec!(0.1500),
             exchange_rate: Decimal::ONE,
             promo: None,
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
+            addons: Vec::new(),
+            selected_addons: Vec::new(),
         },
         120,
     )

@@ -19,9 +19,9 @@ function freeStay(): { checkIn: string; checkOut: string } {
   return { checkIn, checkOut: plusDays(checkIn, 5) };
 }
 
-// "USD $1,234.50" (card or breakdown) gives "USD 1234.50".
+// "US$1,234.50" (card or breakdown, English) gives "US$ 1234.50".
 const amountIn = (text: string) => {
-  const m = /([A-Z]{3}) [^\d-]*(-?[\d,]+\.\d{2})/.exec(text);
+  const m = /([A-Z]*\$)(-?[\d,]+\.\d{2})/.exec(text);
   return m ? `${m[1]} ${m[2].replaceAll(',', '')}` : '';
 };
 
@@ -99,15 +99,15 @@ test.describe('Guest Portal - Search by dates and guests', () => {
     await page.goto(`/listings?q=${encodeURIComponent(copy.name)}&${stay}`);
     await switchToJmd();
     await expect(page).toHaveURL(/q=/);
-    await expect(page.locator(`#listing-card-${copy.slug} [data-stay-total]`)).toContainText('JMD');
+    await expect(page.locator(`#listing-card-${copy.slug} [data-stay-total]`)).toContainText('J$');
 
     await page.goto(`/listings/${copy.slug}?${stay}`);
     await switchToJmd();
-    await expect(page.locator('#breakdown-total')).toContainText('JMD');
+    await expect(page.locator('#breakdown-total')).toContainText('J$');
 
     await page.goto(`/checkout/${copy.slug}?${stay}`);
     await switchToJmd();
-    await expect(page.locator('#breakdown-total')).toContainText('JMD');
+    await expect(page.locator('#breakdown-total')).toContainText('J$');
   });
 
   test('the booking gap applies to search and the calendar', async ({ page, request }) => {

@@ -58,8 +58,8 @@ test.describe('Admin Portal - Promo discounts on the ledger', () => {
 
     const exported = await page.request.get('/admin/payouts/export.csv');
     const csv = await exported.text();
-    expect(csv.split('\r\n')[0]).toContain('cleaning_fee,promo_code,promo_discount');
-    expect(csv).toContain(`"50.00","${code}","40.00"`);
+    expect(csv.split('\r\n')[0]).toContain('cleaning_fee,addons_subtotal,promo_code,promo_discount,early_bird_discount');
+    expect(csv).toContain(`"50.00","0.00","${code}","40.00","0.00"`);
   });
 });
 

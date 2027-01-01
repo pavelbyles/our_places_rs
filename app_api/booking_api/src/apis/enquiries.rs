@@ -5,7 +5,9 @@ use super::booking_requests::{
     PartyRole, QuoteStay, check_user_text, price_quote, request_response,
 };
 use super::request_notifications::{RequestEvent, Subject, notify};
-use super::stay_pricing::{StayRequest, check_guest_count, load_listing, price_stay, stay_today};
+use super::stay_pricing::{
+    EarlyBirdRequest, StayRequest, check_guest_count, load_listing, price_stay, stay_today,
+};
 use super::{caller, is_admin, not_found};
 use actix_web::{HttpRequest, HttpResponse, ResponseError, web};
 use api_core::auth::Claims;
@@ -73,6 +75,8 @@ async fn host_estimate(
             today: stay_today(),
             locked_rate: Some(Decimal::ONE),
             stay_override: None,
+            addons: &[],
+            early_bird: EarlyBirdRequest::Match,
         },
     )
     .await;

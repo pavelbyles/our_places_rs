@@ -34,7 +34,8 @@ High-performance, full-stack short-term property rental platform for luxury vill
 
 #### 🏖️ Guest Experience ([`web_ui_guest`](web_ui_guest))
 - **Luxury Villa Catalog & Search**: Browse curated Jamaican luxury villas and apartments with real-time HTMX filtering by destination, guest capacity, and amenities.
-- **Rich Property Detail Pages**: An editorial villa page with a full-width hero, sticky section nav, a highlights ribbon set by the host, room-by-room suites, grouped amenities, staff and paid add-ons, house policies, drive times to nearby places, and a full-size photo viewer with captions from host-set photo names.
+- **Rich Property Detail Pages**: An editorial villa page with a full-width hero, sticky section nav, a highlights ribbon set by the host, room-by-room suites with inline multi-photo browsing, grouped amenities, staff and paid add-ons, house policies, drive times to nearby places, and a full-size photo viewer (scoped per gallery or suite) with captions from host-set photo names.
+- **Add-on Services**: Browse host-configured add-ons (airport transfers, private chef, grocery stocking, excursions) in the listing's Concierge add-ons section, select fixed-price or quote-on-request add-ons at checkout, modify add-ons on existing bookings, and view itemized add-ons in cancellation previews and tax documents.
 - **Dynamic Pricing & Multi-Currency Quotes**: Instant rate computation supporting multiple guest checkout currencies (USD, JMD, EUR, GBP, CAD) with statutory tax breakdowns (Jamaican GCT 15%).
 - **Frictionless Checkout & Temporary Holds**: Reserve dates with a `pending` hold (2 hours by default, configurable per deploy), preventing dates from being taken during checkout.
 - **Shadow User Guest Checkouts**: Guests can book immediately without prior account registration; temporary shadow accounts can be promoted post-checkout without losing booking state.
@@ -42,14 +43,17 @@ High-performance, full-stack short-term property rental platform for luxury vill
 - **Two-Way Direct Messaging**: Built-in messaging thread between guest and host linked directly to specific reservation codes.
 - **Verified Stay Reviews**: Submit post-stay reviews, ratings, and feedback via secure, single-use, 15-day invitation tokens issued upon stay completion.
 - **Self-Service Account & Security**: Guest registration, login, profile management, email verification, password reset flows, and account deactivation.
+- **English, Spanish & French**: Every guest page is available under `/en`, `/es` and `/fr`, with dates, money (`US$`, `J$`), ratings and calendars formatted for the reader's language. Pick a language from the header switcher; signed-in guests have it saved to their profile and are offered it on any other-language page. Unprefixed links (emails, bookmarks) redirect to the guest's language. The admin portal stays English.
 
 #### 💼 Host & Administrator Experience ([`web_ui_admin`](web_ui_admin))
 - **Executive Operations Dashboard**: High-level KPI monitoring, real-time booking statistics, and operational health summaries.
 - **Property Catalog Management**: Create, edit, clone from existing templates, and manage villa listings, descriptions, and amenities.
-- **Listing Page Content**: Set each villa's highlights ribbon (3–6 items), amenity groups, suites (with a photo from the listing's uploads), staff & services, house policies, nearby places and guestbook quotes from the listing form; name each photo for alt text and viewer captions.
+- **Listing Page Content**: Set each villa's highlights ribbon (3–6 items), amenity groups, suites (with up to 10 ordered photos per suite from the listing's uploads), staff & services, house policies, nearby places and guestbook quotes from the listing form; reorder uploaded photos via drag-and-drop or move buttons, choose an independent primary card photo, and name each photo for alt text and viewer captions.
+- **Add-on Services & Catalogue**: Curate global add-on service types with inherited taxability (`/admin/addon-catalogue`), enable catalogue or custom add-ons per listing with flexible pricing units (`per_stay`, `per_night`, `per_person`, `per_person_per_night`, `per_trip`, `quote_on_request`), and quote `quote_on_request` lines directly on booking and change requests.
 - **Seasonal Rates & Price Overrides**: Configure custom seasonal pricing rules, holiday surcharges, and promotional rate adjustments with automated priority resolution.
 - **Centralized Reservation Pipeline**: Inspect all bookings across properties, filter by reservation status (`pending_payment`, `confirmed`, `completed`, `cancelled`), and process modifications.
 - **Host Direct Messaging Center**: Unified messaging portal to manage guest communications, view booking context, and respond to inquiries with unread indicators.
+- **Pre-arrival Message Templates**: Save up to 50 reusable messages (check-in steps, gate codes, directions, Wi-Fi) at `/admin/message-templates`, then insert one into any booking, request or enquiry reply. Placeholders such as `{{guest_name}}` and `{{confirmation_code}}` fill in from the thread, and nothing is sent until you press Send (or Ctrl/Cmd+Enter).
 - **Host Financial Earnings & Payout Ledger**: Track gross booking earnings, platform commissions, statutory tax withholdings, currency conversions, and net payout amounts with downloadable CSV financial reports.
 - **User & Role Administration**: Directory to view users, register accounts, manage roles (guests, hosts, administrators), and revoke active sessions.
 - **Exchange Rate Management**: Monitor and synchronize foreign currency conversion rates against base listing prices.
@@ -123,6 +127,7 @@ flowchart TD
 ## 🏛️ Architecture Documentation
 
 * **System Architecture**: See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for monorepo crate taxonomies, database locking, and tri-currency pricing flows.
+* **Deployment Architecture**: See [`docs/DEPLOYMENT_ARCHITECTURE.md`](docs/DEPLOYMENT_ARCHITECTURE.md) for CI/CD & Terraform pipelines, GCP runtime/VPC topology, and the GitHub Actions vs. Secret Manager configuration boundary.
 * **Agent Rules & Invariants**: See [`.agents/AGENTS.md`](.agents/AGENTS.md) for hard monorepo rules, performance budgets (<300ms), and token efficiency directives.
 * **Environment & Deployment Config**: See [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md) for every environment variable per service and the GitHub Actions variables and secrets the deploy workflow needs.
 
@@ -228,6 +233,10 @@ Core reservation state machine, availability locking, and guest messaging:
 | `GET` | `/api/v1/bookings/{id}/messages` | Retrieve message history for a booking |
 | `POST` | `/api/v1/bookings/{id}/messages` | Send a new message on a booking thread |
 | `PATCH` | `/api/v1/bookings/{id}/messages/read` | Mark booking messages as read |
+| `GET` | `/api/v1/message-templates` | List the caller's message templates (admins may add `?listing_id=` to include that listing host's templates) |
+| `POST` | `/api/v1/message-templates` | Create a message template (hosts and admins, at most 50 each) |
+| `PUT` | `/api/v1/message-templates/{id}` | Update one of the caller's message templates |
+| `DELETE` | `/api/v1/message-templates/{id}` | Delete one of the caller's message templates |
 
 ---
 
@@ -245,12 +254,20 @@ Property catalog management, GCS V4 signed upload URLs, seasonal pricing rules, 
 | `PATCH` | `/api/v1/listings/{id}` | Update listing details, amenities, or configuration |
 | `DELETE` | `/api/v1/listings/{id}` | Delete a listing record |
 | `POST` | `/api/v1/listings/{id}/images/presign` | Generate Google Cloud Storage (GCS) V4 Signed URLs for direct client uploads |
+| `PUT` | `/api/v1/listings/{id}/images/order` | Reorder processed listing photos (`display_order`) without changing `is_primary` |
+| `PUT` | `/api/v1/listings/{id}/images/{image_id}/primary` | Designate a processed photo as the listing's primary card image |
 | `PATCH` | `/api/v1/listings/{id}/images/{image_id}` | Rename a photo (≤ 80 characters; empty clears the name) |
 | `GET` | `/api/v1/listings/{id}/reviews` | Fetch paginated guest reviews and ratings for a listing |
 | `GET` | `/api/v1/listings/{id}/price-overrides` | List seasonal and custom date-range price override rules |
 | `POST` | `/api/v1/listings/{id}/price-overrides` | Create a seasonal or promotional price override rule |
 | `PUT` | `/api/v1/listings/{id}/price-overrides/{override_id}` | Update an existing price override rule |
 | `DELETE` | `/api/v1/listings/{id}/price-overrides/{override_id}` | Delete a price override rule |
+| `GET` | `/api/v1/addon-catalogue` | List global add-on service catalogue entries (host/admin) |
+| `POST` | `/api/v1/admin/addon-catalogue` | Create a global add-on service catalogue entry (admin) |
+| `PATCH` | `/api/v1/admin/addon-catalogue/{id}` | Update or toggle a global add-on service catalogue entry (admin) |
+| `GET` | `/api/v1/listings/{id}/addons` | List active add-on services configured on a listing (`include_inactive=true` for owner/admin) |
+| `POST` | `/api/v1/listings/{id}/addons` | Enable a catalogue add-on or create a custom listing add-on (owner/admin) |
+| `PATCH` | `/api/v1/listings/{id}/addons/{addon_id}` | Update or toggle a listing add-on service (owner/admin) |
 | `GET` | `/api/v1/reviews/token/{token}` | Validate a review invitation token and fetch booking details |
 | `POST` | `/api/v1/reviews/token/{token}` | Submit a verified guest review and ratings |
 | `GET` | `/api/v1/reviews/booking/{booking_id}/token` | Fetch or generate a review invitation token for a completed stay |
@@ -272,7 +289,7 @@ Identity management, JWT authentication, user lifecycle, and session tracking:
 | `GET` | `/api/v1/users` | List all registered users with pagination and filtering |
 | `POST` | `/api/v1/users` | Register a new user account |
 | `GET` | `/api/v1/users/user/{email}` | Retrieve user profile by email address |
-| `PATCH` | `/api/v1/users/user/{id}` | Update user profile information |
+| `PATCH` | `/api/v1/users/user/{id}` | Update user profile information, including `preferred_locale` (`en`, `es` or `fr`) |
 | `DELETE` | `/api/v1/users/user/{id}` | Soft-delete a user account |
 | `POST` | `/api/v1/users/user/{id}/restore` | Restore a soft-deleted user account |
 | `DELETE` | `/api/v1/users/user/{id}/hard` | Permanently purge a user record from the database |
@@ -340,8 +357,10 @@ Administrative Topcoat SSR & HTMX portal (default port `3012`). Short aliases (`
 | `GET`, `POST` | `/login`, `/register`, `/verify`, `/verify/resend`, `/logout` | Page | Sign in, host sign-up, verification, sign out |
 | `GET`, `POST` | `/admin/listings`, `/admin/listings/new`, `/admin/listings/clone/{slug}` | Page | Listing table, create and clone |
 | `GET`, `POST` | `/admin/listings/{id}`, `/admin/listings/{id}/edit` | Page | Listing detail and edit |
-| `POST` | `/admin/listings/{id}/images/presign`, `/admin/listings/{id}/images/remove`, `/admin/listings/{id}/images/name` | HTMX | Photo upload (signed URL, browser PUT to Cloud Storage), removal and naming |
+| `POST` | `/admin/listings/{id}/images/presign`, `.../remove`, `.../name`, `.../order`, `.../primary`, `.../move` | HTMX | Photo upload (signed URL, browser PUT to Cloud Storage), removal, naming, drag-and-drop/button reordering, and primary selection |
 | `GET`, `POST` | `/admin/listings/{id}/pricing[/add,/remove]` | Page | Seasonal rates and price overrides |
+| `GET`, `POST` | `/admin/addon-catalogue` | Page / HTMX | Global add-on service catalogue management (admin only) |
+| `GET`, `POST` | `/admin/listings/{id}/addons` | Page / HTMX | Listing add-on services configuration (also embedded on `/edit`) |
 | `GET` | `/admin/bookings`, `/admin/bookings/export.csv` | Page | Bookings pipeline and CSV export |
 | `GET` | `/admin/bookings/{id}`, `/admin/bookings/{id}/cancellation-quote`, `/admin/bookings/{id}/documents/{number}` | HTMX / Page | Booking detail dialog, refund quote, tax documents |
 | `POST` | `/admin/bookings/{id}/status`, `/admin/bookings/{id}/door-code` | HTMX | Status changes and door codes |

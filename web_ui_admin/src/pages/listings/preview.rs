@@ -5,6 +5,7 @@
 use chrono::{Months, NaiveDate, Utc};
 use common::availability::jamaica_today as jamaica_date;
 use common::models::ReviewResponse;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use topcoat::{
     Result,
@@ -103,7 +104,7 @@ async fn preview_quote(
             .preview_listing_quote(listing_id, check_in, check_out, guests, &jwt)
             .await
             .map(|resp| breakdown(&resp))
-            .map_err(|e| NoQuote::from_error(&e, &listing_id)),
+            .map_err(|e| NoQuote::from_error(cx, &e, &listing_id)),
     )
 }
 
@@ -130,6 +131,7 @@ pub async fn listing_preview_page(cx: &Cx) -> Result<impl View> {
     };
     let default_guests = q.guests.unwrap_or(1).max(1);
     let quote_url = format!("/admin/listings/{listing_id}/preview/quote");
+    let addon_currency = details.listing.base_currency.clone();
     let back_href = format!("/admin/listings/{listing_id}");
     let pill_label = if is_active {
         "Preview · Active"
@@ -171,6 +173,8 @@ pub async fn listing_preview_page(cx: &Cx) -> Result<impl View> {
             cta_mode: CtaMode::Preview,
             no_rate_for: None,
             currency: None,
+            addon_currency: addon_currency,
+            addon_fx_rate: Some(Decimal::ONE),
             default_guests: default_guests
         )
     })

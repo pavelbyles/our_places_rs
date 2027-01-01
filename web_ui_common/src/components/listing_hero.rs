@@ -12,14 +12,18 @@ use topcoat::icon::iconify::iconify_icon;
 
 use crate::components::domain::responsive_image::responsive_image;
 use crate::components::svg_icon::svg_icon;
+use crate::l10n::{active_or_en, plain, t};
 
-/// "4.9 · 18 reviews", "4.9", or "New listing" when nobody has rated it.
-pub fn hero_rating_text(rating: Option<f64>, review_count: Option<i64>) -> String {
-    match (rating, review_count) {
-        (Some(r), Some(1)) => format!("{r:.1} · 1 review"),
-        (Some(r), Some(n)) if n > 1 => format!("{r:.1} · {n} reviews"),
-        (Some(r), _) => format!("{r:.1}"),
-        (None, _) => "New listing".to_string(),
+/// "4.9 · 18 reviews", "4.9", or "New listing" when nobody has rated it;
+/// "4,9 · 18 avis" in French.
+pub fn hero_rating_text(cx: &Cx, rating: Option<f64>, review_count: Option<i64>) -> String {
+    let Some(r) = rating else {
+        return plain(cx, t!(hero_new_listing));
+    };
+    let rating = crate::l10n::fmt::rating(active_or_en(cx), r);
+    match review_count {
+        Some(count) if count > 0 => plain(cx, t!(hero_rating_reviews, rating, count)),
+        _ => rating,
     }
 }
 
@@ -43,11 +47,8 @@ pub async fn listing_hero(
     #[default]
     photo_alt: String,
 ) -> Result<impl View> {
-    let rating_text = hero_rating_text(rating, review_count);
-    let photos_label = match photo_count {
-        1 => "View the photo".to_string(),
-        n => format!("View all {n} photos"),
-    };
+    let rating_text = hero_rating_text(cx, rating, review_count);
+    let photos_label = plain(cx, t!(hero_view_photos, count: photo_count));
     let (tone, pill, button) = if photo.is_some() {
         (
             "text-white",

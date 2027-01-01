@@ -23,6 +23,9 @@ pub enum DbError {
     /// The listing is inactive, so it can't be quoted or held.
     #[error("This listing is not available for booking")]
     ListingUnavailable,
+    /// Another active listing already uses this URL slug.
+    #[error("That listing URL is already in use by another listing.")]
+    ListingSlugExists,
     /// Target booking cannot be modified in its current state or dates.
     #[error("Booking is not in a modifiable state: {0}")]
     BookingNotModifiable(String),
@@ -75,6 +78,24 @@ pub enum DbError {
     /// A code with this string already exists, in any case.
     #[error("A promo code with this value already exists")]
     PromoCodeExists,
+    /// The listing already has the maximum number of early-bird rules (422).
+    #[error("This listing already has the maximum number of early-bird rules")]
+    EarlyBirdRuleLimit,
+    /// No live early-bird rule with this id on this listing (404).
+    #[error("Early-bird rule not found")]
+    EarlyBirdRuleNotFound,
+    /// An early-bird rule was refused (400).
+    #[error("Early-bird rule refused: {0}")]
+    EarlyBird(common::early_bird::EarlyBirdRuleError),
+    /// A stored early-bird rule row breaks its own CHECKs (500).
+    #[error("Stored early-bird rule {0} is invalid")]
+    EarlyBirdRuleCorrupt(uuid::Uuid),
+    /// The early-bird amount couldn't be worked out (500).
+    #[error("Early-bird pricing failed: {0}")]
+    EarlyBirdPricing(common::early_bird::EarlyBirdError),
+    /// The early-bird match changed between pricing and the hold (409, #146 D11).
+    #[error("The price changed while booking")]
+    PriceChanged,
     /// The promo code has already been deactivated.
     #[error("This promo code has already been deactivated")]
     PromoAlreadyDeactivated,
@@ -84,6 +105,9 @@ pub enum DbError {
     /// An enquiry or request action was refused (#105).
     #[error("Request refused: {0}")]
     RequestRefused(common::booking_request::RequestRefusal),
+    /// An add-on selection, configuration, or pricing check failed validation.
+    #[error("Add-on validation error: {0}")]
+    AddonValidation(#[from] common::addon::AddonValidationError),
     /// The listing already has the maximum number of calendar feeds.
     #[error("This listing already has the maximum number of calendars")]
     CalendarFeedLimit,
@@ -119,6 +143,21 @@ pub enum DbError {
         /// Current committed status found under lock.
         actual: common::turnover::TurnoverStatus,
     },
+    /// Target external identity is not linked to this account (404).
+    #[error("Linked identity not found for provider '{0}'")]
+    IdentityNotFound(String),
+    /// Unlinking would leave the user with no authentication method (409).
+    #[error("Set a password before unlinking your last login provider")]
+    CannotUnlinkLastAuthMethod,
+    /// External `(provider, subject)` is already linked to another user (409).
+    #[error("This external account is already linked to another user")]
+    OAuthIdentityAlreadyLinked,
+    /// Target user already has an identity linked for this provider (409).
+    #[error("An account for this provider is already linked")]
+    OAuthProviderAlreadyLinked,
+    /// Existing account is not eligible for OAuth conversion or sign-in (403).
+    #[error("Account is not eligible for OAuth sign-in or conversion")]
+    OAuthAccountNotEligible,
 }
 
 /// SQLSTATE: restrict violation (`ON DELETE RESTRICT`).

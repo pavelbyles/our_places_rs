@@ -595,6 +595,7 @@ pub async fn invite_or_attach_staff(
             attributes: serde_json::json!({}),
             roles: Some(vec![UserRole::Staff]),
             default_currency: "USD".to_string(),
+            preferred_locale: None,
         };
         let inserted = create_user(&mut *tx, &new_user).await?;
 

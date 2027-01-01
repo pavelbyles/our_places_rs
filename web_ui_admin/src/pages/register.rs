@@ -200,6 +200,7 @@ pub async fn register_submit(
                 description: None,
             }),
             default_currency: None,
+            preferred_locale: None,
         };
         match get_api_client(cx).create_user(&request).await {
             Ok(user) => {

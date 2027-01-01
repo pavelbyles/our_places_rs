@@ -337,6 +337,7 @@ pub async fn create_user(
                     description: None,
                 }),
                 default_currency: Some(valid.default_currency.clone()),
+                preferred_locale: None,
             };
             match get_api_client(cx).create_user(&request).await {
                 Ok(created) => {
@@ -487,6 +488,7 @@ pub async fn update_user(
                 booker_profile: None,
                 host_profile: None,
                 default_currency: Some(valid.default_currency.clone()),
+                preferred_locale: None,
                 slug: valid.slug.clone(),
             };
             match api.update_user(id, &request).await {
@@ -508,7 +510,7 @@ pub async fn update_user(
                 )],
                 Err(e) => {
                     tracing::info!(user_id = %id, "user update rejected: {e}");
-                    vec!["The account could not be saved. Administrator roles cannot be removed, and emails must be unique.".to_string()]
+                    vec!["The account could not be saved. The last active administrator cannot be demoted or deactivated, and emails must be unique.".to_string()]
                 }
             }
         }

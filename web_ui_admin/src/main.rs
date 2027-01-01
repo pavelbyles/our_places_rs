@@ -2,12 +2,14 @@
 
 use std::env;
 
+use common::locale::SupportedLocale;
 use tokio::net::TcpListener;
 use topcoat::asset::{AssetBundle, RouterBuilderAssetExt};
 use topcoat::cookie::CookieLayer;
 use topcoat::router::{Router, RouterBuilderDiscoverExt};
 use topcoat::session::{SessionTokenStore, cookie::CookieTokenStore};
 use web_client::{TopcoatApiClient, jwt::ServiceJwt};
+use web_ui_common::l10n::PinLocale;
 use web_ui_common::map_config::MapConfig;
 use web_ui_common::security_headers::SecurityHeaders;
 
@@ -29,6 +31,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Fail fast: no fallback signing secret, and rendering any page panics
     // without the asset bundle (topcoat-asset), so neither may be missing.
     let service_jwt = ServiceJwt::from_env()?;
+    let oauth_signer = web_client::oauth::OAuthCookieSigner::from_process_env()?;
+    let oauth_config = web_client::oauth::GoogleOAuthPortalConfig::from_process_env(
+        common::oauth::PortalTarget::Admin,
+    )?;
+    let oauth_csp_origin = oauth_config
+        .as_ref()
+        .and_then(web_client::oauth::GoogleOAuthPortalConfig::auth_origin);
     let assets = AssetBundle::load()?;
 
     let host = env::var(HOST_ENV).unwrap_or_else(|_| DEFAULT_HOST.to_string());
@@ -48,9 +57,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let builder = Router::builder()
         .discover()
         .layer(CookieLayer::new())
+        // The admin portal is not translated (spec 108 FR-18): shared
+        // components that call `t!` always render English here.
+        .layer(PinLocale::new(SupportedLocale::En))
         .with(sessions)
         .with(TopcoatApiClient::from_env())
-        .with(service_jwt);
+        .with(service_jwt)
+        .with(oauth_signer)
+        .with(web_ui_admin::support::HstsEnabled(hsts));
+    let builder = match oauth_config {
+        Some(cfg) => builder.with(cfg),
+        None => builder,
+    };
     let builder = match map_config.clone() {
         Some(map) => builder.with(map),
         None => builder,
@@ -61,7 +79,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             SecurityHeaders::admin()
                 .with_hsts(hsts)
                 .with_storage_origin(common::gcs::emulator_endpoint())
-                .with_map_origin(map_config.as_ref()),
+                .with_map_origin(map_config.as_ref())
+                .with_google_oauth_origin(oauth_csp_origin),
         )
         .layer(web_ui_common::request_tracing::RequestTracing)
         .build();

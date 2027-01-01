@@ -5,7 +5,8 @@
 
 use chrono::{TimeZone, Utc};
 use common::tax_document::{
-    InvoiceLineItem, InvoiceTaxCategory, TaxDocumentResponse, TaxDocumentStatus, TaxDocumentType,
+    InvoiceLineItem, InvoiceLineKind, InvoiceTaxCategory, TaxDocumentResponse, TaxDocumentStatus,
+    TaxDocumentType,
 };
 use rust_decimal_macros::dec;
 use topcoat::context::Cx;
@@ -72,6 +73,8 @@ const DOC_IDS: [&str; 20] = [
 
 fn doc(kind: TaxDocumentType, status: TaxDocumentStatus, currency: &str) -> TaxDocumentResponse {
     TaxDocumentResponse {
+        early_bird_percent: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         id: Uuid::nil(),
         document_type: kind,
         document_number: "REC-2026-OP-E2E-7788".into(),
@@ -118,9 +121,12 @@ fn doc(kind: TaxDocumentType, status: TaxDocumentStatus, currency: &str) -> TaxD
             tax_rate: dec!(0.1500),
             tax_amount: dec!(292.50),
             total_amount: dec!(1950.00),
+            kind: InvoiceLineKind::Stay,
+            listing_addon_id: None,
         }],
         promo_code: None,
         promo_discount: dec!(0),
+        addons_subtotal: dec!(0),
         created_at: Utc
             .with_ymd_and_hms(2026, 9, 12, 15, 0, 0)
             .single()
@@ -165,7 +171,7 @@ fn symbol(currency: &str) -> &'static str {
 
 #[tokio::test]
 async fn tax_document_matches_legacy_figures_and_ids() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let cases = [
         (
             doc(
@@ -239,7 +245,7 @@ async fn tax_document_matches_legacy_figures_and_ids() {
 /// drawn size.
 #[tokio::test]
 async fn responsive_image_srcset_points_at_image_worker_variants() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let gcs = "https://storage.googleapis.com/b/optimized";
     let emulator = "http://localhost:4443/b/optimized";
     let all = |base: &str| {
@@ -292,12 +298,12 @@ async fn responsive_image_srcset_points_at_image_worker_variants() {
 
 #[tokio::test]
 async fn listing_card_keeps_the_texts_the_e2e_suite_checks() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let listing = ListingSummary {
         slug: "the-courtyard-studio-new-kingston".into(),
         name: "The Courtyard Studio".into(),
         image_url: None,
-        price: "650".into(),
+        nightly: Some(rust_decimal::Decimal::from(650)),
         currency: "USD".into(),
         country: "Jamaica".into(),
         city: Some("New Kingston".into()),
@@ -323,7 +329,7 @@ async fn listing_card_keeps_the_texts_the_e2e_suite_checks() {
     ] {
         assert!(out.contains(text), "{text}: {out}");
     }
-    assert!(out.contains(r#"href="/listings/the-courtyard-studio-new-kingston""#));
+    assert!(out.contains(r#"href="/en/listings/the-courtyard-studio-new-kingston""#));
     assert!(
         out.contains("New") && !out.contains("4.95") && !out.contains("Infinity Pool"),
         "no invented data"
@@ -332,7 +338,7 @@ async fn listing_card_keeps_the_texts_the_e2e_suite_checks() {
 
 #[tokio::test]
 async fn tax_document_shows_the_promo_discount_only_when_there_is_one() {
-    let cx = &Cx::default();
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
     let plain = doc(
         TaxDocumentType::PaymentReceipt,
         TaxDocumentStatus::Issued,
@@ -348,4 +354,57 @@ async fn tax_document_shows_the_promo_discount_only_when_there_is_one() {
     let with = html(view! { tax_document_view(doc: promo) }, cx).await;
     assert!(with.contains("Includes promo discount (SUMMER):"), "{with}");
     assert!(with.contains("-$100.00"), "{with}");
+}
+
+#[tokio::test]
+async fn tax_document_shows_the_early_bird_before_the_promo_only_when_there_is_one() {
+    let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
+    let plain = doc(
+        TaxDocumentType::PaymentReceipt,
+        TaxDocumentStatus::Issued,
+        "USD",
+    );
+    let both = TaxDocumentResponse {
+        early_bird_percent: Some(dec!(10)),
+        early_bird_discount: dec!(90.00),
+        promo_code: Some("SUMMER".into()),
+        promo_discount: dec!(100.00),
+        ..plain.clone()
+    };
+    let without = html(view! { tax_document_view(doc: plain) }, cx).await;
+    assert!(!without.contains("tot-early-bird"), "{without}");
+    let with = html(view! { tax_document_view(doc: both) }, cx).await;
+    assert!(
+        with.contains("Includes early-bird discount (10%):"),
+        "{with}"
+    );
+    assert!(with.contains("-$90.00"), "{with}");
+    let early = with.find("tot-early-bird").unwrap_or(usize::MAX);
+    let promo = with.find("tot-promo").unwrap_or(0);
+    assert!(early < promo, "early bird before promo: {with}");
+}
+
+/// Spec 108 FR-14: a statutory document is the English render, byte for
+/// byte, whatever the guest's language, and says so with `lang="en"`.
+#[tokio::test]
+async fn tax_document_is_english_in_every_language() {
+    let d = doc(
+        TaxDocumentType::PaymentReceipt,
+        TaxDocumentStatus::Issued,
+        "USD",
+    );
+    let mut renders = Vec::new();
+    for code in ["en", "es", "fr"] {
+        let locale: common::locale::SupportedLocale = code.parse().unwrap_or_default();
+        let cx = &Cx::new().with(web_ui_common::l10n::to_topcoat(locale));
+        let r = d.clone();
+        renders.push(html(view! { tax_document_view(doc: r) }, cx).await);
+    }
+    assert!(
+        renders[0].contains(r#"<article lang="en""#),
+        "{}",
+        renders[0]
+    );
+    assert_eq!(renders[0], renders[1], "es render differs");
+    assert_eq!(renders[0], renders[2], "fr render differs");
 }

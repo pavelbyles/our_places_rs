@@ -11,10 +11,11 @@ use api_core::{error::ApiError, pagination, settings::Settings};
 use chrono::NaiveDate;
 use common::availability::{StaySearch, jamaica_today, parse_stay_search};
 use common::currency::CurrencyCode;
+use common::early_bird::EarlyBirdRule;
 use common::models::{
     ListingQueryParams, ListingResponse, PriceOverride, StayTotal, UpdatedListingRequest,
 };
-use common::pricing::{StayPricingInput, fits_booking_columns, price_before_promo};
+use common::pricing::{EarlyBirdInput, StayPricingInput, fits_booking_columns, price_before_promo};
 use common::reference::SupportedCountry;
 use db_core::listing as db_listing;
 use db_core::models::{ListingWithOwner, NewListing, StructureType, UpdatedListing};
@@ -120,6 +121,7 @@ struct StayToPrice {
     monthly_discount_percentage: Option<Decimal>,
     country: String,
     overrides: Vec<PriceOverride>,
+    early_bird_rules: Vec<EarlyBirdRule>,
     rate: Decimal,
     currency: String,
 }
@@ -130,6 +132,8 @@ struct SearchedStay {
     check_in: NaiveDate,
     check_out: NaiveDate,
     guests: i32,
+    /// Today in Jamaica: early-bird rules match as if booked today.
+    today: NaiveDate,
 }
 
 /// Search totals, and the listings that couldn't be priced.
@@ -167,6 +171,10 @@ fn price_search_stay(job: &StayToPrice, stay: SearchedStay) -> Option<StayTotal>
         damage_deposit: job.damage_deposit,
         weekly_discount_percentage: job.weekly_discount_percentage,
         monthly_discount_percentage: job.monthly_discount_percentage,
+        early_bird: EarlyBirdInput::Match {
+            rules: &job.early_bird_rules,
+            booked_on: stay.today,
+        },
     })
     .ok()?
     .apply_promo(None)
@@ -177,6 +185,7 @@ fn price_search_stay(job: &StayToPrice, stay: SearchedStay) -> Option<StayTotal>
         total_amount: calculator.total_price,
         damage_deposit: calculator.damage_deposit,
         currency: job.currency.clone(),
+        early_bird_percent: calculator.early_bird.as_ref().map(|terms| terms.percent),
     })
 }
 
@@ -204,8 +213,8 @@ fn totals_or_none(result: Result<PricedStays, tokio::task::JoinError>) -> Priced
 /// Totals for a page of search results. Works from the database rows, because
 /// `convert_search_prices` overwrites the response's prices and currency.
 ///
-/// A failed override load fails the request: pricing without overrides would
-/// be a guess. A listing with no rate to `target` gets no total, and
+/// A failed override or early-bird rule load fails the request: pricing
+/// without them would be a guess. A listing with no rate to `target` gets no total, and
 /// `convert_search_prices` flags it. The loop runs on a blocking thread, because
 /// a stay can be years long and a host sets the number of overrides.
 async fn search_stay_totals(
@@ -216,13 +225,24 @@ async fn search_stay_totals(
     target: Option<&CurrencyCode>,
 ) -> Result<HashMap<Uuid, StayTotal>, ApiError> {
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
-    let mut overrides =
-        db_listing::get_active_overrides_for_listings(pool, &ids, stay.check_in, stay.check_out)
-            .await
-            .map_err(|e| {
-                tracing::error!(error = ?e, "could not load overrides for search totals");
-                ApiError::Database(e)
-            })?;
+    let (mut overrides, mut early_bird_rules) = tokio::try_join!(
+        async {
+            db_listing::get_active_overrides_for_listings(pool, &ids, stay.check_in, stay.check_out)
+                .await
+                .map_err(|e| {
+                    tracing::error!(error = ?e, "could not load overrides for search totals");
+                    ApiError::Database(e)
+                })
+        },
+        async {
+            db_core::early_bird::offered_for_listings(pool, &ids, stay.today)
+                .await
+                .map_err(|e| {
+                    tracing::error!(error = ?e, "could not load early-bird rules for search totals");
+                    ApiError::Database(e)
+                })
+        },
+    )?;
     let jobs: Vec<StayToPrice> = rows
         .iter()
         .filter_map(|row| {
@@ -242,6 +262,7 @@ async fn search_stay_totals(
                 monthly_discount_percentage: row.monthly_discount_percentage,
                 country: row.country.clone(),
                 overrides: overrides.remove(&row.id).unwrap_or_default(),
+                early_bird_rules: early_bird_rules.remove(&row.id).unwrap_or_default(),
                 rate,
                 currency: target.map_or_else(|| row.base_currency.clone(), ToString::to_string),
             })
@@ -317,11 +338,8 @@ pub async fn get_listings(
         }
     }
 
-    let search = read_stay_search(
-        &query,
-        chrono::Utc::now(),
-        settings.application.max_stay_nights,
-    )?;
+    let now = chrono::Utc::now();
+    let search = read_stay_search(&query, now, settings.application.max_stay_nights)?;
     let (check_in, check_out) = search.dates.unzip();
 
     // Set default values for pagination if they are not provided.
@@ -376,6 +394,7 @@ pub async fn get_listings(
                 check_in,
                 check_out,
                 guests: search.guests.unwrap_or(1),
+                today: jamaica_today(now),
             };
             search_stay_totals(pool.get_ref(), &rows, stay, rates.as_ref(), target.as_ref()).await?
         }
@@ -450,6 +469,15 @@ async fn get_listing_by_id(
     let stored = api_core::models::StoredLocation::from(&listing_details.listing);
     let mut response = api_core::models::map_listing_details_to_response(listing_details);
     crate::public_location::public_location(&mut response.listing, stored, &location_key);
+    response.addons =
+        db_core::addon::list_listing_addons(pool.get_ref(), response.listing.id, false).await?;
+    let today = common::reference::listing_today(chrono::Utc::now());
+    response.early_bird_offers =
+        db_core::early_bird::offered_for_listing(pool.get_ref(), response.listing.id, today)
+            .await?
+            .iter()
+            .map(common::early_bird::EarlyBirdOffer::from)
+            .collect();
 
     if let Some(target) = requested_currency(query.currency.as_deref())? {
         let rate = db_core::exchange_rate::get_rate_pool(
@@ -500,6 +528,7 @@ async fn get_listing_by_id(
         (status = 400, description = "Validation error"),
         (status = 401, description = "Missing or invalid user token"),
         (status = 403, description = "Not the listing's owner or an admin"),
+        (status = 409, description = "Listing slug already in use"),
         (status = 500, description = "Internal server error")
     )
 )]
@@ -630,6 +659,7 @@ async fn create_listing(
         (status = 400, description = "Validation error"),
         (status = 401, description = "Missing or invalid user token"),
         (status = 403, description = "Not the listing's owner or an admin"),
+        (status = 409, description = "Listing slug already in use"),
         (status = 500, description = "Internal server error")
     )
 )]
@@ -701,6 +731,7 @@ async fn update_listing(
 
     let updated_data = UpdatedListing {
         name: req_data.name,
+        slug: req_data.slug,
         description: req_data.description,
         listing_structure_id: structure_id,
         country: req_data.country,
@@ -1026,6 +1057,95 @@ async fn rename_listing_image(
     Ok(HttpResponse::Ok().json(serde_json::json!({ "id": image_id, "name": name })))
 }
 
+#[tracing::instrument(skip(claims, pool, body))]
+#[utoipa::path(
+    put,
+    path = "/api/v1/listings/{id}/images/order",
+    tag = "listings",
+    params(
+        ("id" = String, Path, description = "Listing UUID")
+    ),
+    request_body = common::models::ReorderListingImagesRequest,
+    responses(
+        (status = 200, description = "Photos reordered; returns final ordered photo IDs", body = common::models::ReorderListingImagesRequest),
+        (status = 400, description = "INVALID_PHOTO_ORDER: duplicate photo IDs"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Listing or photo ID not found on this listing"),
+        (status = 500, description = "Internal server error")
+    )
+)]
+async fn reorder_listing_images(
+    claims: Claims,
+    pool: web::Data<PgPool>,
+    path: web::Path<Uuid>,
+    body: web::Json<common::models::ReorderListingImagesRequest>,
+) -> Result<impl Responder, ApiError> {
+    let listing_id = path.into_inner();
+    authz::require_listing_manager(pool.get_ref(), &claims, listing_id, "reorder_images").await?;
+    let mut seen = std::collections::HashSet::with_capacity(body.image_ids.len());
+    if body.image_ids.iter().any(|id| !seen.insert(*id)) {
+        tracing::warn!(%listing_id, "duplicate photo IDs in reorder request");
+        let mut errors = validator::ValidationErrors::new();
+        errors.add(
+            "image_ids",
+            validator::ValidationError::new("INVALID_PHOTO_ORDER")
+                .with_message("Duplicate photo IDs are not allowed.".into()),
+        );
+        return Err(ApiError::ValidationError(errors));
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Database(e.into()))?;
+    let final_order =
+        db_listing::reorder_listing_images(&mut tx, listing_id, &body.image_ids).await?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Database(e.into()))?;
+    tracing::info!(%listing_id, count = final_order.len(), "listing photos reordered");
+    Ok(
+        HttpResponse::Ok().json(common::models::ReorderListingImagesRequest {
+            image_ids: final_order,
+        }),
+    )
+}
+
+#[tracing::instrument(skip(claims, pool))]
+#[utoipa::path(
+    put,
+    path = "/api/v1/listings/{id}/images/{image_id}/primary",
+    tag = "listings",
+    params(
+        ("id" = String, Path, description = "Listing UUID"),
+        ("image_id" = String, Path, description = "Photo UUID (the original upload, not a resized variant)")
+    ),
+    responses(
+        (status = 204, description = "Primary listing photo updated"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Photo not found on this listing"),
+        (status = 500, description = "Internal server error")
+    )
+)]
+async fn set_primary_listing_image(
+    claims: Claims,
+    pool: web::Data<PgPool>,
+    path: web::Path<(Uuid, Uuid)>,
+) -> Result<impl Responder, ApiError> {
+    let (listing_id, image_id) = path.into_inner();
+    authz::require_listing_manager(pool.get_ref(), &claims, listing_id, "set_primary_image")
+        .await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Database(e.into()))?;
+    db_listing::set_primary_listing_image(&mut tx, listing_id, image_id).await?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Database(e.into()))?;
+    tracing::info!(%listing_id, %image_id, "listing primary photo updated");
+    Ok(HttpResponse::NoContent().finish())
+}
+
 /// Registers the listing routes.
 pub fn configure_routes(cfg: &mut web::ServiceConfig) {
     #[derive(OpenApi)]
@@ -1040,6 +1160,8 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             presign_batch,
             delete_listing_image,
             rename_listing_image,
+            reorder_listing_images,
+            set_primary_listing_image,
             crate::reviews::get_review_token_info,
             crate::reviews::submit_review,
             crate::reviews::submit_host_reply,
@@ -1056,6 +1178,16 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             crate::calendar::acknowledge_conflict,
             crate::calendar::overview,
             crate::calendar::export_calendar,
+            crate::addons::list_addon_catalogue,
+            crate::addons::create_addon_catalogue,
+            crate::addons::update_addon_catalogue,
+            crate::addons::list_listing_addons,
+            crate::addons::create_listing_addon,
+            crate::addons::update_listing_addon,
+            crate::early_bird::list_rules,
+            crate::early_bird::create_rule,
+            crate::early_bird::update_rule,
+            crate::early_bird::delete_rule,
         ),
         components(
             schemas(
@@ -1063,6 +1195,20 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 UpdatedListingRequest,
                 ListingResponse,
                 common::models::ListingDetails,
+                common::addon::AddonPricingUnit,
+                common::addon::AddonDateMode,
+                common::addon::AddonCatalogueDto,
+                common::addon::CreateAddonCatalogueRequest,
+                common::addon::UpdateAddonCatalogueRequest,
+                common::addon::ListingAddonDto,
+                common::addon::CreateListingAddonRequest,
+                common::addon::UpdateListingAddonRequest,
+                common::early_bird::EarlyBirdKind,
+                common::early_bird::EarlyBirdRuleInput,
+                common::early_bird::EarlyBirdRuleStatus,
+                common::early_bird::EarlyBirdRuleDto,
+                common::early_bird::EarlyBirdOffer,
+                common::early_bird::UpdateEarlyBirdRuleRequest,
                 common::location::ListingLocationResponse,
                 common::location::LocationPrivacy,
                 common::location::LocationPrecision,
@@ -1071,6 +1217,7 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 common::models::ImagePresignRequest,
                 common::models::ImagePresignResponse,
                 common::models::PendingImageMetadata,
+                common::models::ReorderListingImagesRequest,
                 common::models::ReviewTokenInfoResponse,
                 common::models::NewReviewRequest,
                 common::models::HostReplyRequest,
@@ -1097,7 +1244,9 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
         tags(
             (name = "listings", description = "Listing management endpoints"),
             (name = "reviews", description = "Review and rating endpoints"),
-            (name = "calendar", description = "iCal calendar sync: feeds, blocks, conflicts and export")
+            (name = "calendar", description = "iCal calendar sync: feeds, blocks, conflicts and export"),
+            (name = "addons", description = "Add-on catalogue and listing add-on management endpoints"),
+            (name = "early-bird", description = "A listing's early-bird discount rules")
         ),
     )]
     struct ApiDoc;
@@ -1153,6 +1302,18 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                     .wrap(from_fn(content_negotiation_middleware)),
             )
             .route(
+                "/{id}/images/order",
+                web::put()
+                    .to(reorder_listing_images)
+                    .wrap(from_fn(content_negotiation_middleware)),
+            )
+            .route(
+                "/{id}/images/{image_id}/primary",
+                web::put()
+                    .to(set_primary_listing_image)
+                    .wrap(from_fn(content_negotiation_middleware)),
+            )
+            .route(
                 "/{id}/images/{image_id}",
                 web::delete()
                     .to(delete_listing_image)
@@ -1194,11 +1355,14 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                     .to(delete_price_override)
                     .wrap(from_fn(content_negotiation_middleware)),
             )
-            .configure(crate::calendar::configure_listing_routes),
+            .configure(crate::calendar::configure_listing_routes)
+            .configure(crate::addons::configure_listing_routes)
+            .configure(crate::early_bird::configure_listing_routes),
     );
 
     crate::reviews::configure_routes(cfg);
     crate::calendar::configure_routes(cfg);
+    crate::addons::configure_routes(cfg);
 }
 
 #[tracing::instrument(skip_all)]

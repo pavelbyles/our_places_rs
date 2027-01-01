@@ -44,6 +44,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Fail fast: no fallback signing secret, and rendering any page panics
     // without the asset bundle (topcoat-asset), so neither may be missing.
     let service_jwt = ServiceJwt::from_env()?;
+    let oauth_signer = web_client::oauth::OAuthCookieSigner::from_process_env()?;
+    let oauth_config = web_client::oauth::GoogleOAuthPortalConfig::from_process_env(
+        common::oauth::PortalTarget::Guest,
+    )?;
+    let oauth_csp_origin = oauth_config
+        .as_ref()
+        .and_then(web_client::oauth::GoogleOAuthPortalConfig::auth_origin);
     let assets = AssetBundle::load()?;
 
     let host = env::var(HOST_ENV).unwrap_or_else(|_| DEFAULT_HOST.to_string());
@@ -66,24 +73,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with(sessions)
         .with(TopcoatApiClient::from_env())
         .with(service_jwt)
+        .with(oauth_signer)
+        .with(web_ui_guest::support::HstsEnabled(hsts))
         .with(site.base_url().clone())
         .with(site)
         // Site-wide head metadata; pages override fields (spec 102 §1.5).
         .with(Metadata::from_fn(site_metadata))
         .with(default_image_metadata());
+    let builder = match oauth_config {
+        Some(cfg) => builder.with(cfg),
+        None => builder,
+    };
     let builder = match map_config.clone() {
         Some(map) => builder.with(map),
         None => builder,
     };
     let router = builder
         .assets(assets)
+        // English for anything outside `/{locale}` (error pages, fragments),
+        // so text never renders as a bare Fluent key. Pathless, it wraps the
+        // `/{locale}` layer, whose locale shadows this one.
+        .layer(web_ui_common::l10n::PinLocale::new(
+            common::locale::SupportedLocale::En,
+        ))
+        // Unprefixed URLs go to their localized page (spec 108 FR-5). Inside
+        // `SecurityHeaders`, so the redirect carries them too.
+        .layer(web_ui_guest::entry::EntryRedirect)
         .layer(
             SecurityHeaders::new()
                 .with_hsts(hsts)
                 .indexable(site_indexable)
-                .noindex_prefixes(web_ui_guest::seo::PRIVATE_PREFIXES)
+                .noindex_prefixes(web_ui_guest::seo::private_rules())
                 .with_storage_origin(common::gcs::emulator_endpoint())
-                .with_map_origin(map_config.as_ref()),
+                .with_map_origin(map_config.as_ref())
+                .with_google_oauth_origin(oauth_csp_origin),
         )
         .layer(web_ui_common::request_tracing::RequestTracing)
         .build();

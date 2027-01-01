@@ -153,7 +153,7 @@ test.describe('Guest Portal - Email Pub/Sub & Verification Flow', () => {
     await page.locator('#btn-verify').click();
 
     // 8. Assert account activation and redirect to home page
-    await expect(page).toHaveURL('/', { timeout: 10000 });
+    await expect(page).toHaveURL('/en', { timeout: 10000 });
 
     // 9. Verify in database that is_verified transitions to true
     await expect

@@ -40,6 +40,7 @@ async fn test_guest_pending_hold_cancellation_on_new_booking() {
         attributes: serde_json::json!({}),
         roles: Some(vec![crate::models::UserRole::Host]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     crate::user::create_user(&mut *tx, &host_user)
         .await
@@ -137,6 +138,7 @@ async fn test_guest_pending_hold_cancellation_on_new_booking() {
         attributes: serde_json::json!({}),
         roles: Some(vec![crate::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     crate::user::create_user(&mut *tx, &guest_user)
         .await
@@ -147,6 +149,9 @@ async fn test_guest_pending_hold_cancellation_on_new_booking() {
     // Guest places Booking 1 on Villa 1
     let code1 = format!("C{}", Uuid::now_v7().simple())[..10].to_uppercase();
     let new_booking1 = NewBooking {
+        early_bird_check: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: code1,
         guest_id,
         listing_id: listing1.id,
@@ -173,6 +178,10 @@ async fn test_guest_pending_hold_cancellation_on_new_booking() {
         tax_rate: dec!(0.1000),
         exchange_rate: Decimal::ONE,
         promo: None,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
+        addons: Vec::new(),
+        selected_addons: Vec::new(),
     };
 
     let b1 = create_booking(&pool, &new_booking1, HOLD_MINUTES)
@@ -183,6 +192,9 @@ async fn test_guest_pending_hold_cancellation_on_new_booking() {
     // Guest places Booking 2 on Villa 2
     let code2 = format!("D{}", Uuid::now_v7().simple())[..10].to_uppercase();
     let new_booking2 = NewBooking {
+        early_bird_check: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: code2,
         guest_id,
         listing_id: listing2.id,
@@ -209,6 +221,10 @@ async fn test_guest_pending_hold_cancellation_on_new_booking() {
         tax_rate: dec!(0.1000),
         exchange_rate: Decimal::ONE,
         promo: None,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
+        addons: Vec::new(),
+        selected_addons: Vec::new(),
     };
 
     let b2 = create_booking(&pool, &new_booking2, HOLD_MINUTES)
@@ -259,6 +275,7 @@ async fn test_update_booking_confirmed_issues_payment_receipt() {
         attributes: serde_json::json!({}),
         roles: Some(vec![crate::models::UserRole::Host]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     crate::user::create_user(&mut *tx, &host_user)
         .await
@@ -287,6 +304,7 @@ async fn test_update_booking_confirmed_issues_payment_receipt() {
         attributes: serde_json::json!({}),
         roles: Some(vec![crate::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     crate::user::create_user(&mut *tx, &guest_user)
         .await
@@ -342,12 +360,16 @@ async fn test_update_booking_confirmed_issues_payment_receipt() {
     tx.commit().await.unwrap();
 
     let code = format!("R{}", Uuid::now_v7().simple())[..10].to_uppercase();
+    let check_in = chrono::Utc::now().date_naive() + chrono::Duration::days(30);
     let new_booking = NewBooking {
+        early_bird_check: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: code.clone(),
         guest_id,
         listing_id: listing.id,
-        date_from: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
-        date_to: NaiveDate::from_ymd_opt(2026, 12, 5).unwrap(),
+        date_from: check_in,
+        date_to: check_in + chrono::Duration::days(4),
         currency: "USD".to_string(),
         daily_rate: dec!(200.00),
         number_of_persons: 2,
@@ -371,6 +393,10 @@ async fn test_update_booking_confirmed_issues_payment_receipt() {
         tax_rate: dec!(0.1500),
         exchange_rate: Decimal::ONE,
         promo: None,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
+        addons: Vec::new(),
+        selected_addons: Vec::new(),
     };
 
     let booking = create_booking(&pool, &new_booking, HOLD_MINUTES)
@@ -493,6 +519,7 @@ async fn test_update_booking_date_change_and_revised_receipt() {
         attributes: serde_json::json!({}),
         roles: Some(vec![crate::models::UserRole::Host]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     crate::user::create_user(&mut *tx, &host_user)
         .await
@@ -554,6 +581,7 @@ async fn test_update_booking_date_change_and_revised_receipt() {
         attributes: serde_json::json!({}),
         roles: Some(vec![crate::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     crate::user::create_user(&mut *tx, &guest_user)
         .await
@@ -574,6 +602,9 @@ async fn test_update_booking_date_change_and_revised_receipt() {
 
     let code = format!("R{}", Uuid::new_v4().simple())[..10].to_uppercase();
     let new_booking = NewBooking {
+        early_bird_check: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: code.clone(),
         guest_id,
         listing_id: listing.id,
@@ -600,6 +631,10 @@ async fn test_update_booking_date_change_and_revised_receipt() {
         tax_rate: dec!(0.1500),
         exchange_rate: Decimal::ONE,
         promo: None,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
+        addons: Vec::new(),
+        selected_addons: Vec::new(),
     };
 
     let booking = create_booking(&pool, &new_booking, HOLD_MINUTES)
@@ -684,6 +719,9 @@ async fn test_update_booking_date_change_and_revised_receipt() {
     // Create a 2nd booking: Nov 10 - Nov 15
     let code2 = format!("S{}", Uuid::new_v4().simple())[..10].to_uppercase();
     let second_booking = NewBooking {
+        early_bird_check: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: code2,
         guest_id,
         listing_id: listing.id,
@@ -710,6 +748,10 @@ async fn test_update_booking_date_change_and_revised_receipt() {
         tax_rate: dec!(0.1500),
         exchange_rate: Decimal::ONE,
         promo: None,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
+        addons: Vec::new(),
+        selected_addons: Vec::new(),
     };
     let b2 = create_booking(&pool, &second_booking, HOLD_MINUTES)
         .await
@@ -736,6 +778,9 @@ async fn test_update_booking_date_change_and_revised_receipt() {
 
     // Attempt date change on a Pending booking -> BookingNotModifiable
     let pending_req = NewBooking {
+        early_bird_check: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: format!("P{}", Uuid::new_v4().simple())[..10].to_uppercase(),
         guest_id,
         listing_id: listing.id,
@@ -762,6 +807,10 @@ async fn test_update_booking_date_change_and_revised_receipt() {
         tax_rate: dec!(0.1500),
         exchange_rate: Decimal::ONE,
         promo: None,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
+        addons: Vec::new(),
+        selected_addons: Vec::new(),
     };
     let pending_b = create_booking(&pool, &pending_req, HOLD_MINUTES)
         .await

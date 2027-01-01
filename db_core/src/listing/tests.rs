@@ -1,6 +1,7 @@
 use super::{
     create_listing, create_listing_image_presigns, delete_listing_image, get_listing_by_id,
-    get_listings, update_listing_image_to_processing, update_listing_with_conn,
+    get_listings, mark_listing_image_processed, reorder_listing_images, set_primary_listing_image,
+    update_listing_image_to_processing, update_listing_with_conn,
 };
 use crate::error::DbError;
 use crate::models::{NewHostProfile, NewListing, NewUser, UpdatedListing};
@@ -38,6 +39,7 @@ async fn create_test_user_no_profile(conn: &mut PgConnection) -> Uuid {
         attributes: serde_json::json!({}),
         roles: None,
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     create_user(&mut *conn, &new_user)
         .await
@@ -680,6 +682,7 @@ async fn test_get_listings_owner_exact_email_filtering() {
             attributes: serde_json::json!({}),
             roles: None,
             default_currency: "USD".to_string(),
+            preferred_locale: None,
         },
     )
     .await
@@ -716,6 +719,7 @@ async fn test_get_listings_owner_exact_email_filtering() {
             attributes: serde_json::json!({}),
             roles: None,
             default_currency: "USD".to_string(),
+            preferred_locale: None,
         },
     )
     .await
@@ -1553,5 +1557,428 @@ mod batched_override_tests {
         );
         assert!(!found.contains_key(&ids[1]), "only meets the stay");
         assert!(!found.contains_key(&ids[2]), "has none");
+    }
+
+    #[tokio::test]
+    async fn slug_update_conflict_rollback_reuse_and_legacy_noop()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::error::DbError;
+        use crate::listing::{
+            delete_listing, get_listing_by_id, get_listing_by_id_or_slug, update_listing,
+        };
+
+        static DATABASE_URL_ENV: &str = "DATABASE_URL";
+        dotenvy::dotenv().ok();
+        let test_db = sqlx_db_tester::TestPg::new(
+            env::var(DATABASE_URL_ENV)?,
+            std::path::Path::new("migrations"),
+        );
+        let pool = test_db.get_pool().await;
+        let mut conn = pool.acquire().await?;
+        let host = create_test_user_with_host_profile(&mut conn).await;
+        drop(conn);
+
+        let make = |name: &str| NewListing {
+            user_id: host,
+            name: name.to_string(),
+            description: None,
+            listing_structure_id: 1,
+            country: "Jamaica".to_string(),
+            price_per_night: Some(dec!(200.00)),
+            weekly_discount_percentage: None,
+            monthly_discount_percentage: None,
+            max_guests: 4,
+            bedrooms: 2,
+            beds: 2,
+            full_bathrooms: 1,
+            half_bathrooms: 0,
+            square_meters: None,
+            latitude: None,
+            longitude: None,
+            listing_details: None,
+            city: None,
+            base_currency: "USD".to_string(),
+            minimum_stay: 1,
+            days_between_bookings: 0,
+            commission_pct: None,
+            cleaning_fee: None,
+            damage_deposit: None,
+            guests_included: None,
+            extra_guest_fee: None,
+            is_active: true,
+            location_privacy: None,
+        };
+
+        let a = create_listing(
+            &pool,
+            &make(&format!("Coral Cove {}", Uuid::now_v7().simple())),
+        )
+        .await?;
+        let b = create_listing(
+            &pool,
+            &make(&format!("Palm Bay {}", Uuid::now_v7().simple())),
+        )
+        .await?;
+        let old_a_slug = a.slug.clone();
+        let new_a_slug = format!("coral-cove-{}", &Uuid::now_v7().simple().to_string()[..8]);
+
+        // 1. Update listing A's slug; old slug immediately reusable by listing B.
+        let updated_a = update_listing(
+            &pool,
+            a.id,
+            &UpdatedListing {
+                slug: Some(new_a_slug.clone()),
+                ..Default::default()
+            },
+        )
+        .await?;
+        assert_eq!(updated_a.slug, new_a_slug);
+        assert!(get_listing_by_id_or_slug(&pool, &old_a_slug).await.is_err());
+
+        let updated_b = update_listing(
+            &pool,
+            b.id,
+            &UpdatedListing {
+                slug: Some(old_a_slug.clone()),
+                ..Default::default()
+            },
+        )
+        .await?;
+        assert_eq!(updated_b.slug, old_a_slug);
+
+        // 2. Duplicate active slug fails atomically (no partial save, no orphan history row).
+        let history_before: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM listing_history WHERE listing_id = $1")
+                .bind(b.id)
+                .fetch_one(&pool)
+                .await?;
+        let conflict = update_listing(
+            &pool,
+            b.id,
+            &UpdatedListing {
+                name: Some("Should Roll Back".into()),
+                slug: Some(new_a_slug.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(matches!(conflict, Err(DbError::ListingSlugExists)));
+        let b_after = get_listing_by_id(&pool, b.id).await?;
+        assert_eq!(b_after.listing.name, b.name);
+        assert_eq!(b_after.listing.slug, old_a_slug);
+        let history_after: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM listing_history WHERE listing_id = $1")
+                .bind(b.id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(history_before, history_after);
+
+        // 3. Soft-deleting A releases its slug and blocks further updates to A.
+        delete_listing(&pool, a.id, false).await?;
+        let update_deleted = update_listing(
+            &pool,
+            a.id,
+            &UpdatedListing {
+                description: Some("Nope".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(matches!(
+            update_deleted,
+            Err(DbError::Sqlx(sqlx::Error::RowNotFound))
+        ));
+
+        let b_reused = update_listing(
+            &pool,
+            b.id,
+            &UpdatedListing {
+                slug: Some(new_a_slug.clone()),
+                ..Default::default()
+            },
+        )
+        .await?;
+        assert_eq!(b_reused.slug, new_a_slug);
+
+        // 4. Legacy short slug is not blocked on unrelated edits when unchanged or None.
+        let legacy_slug = format!("v{}", &Uuid::now_v7().simple().to_string()[..1]);
+        sqlx::query("UPDATE listing SET slug = $1 WHERE id = $2")
+            .bind(&legacy_slug)
+            .bind(b.id)
+            .execute(&pool)
+            .await?;
+        let b_legacy = update_listing(
+            &pool,
+            b.id,
+            &UpdatedListing {
+                description: Some("Updated description".into()),
+                slug: Some(legacy_slug.clone()),
+                ..Default::default()
+            },
+        )
+        .await?;
+        assert_eq!(b_legacy.slug, legacy_slug);
+        assert_eq!(b_legacy.description.as_deref(), Some("Updated description"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_reorder_listing_images_updates_order_preserves_primary_and_appends_concurrent()
+    -> crate::error::Result<()> {
+        let mut conn = setup_test_db().await;
+        let mut tx = conn.begin().await?;
+
+        let user_id = create_test_user_with_host_profile(&mut tx).await;
+        let base_listing = |name: &str| NewListing {
+            name: name.to_string(),
+            user_id,
+            description: None,
+            listing_structure_id: 1,
+            country: "Jamaica".to_string(),
+            price_per_night: None,
+            weekly_discount_percentage: None,
+            monthly_discount_percentage: None,
+            max_guests: 2,
+            bedrooms: 1,
+            beds: 1,
+            full_bathrooms: 1,
+            half_bathrooms: 0,
+            square_meters: None,
+            latitude: None,
+            longitude: None,
+            listing_details: None,
+            city: None,
+            base_currency: "USD".to_string(),
+            minimum_stay: 1,
+            days_between_bookings: 0,
+            commission_pct: Some(dec!(0.0000)),
+            cleaning_fee: None,
+            damage_deposit: None,
+            guests_included: None,
+            extra_guest_fee: None,
+            is_active: true,
+            location_privacy: None,
+        };
+        let listing = create_listing(&mut *tx, &base_listing("Reorder Villa")).await?;
+        let other_listing = create_listing(&mut *tx, &base_listing("Other Villa")).await?;
+
+        let batch: Vec<_> = (0..4)
+            .map(|i| {
+                let md = common::models::PendingImageMetadata {
+                    client_file_id: i.to_string(),
+                    content_type: "image/jpeg".to_string(),
+                    size_bytes: 1024,
+                    display_order: i,
+                };
+                (Uuid::now_v7(), md, format!("https://upload.url/{i}"))
+            })
+            .collect();
+        let presigns = create_listing_image_presigns(&mut *tx, listing.id, &batch).await?;
+        let (p0, p1, p2, p_pending) = (
+            presigns[0].id,
+            presigns[1].id,
+            presigns[2].id,
+            presigns[3].id,
+        );
+        for (i, id) in [p0, p1, p2].iter().enumerate() {
+            mark_listing_image_processed(&mut *tx, *id, format!("https://cdn.test/{i}.jpg"))
+                .await?;
+        }
+        let variant_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO listing_image (id, listing_id, parent_id, client_file_id, resolution, status, size_bytes, content_type, upload_url)
+             VALUES ($1, $2, $3, '0', 'Thumbnail400w', 'Processed', 512, 'image/webp', 'https://cdn.test/thumb.webp')",
+        )
+        .bind(variant_id)
+        .bind(listing.id)
+        .bind(p0)
+        .execute(&mut *tx)
+        .await?;
+
+        let other_batch = [(
+            Uuid::now_v7(),
+            common::models::PendingImageMetadata {
+                client_file_id: "0".to_string(),
+                content_type: "image/jpeg".to_string(),
+                size_bytes: 1024,
+                display_order: 0,
+            },
+            "https://upload.url/other".to_string(),
+        )];
+        let other_presigns =
+            create_listing_image_presigns(&mut *tx, other_listing.id, &other_batch).await?;
+        let other_photo = other_presigns[0].id;
+        mark_listing_image_processed(
+            &mut *tx,
+            other_photo,
+            "https://cdn.test/other.jpg".to_string(),
+        )
+        .await?;
+
+        // Duplicate IDs rejected without changing rows.
+        let dup = reorder_listing_images(&mut tx, listing.id, &[p0, p0]).await;
+        assert!(matches!(dup, Err(DbError::ValidationError(_))));
+
+        // Cross-listing, unknown, variant, and pending IDs are rejected with RowNotFound.
+        for bad_id in [other_photo, Uuid::now_v7(), variant_id, p_pending] {
+            let err = reorder_listing_images(&mut tx, listing.id, &[p0, bad_id]).await;
+            assert!(
+                matches!(err, Err(DbError::Sqlx(sqlx::Error::RowNotFound))),
+                "expected RowNotFound for {bad_id}, got {err:?}"
+            );
+        }
+
+        let before_updated_at: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT updated_at FROM listing WHERE id = $1")
+                .bind(listing.id)
+                .fetch_one(&mut *tx)
+                .await?;
+
+        // Partial submitted list preserves order for known IDs and appends p1 at the end.
+        let final_order = reorder_listing_images(&mut tx, listing.id, &[p2, p0]).await?;
+        assert_eq!(final_order, vec![p2, p0, p1]);
+
+        let rows: Vec<(Uuid, i32, bool)> = sqlx::query_as(
+            "SELECT id, display_order, is_primary
+             FROM listing_image
+             WHERE listing_id = $1 AND parent_id IS NULL AND status = 'Processed'
+             ORDER BY display_order ASC",
+        )
+        .bind(listing.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        assert_eq!(
+            rows,
+            vec![(p2, 0, false), (p0, 1, true), (p1, 2, false)],
+            "display_order updated and is_primary preserved"
+        );
+
+        let after_updated_at: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT updated_at FROM listing WHERE id = $1")
+                .bind(listing.id)
+                .fetch_one(&mut *tx)
+                .await?;
+        assert!(after_updated_at >= before_updated_at);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_set_primary_listing_image_decoupled_from_display_order()
+    -> crate::error::Result<()> {
+        let mut conn = setup_test_db().await;
+        let mut tx = conn.begin().await?;
+
+        let user_id = create_test_user_with_host_profile(&mut tx).await;
+        let new_listing = |name: &str| NewListing {
+            name: name.to_string(),
+            user_id,
+            description: None,
+            listing_structure_id: 1,
+            country: "Jamaica".to_string(),
+            price_per_night: None,
+            weekly_discount_percentage: None,
+            monthly_discount_percentage: None,
+            max_guests: 2,
+            bedrooms: 1,
+            beds: 1,
+            full_bathrooms: 1,
+            half_bathrooms: 0,
+            square_meters: None,
+            latitude: None,
+            longitude: None,
+            listing_details: None,
+            city: None,
+            base_currency: "USD".to_string(),
+            minimum_stay: 1,
+            days_between_bookings: 0,
+            commission_pct: Some(dec!(0.0000)),
+            cleaning_fee: None,
+            damage_deposit: None,
+            guests_included: None,
+            extra_guest_fee: None,
+            is_active: true,
+            location_privacy: None,
+        };
+        let listing = create_listing(&mut *tx, &new_listing("Primary Villa")).await?;
+        let other = create_listing(&mut *tx, &new_listing("Other Primary Villa")).await?;
+
+        let batch: Vec<_> = (0..4)
+            .map(|i| {
+                let md = common::models::PendingImageMetadata {
+                    client_file_id: i.to_string(),
+                    content_type: "image/jpeg".to_string(),
+                    size_bytes: 1024,
+                    display_order: i,
+                };
+                (Uuid::now_v7(), md, format!("https://upload.url/{i}"))
+            })
+            .collect();
+        let presigns = create_listing_image_presigns(&mut *tx, listing.id, &batch).await?;
+        let (p0, p1, p2, p_pending) = (
+            presigns[0].id,
+            presigns[1].id,
+            presigns[2].id,
+            presigns[3].id,
+        );
+        for (i, id) in [p0, p1, p2].iter().enumerate() {
+            mark_listing_image_processed(&mut *tx, *id, format!("https://cdn.test/{i}.jpg"))
+                .await?;
+        }
+        let variant_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO listing_image (id, listing_id, parent_id, client_file_id, resolution, status, size_bytes, content_type, upload_url)
+             VALUES ($1, $2, $3, '0', 'Thumbnail400w', 'Processed', 512, 'image/webp', 'https://cdn.test/thumb.webp')",
+        )
+        .bind(variant_id)
+        .bind(listing.id)
+        .bind(p0)
+        .execute(&mut *tx)
+        .await?;
+
+        let other_presigns = create_listing_image_presigns(
+            &mut *tx,
+            other.id,
+            &[(
+                Uuid::now_v7(),
+                common::models::PendingImageMetadata {
+                    client_file_id: "0".to_string(),
+                    content_type: "image/jpeg".to_string(),
+                    size_bytes: 1024,
+                    display_order: 0,
+                },
+                "https://upload.url/other".to_string(),
+            )],
+        )
+        .await?;
+        let other_photo = other_presigns[0].id;
+        mark_listing_image_processed(
+            &mut *tx,
+            other_photo,
+            "https://cdn.test/other.jpg".to_string(),
+        )
+        .await?;
+
+        // Invalid targets return RowNotFound without changing primary.
+        for bad_id in [other_photo, Uuid::now_v7(), variant_id, p_pending] {
+            let err = set_primary_listing_image(&mut tx, listing.id, bad_id).await;
+            assert!(
+                matches!(err, Err(DbError::Sqlx(sqlx::Error::RowNotFound))),
+                "expected RowNotFound for {bad_id}, got {err:?}"
+            );
+        }
+
+        // Choosing p2 as primary leaves display_order unchanged.
+        set_primary_listing_image(&mut tx, listing.id, p2).await?;
+        let rows: Vec<(Uuid, i32, bool)> = sqlx::query_as(
+            "SELECT id, display_order, is_primary
+             FROM listing_image
+             WHERE listing_id = $1 AND parent_id IS NULL AND status = 'Processed'
+             ORDER BY display_order ASC",
+        )
+        .bind(listing.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        assert_eq!(rows, vec![(p0, 0, false), (p1, 1, false), (p2, 2, true)]);
+        Ok(())
     }
 }

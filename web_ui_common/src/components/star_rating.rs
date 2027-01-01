@@ -7,6 +7,7 @@ use topcoat::{
 };
 
 use crate::components::svg_icon::svg_icon;
+use crate::l10n::{active_or_en, fmt, plain, t};
 use topcoat::context::Cx;
 
 /// An average rating such as "★ 4.7 (12 reviews)", or "New" when there is
@@ -27,12 +28,14 @@ pub async fn star_rating(
         "inline-flex items-center gap-1.5 text-sm",
         attrs.remove("class")
     );
+    let shown = rating.map(|r| fmt::rating(active_or_en(cx), r));
+    let count_text = review_count.map(|count| plain(cx, t!(rating_count, count: count)));
     Ok(view! {
-        if let Some(r) = rating {
+        if let Some(r) = shown {
             <span class=(root) (attrs)>
                 <span
                     role="img"
-                    aria-label=(format!("Rated {r:.1} out of 5"))
+                    aria-label=(plain(cx, t!(rating_aria, rating: r.as_str())))
                     class="inline-flex items-center gap-1 font-medium"
                 >
                     svg_icon(
@@ -42,12 +45,10 @@ pub async fn star_rating(
                             aria-hidden="true"
                         }
                     )
-                    (format!("{r:.1}"))
+                    (r.clone())
                 </span>
-                if let Some(count) = review_count {
-                    <span class="text-muted-foreground">
-                        (format!("({count} reviews)"))
-                    </span>
+                if let Some(count) = count_text {
+                    <span class="text-muted-foreground">(count)</span>
                 }
             </span>
         } else {
@@ -55,7 +56,7 @@ pub async fn star_rating(
                 <span
                     class="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground"
                 >
-                    "New"
+                    (t!(rating_new))
                 </span>
             </span>
         }
@@ -101,7 +102,10 @@ pub async fn star_rating_input(
                             class="inline-flex size-11 items-center justify-center rounded-full border border-border text-muted-foreground peer-checked:border-primary peer-checked:bg-primary peer-checked:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring"
                         >
                             (n)
-                            <span class="sr-only">(format!(" stars for {label}"))</span>
+                            <span class="sr-only">
+                                " "
+                                (plain(cx, t!(rating_input_stars, count: n, label: label.as_str())))
+                            </span>
                         </span>
                     </label>
                 }

@@ -1,3 +1,7 @@
+/// Signed-in account security & Connected Accounts page.
+pub mod account;
+/// Admin-managed global add-on service catalogue.
+pub mod addon_catalogue;
 /// Legacy path redirects.
 pub mod aliases;
 /// Sign in and sign out.
@@ -10,12 +14,20 @@ pub mod currencies;
 pub mod dashboard;
 #[cfg(test)]
 mod dashboard_tests;
+/// Early-bird discount rules on a listing's pricing page (#146).
+pub mod early_bird;
 /// One pair's rate history, scheduled-rate deletion and retirement.
 pub mod exchange_rate_history;
 /// Exchange rate table.
 pub mod exchange_rates;
 /// Listings studio.
 pub mod listings;
+/// Shared reply composer with the message-template picker (#134).
+pub mod message_composer;
+/// Per-host pre-arrival message templates (#134).
+pub mod message_templates;
+/// Google OAuth sign-in, linking, callback, and interstitial confirmation.
+pub mod oauth;
 /// Forgot-password and single-use password setup/reset flows.
 pub mod password_reset;
 /// Payout ledger.

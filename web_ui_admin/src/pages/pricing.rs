@@ -68,10 +68,6 @@ impl OverrideForm {
     }
 }
 
-async fn load(cx: &Cx) -> Result<ListingResponse> {
-    load_as(cx).await.map(|(listing, _)| listing)
-}
-
 /// The managed listing, and the user's token for writes to it.
 async fn load_as(cx: &Cx) -> Result<(ListingResponse, String)> {
     let user = host_or_admin(cx).await?;
@@ -166,11 +162,14 @@ async fn overrides_table(
     })
 }
 
-/// Seasonal pricing for one listing.
+/// Seasonal pricing and early-bird discounts for one listing.
 #[page("/admin/listings/{id}/pricing")]
 pub async fn pricing_page(cx: &Cx) -> Result<impl View> {
-    let listing = load(cx).await?;
+    let (listing, jwt) = load_as(cx).await?;
     let rows = overrides(&listing).await;
+    let (early_bird_rules, early_bird_loaded) =
+        crate::pages::early_bird::rules(cx, &jwt, &listing).await;
+    let early_bird_listing = listing.clone();
     let add = format!("/admin/listings/{}/pricing/add", listing.id);
     let label = "block text-xs font-medium text-muted-foreground";
     let input = "mt-1 block h-10 w-full rounded-lg border border-border bg-card px-3 text-sm";
@@ -262,6 +261,15 @@ pub async fn pricing_page(cx: &Cx) -> Result<impl View> {
                     overrides_table(listing: listing, rows: rows, error: None)
                 </div>
             </div>
+            <section id="early-bird-rules" class="scroll-mt-24 rounded-xl border border-border p-5">
+                crate::pages::early_bird::early_bird_rules(
+                    listing: early_bird_listing,
+                    rules: early_bird_rules,
+                    loaded: early_bird_loaded,
+                    error: None,
+                    add_form: crate::pages::early_bird::RuleForm::default()
+                )
+            </section>
         </div>
     })
 }

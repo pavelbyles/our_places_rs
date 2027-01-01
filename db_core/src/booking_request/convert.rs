@@ -7,7 +7,8 @@ use crate::booking::{cancel_guest_holds, insert_hold};
 use crate::error::{DbError, Result};
 use crate::models::{Booking, BookingMetadata, DbBookingRequest, DbMessageSenderRole};
 use common::booking_request::{
-    DeclineReason, RequestOrigin, RequestRefusal, RequestStatus, StayPriceSnapshot,
+    DeclineReason, RequestOrigin, RequestRefusal, RequestStatus, RequestedAddonSnapshot,
+    StayPriceSnapshot,
 };
 use sqlx::PgPool;
 use sqlx::types::Json;
@@ -75,6 +76,12 @@ pub async fn convert_offer_to_hold(pool: &PgPool, checkout: &OfferCheckout) -> R
         return Err(DbError::ListingUnavailable);
     }
     let snapshot = quote_snapshot.as_ref().unwrap_or(&request.price_snapshot.0);
+    // The accepted price is honoured as frozen (D1), with no re-match, but the
+    // stored terms are untrusted and checked as `reapply` checks them.
+    snapshot.checked_early_bird().map_err(|e| {
+        tracing::error!(request_id = %request.id, error = %e, "request snapshot early bird is corrupt");
+        DbError::EarlyBirdPricing(e)
+    })?;
     crate::currency::ensure_active(&mut tx, &snapshot.currency).await?;
     // Defence in depth: the offer has held these dates all along.
     check_dates_free(
@@ -114,6 +121,7 @@ pub async fn convert_offer_to_hold(pool: &PgPool, checkout: &OfferCheckout) -> R
             metadata AS "metadata: Json<BookingMetadata>",
             promo_code_id, current_quote_id, expires_at, first_response_at,
             decline_reason AS "decline_reason: DeclineReason", decline_note, booking_id,
+            requested_addons AS "requested_addons: Json<Vec<RequestedAddonSnapshot>>",
             created_at, updated_at
         "#,
         request.id,

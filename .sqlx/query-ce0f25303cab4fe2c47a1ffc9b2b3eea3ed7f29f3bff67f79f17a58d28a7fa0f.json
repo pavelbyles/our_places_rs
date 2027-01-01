@@ -1,0 +1,83 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id, listing_id, kind, percent, lead_days, book_by, window_start, window_end,\n            is_active, created_at, updated_at\n        FROM listing_early_bird_rule\n        WHERE listing_id = ANY($1) AND is_active AND deleted_at IS NULL\n          AND (kind = 'lead_time' OR (book_by >= $2 AND window_end >= $2))\n        ORDER BY listing_id, created_at, id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "listing_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "percent",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 4,
+        "name": "lead_days",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "book_by",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 6,
+        "name": "window_start",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 7,
+        "name": "window_end",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 8,
+        "name": "is_active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ce0f25303cab4fe2c47a1ffc9b2b3eea3ed7f29f3bff67f79f17a58d28a7fa0f"
+}

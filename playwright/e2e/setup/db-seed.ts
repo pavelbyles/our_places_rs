@@ -42,7 +42,11 @@ DELETE FROM host_payout_ledger WHERE booking_id IN (SELECT id FROM e2e_bookings)
 DELETE FROM reservation_change_request WHERE booking_id IN (SELECT id FROM e2e_bookings)
                                           OR initiated_by_id IN (SELECT id FROM e2e_users)
                                           OR responder_id IN (SELECT id FROM e2e_users);
+DELETE FROM booking_addon WHERE booking_id IN (SELECT id FROM e2e_bookings);
 DELETE FROM booking WHERE id IN (SELECT id FROM e2e_bookings);
+DELETE FROM listing_addon
+  WHERE listing_id IN (SELECT id FROM listing WHERE user_id IN (SELECT id FROM e2e_users) OR name LIKE 'E2E listing %')
+     OR (listing_id = '018f3a5e-6b9c-7000-8000-000000000001' AND name LIKE 'E2E %');
 DELETE FROM listing WHERE user_id IN (SELECT id FROM e2e_users) OR name LIKE 'E2E listing %';
 DELETE FROM "user" WHERE id IN (SELECT id FROM e2e_users);
 COMMIT;
@@ -211,7 +215,7 @@ export async function seedTestData(): Promise<void> {
         ${KNOWN_LOCATION.latitude},
         ${KNOWN_LOCATION.longitude},
         'approximate'
-    ) ON CONFLICT (slug) DO UPDATE SET
+    ) ON CONFLICT (slug) WHERE deleted_at IS NULL DO UPDATE SET
         listing_details = EXCLUDED.listing_details,
         latitude = EXCLUDED.latitude,
         longitude = EXCLUDED.longitude,

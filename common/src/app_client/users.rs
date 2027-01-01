@@ -139,10 +139,20 @@ pub async fn restore_user(id: Uuid) -> Result<UserResponse> {
 
 /// Changes a user.
 pub async fn update_user(id: Uuid, req: &UpdateUserRequest) -> Result<UserResponse> {
-    let url = format!("{}/api/v1/users/user/{}", user_api_url(), id);
-    let audience = user_api_audience();
-    let res = get_client()
-        .patch(&url, &audience, req)
+    update_user_at(get_client(), &user_api_url(), &user_api_audience(), id, req).await
+}
+
+/// Changes a user against an explicit `user_api` base URL.
+pub async fn update_user_at(
+    client: &AuthenticatedClient,
+    api_url: &str,
+    audience: &str,
+    id: Uuid,
+    req: &UpdateUserRequest,
+) -> Result<UserResponse> {
+    let url = format!("{}/api/v1/users/user/{}", api_url.trim_end_matches('/'), id);
+    let res = client
+        .patch(&url, audience, req)
         .await
         .context("Failed to connect to user service")?;
 
@@ -159,10 +169,19 @@ pub async fn update_user(id: Uuid, req: &UpdateUserRequest) -> Result<UserRespon
 
 /// Creates a user.
 pub async fn create_user(req: &NewUserRequest) -> Result<UserResponse> {
-    let url = format!("{}/api/v1/users", user_api_url());
-    let audience = user_api_audience();
-    let res = get_client()
-        .post(&url, &audience, req)
+    create_user_at(get_client(), &user_api_url(), &user_api_audience(), req).await
+}
+
+/// Creates a user against an explicit `user_api` base URL.
+pub async fn create_user_at(
+    client: &AuthenticatedClient,
+    api_url: &str,
+    audience: &str,
+    req: &NewUserRequest,
+) -> Result<UserResponse> {
+    let url = format!("{}/api/v1/users", api_url.trim_end_matches('/'));
+    let res = client
+        .post(&url, audience, req)
         .await
         .context("Failed to connect to user service")?;
 

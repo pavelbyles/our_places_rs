@@ -383,3 +383,278 @@ async fn request_convert_an_offer_over_a_new_block_creates_no_hold() {
     );
     assert_eq!(bookings_on(&pool, offer.villa).await, 0);
 }
+
+#[tokio::test]
+async fn request_convert_quoted_addons_snapshot_into_booking_addon_and_history() {
+    use super::{NewQuote, QuoteAddonOptions, send_quote_with_addons};
+    use crate::addon::{create_listing_addon, get_booking_addons};
+    use crate::booking::get_booking_history;
+    use common::addon::{
+        AddonDateMode, AddonPricingUnit, CreateListingAddonRequest, SelectedAddonInput,
+    };
+    use common::booking_request::AddonQuoteInput;
+
+    let test_db = migrated_db();
+    let pool = test_db.get_pool().await;
+    let (villa, host) = listing_in_mode(&pool, "instant", 0).await;
+    let guest = raw_user(&pool).await;
+
+    let fixed = create_listing_addon(
+        &pool,
+        villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Grocery Pre-Stock".to_string(),
+            description: String::default(),
+            pricing_unit: AddonPricingUnit::PerStay,
+            unit_price: Some(dec!(60.00)),
+            is_taxable: false,
+            min_quantity: 1,
+            max_quantity: 2,
+            date_mode: AddonDateMode::None,
+            note_prompt: None,
+            sort_order: 1,
+        },
+    )
+    .await
+    .expect("fixed");
+    let chef = create_listing_addon(
+        &pool,
+        villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Private Chef".to_string(),
+            description: String::default(),
+            pricing_unit: AddonPricingUnit::QuoteOnRequest,
+            unit_price: None,
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 2,
+            date_mode: AddonDateMode::Required,
+            note_prompt: None,
+            sort_order: 2,
+        },
+    )
+    .await
+    .expect("chef");
+    let declined_addon = create_listing_addon(
+        &pool,
+        villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Spa Day".to_string(),
+            description: String::default(),
+            pricing_unit: AddonPricingUnit::QuoteOnRequest,
+            unit_price: None,
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 1,
+            date_mode: AddonDateMode::None,
+            note_prompt: None,
+            sort_order: 3,
+        },
+    )
+    .await
+    .expect("spa");
+
+    let mut req = new_request(villa, guest, day(3, 1), day(3, 4));
+    req.snapshot.exchange_rate = dec!(1.5);
+    req.selected_addons = vec![
+        SelectedAddonInput {
+            listing_addon_id: fixed.id,
+            quantity: 1,
+            service_date: None,
+            guest_note: None,
+            expected_unit_price: None,
+            expected_is_taxable: None,
+        },
+        SelectedAddonInput {
+            listing_addon_id: chef.id,
+            quantity: 1,
+            service_date: Some(day(3, 2)),
+            guest_note: Some("Gluten free".to_string()),
+            expected_unit_price: None,
+            expected_is_taxable: None,
+        },
+        SelectedAddonInput {
+            listing_addon_id: declined_addon.id,
+            quantity: 1,
+            service_date: None,
+            guest_note: None,
+            expected_unit_price: None,
+            expected_is_taxable: None,
+        },
+    ];
+    let created = create_request(&pool, &req).await.expect("create");
+
+    let quotes = [
+        AddonQuoteInput {
+            listing_addon_id: chef.id,
+            unit_price: Some(dec!(200.00)),
+            declined: false,
+        },
+        AddonQuoteInput {
+            listing_addon_id: declined_addon.id,
+            unit_price: None,
+            declined: true,
+        },
+    ];
+    let sent = send_quote_with_addons(
+        &pool,
+        created.request.id,
+        Actor {
+            id: host,
+            role: DbMessageSenderRole::Host,
+        },
+        &NewQuote {
+            stay_price_base: dec!(300.00),
+            terms: "Chef confirmed",
+            snapshot: StayPriceSnapshot {
+                exchange_rate: dec!(1.5),
+                ..snapshot()
+            },
+            valid_hours: 48,
+        },
+        QuoteAddonOptions {
+            addon_quotes: &quotes,
+            expected_quote_id: Some(None),
+        },
+    )
+    .await
+    .expect("quote");
+
+    let converted = convert_offer_to_hold(
+        &pool,
+        &checkout(created.request.id, guest, Some(sent.quote.id)),
+    )
+    .await
+    .expect("convert");
+
+    // Fixed: 60 * 1.5 = 90.00 (non-taxable); Chef: 200 * 1.5 = 300.00 (taxable, tax = 45.00).
+    assert_eq!(converted.booking.addons_subtotal, dec!(390.00));
+    assert_eq!(converted.booking.taxable_addons_subtotal, dec!(300.00));
+
+    let rows = get_booking_addons(&pool, converted.booking.id)
+        .await
+        .expect("booking_addon rows");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].listing_addon_id, Some(fixed.id));
+    assert_eq!(rows[0].unit_price_listing, dec!(60.00));
+    assert_eq!(rows[0].unit_price_payment, dec!(90.00));
+    assert_eq!(rows[0].line_subtotal, dec!(90.00));
+    assert_eq!(rows[0].line_tax, dec!(0.00));
+
+    assert_eq!(rows[1].listing_addon_id, Some(chef.id));
+    assert_eq!(rows[1].unit_price_listing, dec!(200.00));
+    assert_eq!(rows[1].unit_price_payment, dec!(300.00));
+    assert_eq!(rows[1].line_subtotal, dec!(300.00));
+    assert_eq!(rows[1].line_tax, dec!(45.00));
+    assert_eq!(rows[1].service_date, Some(day(3, 2)));
+    assert_eq!(rows[1].guest_note.as_deref(), Some("Gluten free"));
+
+    let history = get_booking_history(&pool, converted.booking.id)
+        .await
+        .expect("history");
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].addons_subtotal, dec!(390.00));
+    assert_eq!(history[0].addons_snapshot.0.len(), 2);
+    assert_eq!(
+        history[0].addons_snapshot.0[1].guest_note.as_deref(),
+        Some("Gluten free")
+    );
+}
+
+/// A snapshot with a 10% lead-time early bird on rule `rule_id`.
+fn early_bird_snapshot(rule_id: Uuid, percent: Decimal) -> StayPriceSnapshot {
+    StayPriceSnapshot {
+        early_bird: Some(common::early_bird::EarlyBirdTerms {
+            rule_id,
+            kind: common::early_bird::EarlyBirdKind::LeadTime { lead_days: 30 },
+            percent,
+        }),
+        early_bird_discount: dec!(30.00),
+        discounted_subtotal: dec!(270.00),
+        platform_fee: dec!(13.50),
+        tax_value: Some(dec!(40.50)),
+        total_price: dec!(324.00),
+        ..snapshot()
+    }
+}
+
+async fn early_bird_rule(pool: &PgPool, villa: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO listing_early_bird_rule (listing_id, kind, percent, lead_days)
+         VALUES ($1, 'lead_time', 10, 30) RETURNING id",
+    )
+    .bind(villa)
+    .fetch_one(pool)
+    .await
+    .expect("rule")
+}
+
+#[tokio::test]
+async fn request_convert_honours_the_snapshot_early_bird_after_the_rule_is_deleted() {
+    let test_db = migrated_db();
+    let pool = test_db.get_pool().await;
+    let offer = accepted(&pool, snapshot()).await;
+    let rule = early_bird_rule(&pool, offer.villa).await;
+    sqlx::query("UPDATE booking_request SET price_snapshot = $2 WHERE id = $1")
+        .bind(offer.id)
+        .bind(sqlx::types::Json(early_bird_snapshot(rule, dec!(10))))
+        .execute(&pool)
+        .await
+        .expect("set snapshot");
+    sqlx::query("UPDATE listing_early_bird_rule SET deleted_at = NOW() WHERE id = $1")
+        .bind(rule)
+        .execute(&pool)
+        .await
+        .expect("delete rule");
+
+    let converted = convert_offer_to_hold(&pool, &checkout(offer.id, offer.guest, None))
+        .await
+        .expect("convert");
+    let b = &converted.booking;
+    assert_eq!(b.early_bird_rule_id, Some(rule));
+    assert_eq!(b.early_bird_discount, dec!(30.00));
+    assert_eq!(b.accommodation_net(), dec!(270.00));
+    assert_eq!(b.total_price, dec!(324.00));
+}
+
+#[tokio::test]
+async fn request_convert_refuses_corrupt_snapshot_early_bird_terms() {
+    let test_db = migrated_db();
+    let pool = test_db.get_pool().await;
+    let offer = accepted(&pool, snapshot()).await;
+    let rule = early_bird_rule(&pool, offer.villa).await;
+    let corrupt = [
+        early_bird_snapshot(rule, dec!(150)),
+        StayPriceSnapshot {
+            early_bird_discount: dec!(301.00),
+            ..early_bird_snapshot(rule, dec!(10))
+        },
+        StayPriceSnapshot {
+            early_bird: None,
+            ..early_bird_snapshot(rule, dec!(10))
+        },
+    ];
+    for bad in corrupt {
+        sqlx::query("UPDATE booking_request SET price_snapshot = $2 WHERE id = $1")
+            .bind(offer.id)
+            .bind(sqlx::types::Json(&bad))
+            .execute(&pool)
+            .await
+            .expect("set snapshot");
+
+        let result = convert_offer_to_hold(&pool, &checkout(offer.id, offer.guest, None)).await;
+        assert!(
+            matches!(
+                result,
+                Err(DbError::EarlyBirdPricing(
+                    common::early_bird::EarlyBirdError::CorruptTerms
+                ))
+            ),
+            "{bad:?}: {result:?}"
+        );
+        assert_eq!(bookings_on(&pool, offer.villa).await, 0);
+    }
+}

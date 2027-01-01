@@ -34,7 +34,7 @@ test.describe('Guest Portal - Checkout Flow & Date Hold', () => {
     await expect(page.locator('#breakdown-tax')).toContainText('498.75');
     await expect(page.locator('#breakdown-damage-deposit')).toContainText('150.00');
     await expect(page.locator('#breakdown-platform-fee')).toContainText('162.50');
-    await expect(page.locator('#breakdown-total')).toContainText('USD $4,136.25');
+    await expect(page.locator('#breakdown-total')).toContainText('US$4,136.25');
     await expect(page.locator('#guest-email')).toHaveValue(guest.email);
   });
 

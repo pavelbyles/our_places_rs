@@ -55,13 +55,15 @@ pub async fn insert_tax_document(
             jmd_total_amount,
             line_items,
             promo_code,
-            promo_discount
+            promo_discount,
+            early_bird_percent,
+            early_bird_discount
         )
         VALUES (
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
             $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
             $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
-            $31, $32, $33, $34, $35, $36, $37
+            $31, $32, $33, $34, $35, $36, $37, $38, $39
         )
         RETURNING
             id,
@@ -102,6 +104,8 @@ pub async fn insert_tax_document(
             line_items,
             promo_code,
             promo_discount,
+            early_bird_percent,
+            early_bird_discount,
             created_at
         "#,
         doc.document_type as TaxDocumentType,
@@ -140,7 +144,9 @@ pub async fn insert_tax_document(
         doc.jmd_total_amount,
         doc.line_items,
         doc.promo_code,
-        doc.promo_discount
+        doc.promo_discount,
+        doc.early_bird_percent,
+        doc.early_bird_discount
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -199,6 +205,8 @@ pub async fn supersede_active(
             line_items,
             promo_code,
             promo_discount,
+            early_bird_percent,
+            early_bird_discount,
             created_at
         "#,
         booking_id,
@@ -257,6 +265,8 @@ where
             line_items,
             promo_code,
             promo_discount,
+            early_bird_percent,
+            early_bird_discount,
             created_at
         FROM tax_document
         WHERE booking_id = $1
@@ -321,6 +331,8 @@ where
             line_items,
             promo_code,
             promo_discount,
+            early_bird_percent,
+            early_bird_discount,
             created_at
         FROM tax_document
         WHERE booking_id = $1 AND document_number = $2
@@ -403,9 +415,19 @@ pub async fn issue_payment_receipt(
         full_name
     };
 
+    let addons = crate::addon::get_booking_addons(&mut *conn, booking.id).await?;
+    let taxable_addons_subtotal = if addons.is_empty() {
+        booking.taxable_addons_subtotal
+    } else {
+        addons
+            .iter()
+            .filter(|a| a.is_taxable)
+            .fold(Decimal::ZERO, |acc, a| acc + a.line_subtotal)
+    };
+
     let accommodation_net = booking.accommodation_net();
     let cleaning_fee = booking.cleaning_net();
-    let taxable_amount = accommodation_net + cleaning_fee;
+    let taxable_amount = accommodation_net + cleaning_fee + taxable_addons_subtotal;
     let tax_rate = booking.tax_rate;
     let tax_amount = booking
         .tax_value
@@ -430,6 +452,8 @@ pub async fn issue_payment_receipt(
         tax_rate,
         tax_amount: (accommodation_net * tax_rate).round_dp(2),
         total_amount: accommodation_net + (accommodation_net * tax_rate).round_dp(2),
+        kind: common::tax_document::InvoiceLineKind::Stay,
+        listing_addon_id: None,
     });
 
     if cleaning_fee > Decimal::ZERO {
@@ -441,7 +465,15 @@ pub async fn issue_payment_receipt(
             tax_rate,
             tax_amount: (cleaning_fee * tax_rate).round_dp(2),
             total_amount: cleaning_fee + (cleaning_fee * tax_rate).round_dp(2),
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
+    }
+
+    for addon in &addons {
+        line_items.push(common::tax_document::InvoiceLineItem::from_booking_addon(
+            addon, tax_rate,
+        ));
     }
 
     if platform_fee > Decimal::ZERO {
@@ -453,6 +485,8 @@ pub async fn issue_payment_receipt(
             tax_rate: Decimal::ZERO,
             tax_amount: Decimal::ZERO,
             total_amount: platform_fee,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -465,6 +499,8 @@ pub async fn issue_payment_receipt(
             tax_rate: Decimal::ZERO,
             tax_amount: Decimal::ZERO,
             total_amount: damage_deposit,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -509,6 +545,8 @@ pub async fn issue_payment_receipt(
         line_items: line_items_val,
         promo_code: promo_code_of(booking),
         promo_discount: booking.promo_stay_discount + booking.promo_cleaning_discount,
+        early_bird_percent: early_bird_percent_of(booking),
+        early_bird_discount: booking.early_bird_discount,
     };
 
     insert_tax_document(conn, &new_doc).await
@@ -565,9 +603,27 @@ pub async fn issue_tax_invoice(
         full_name
     };
 
+    let addons = crate::addon::get_booking_addons(&mut *conn, booking.id).await?;
+    let (addons_subtotal, taxable_addons_subtotal) = if addons.is_empty() {
+        (booking.addons_subtotal, booking.taxable_addons_subtotal)
+    } else {
+        addons
+            .iter()
+            .fold((Decimal::ZERO, Decimal::ZERO), |(sub, tax_sub), a| {
+                (
+                    sub + a.line_subtotal,
+                    if a.is_taxable {
+                        tax_sub + a.line_subtotal
+                    } else {
+                        tax_sub
+                    },
+                )
+            })
+    };
+
     let accommodation_net = booking.accommodation_net();
     let cleaning_fee = booking.cleaning_net();
-    let taxable_amount = accommodation_net + cleaning_fee;
+    let taxable_amount = accommodation_net + cleaning_fee + taxable_addons_subtotal;
     let tax_rate = booking.tax_rate;
     let tax_amount = booking
         .tax_value
@@ -575,7 +631,8 @@ pub async fn issue_tax_invoice(
     let platform_fee = booking.platform_fee;
     // Damage deposit is strictly excluded from tax invoice total
     let damage_deposit = Decimal::ZERO;
-    let total_amount = taxable_amount + tax_amount + platform_fee;
+    let total_amount =
+        accommodation_net + cleaning_fee + addons_subtotal + tax_amount + platform_fee;
 
     let jmd_tax_amount = (tax_amount * jmd_exchange_rate).round_dp(2);
     let jmd_total_amount = (total_amount * jmd_exchange_rate).round_dp(2);
@@ -593,6 +650,8 @@ pub async fn issue_tax_invoice(
         tax_rate,
         tax_amount: (accommodation_net * tax_rate).round_dp(2),
         total_amount: accommodation_net + (accommodation_net * tax_rate).round_dp(2),
+        kind: common::tax_document::InvoiceLineKind::Stay,
+        listing_addon_id: None,
     });
 
     if cleaning_fee > Decimal::ZERO {
@@ -604,7 +663,15 @@ pub async fn issue_tax_invoice(
             tax_rate,
             tax_amount: (cleaning_fee * tax_rate).round_dp(2),
             total_amount: cleaning_fee + (cleaning_fee * tax_rate).round_dp(2),
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
+    }
+
+    for addon in &addons {
+        line_items.push(common::tax_document::InvoiceLineItem::from_booking_addon(
+            addon, tax_rate,
+        ));
     }
 
     if platform_fee > Decimal::ZERO {
@@ -616,6 +683,8 @@ pub async fn issue_tax_invoice(
             tax_rate: Decimal::ZERO,
             tax_amount: Decimal::ZERO,
             total_amount: platform_fee,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -660,6 +729,8 @@ pub async fn issue_tax_invoice(
         line_items: line_items_val,
         promo_code: promo_code_of(booking),
         promo_discount: booking.promo_stay_discount + booking.promo_cleaning_discount,
+        early_bird_percent: early_bird_percent_of(booking),
+        early_bird_discount: booking.early_bird_discount,
     };
 
     insert_tax_document(conn, &new_doc).await
@@ -716,6 +787,8 @@ where
             line_items,
             promo_code,
             promo_discount,
+            early_bird_percent,
+            early_bird_discount,
             created_at
         FROM tax_document
         WHERE booking_id = $1 AND document_type = $2 AND status = 'issued'::tax_document_status
@@ -727,6 +800,16 @@ where
     .await?;
 
     Ok(row)
+}
+
+/// The early-bird percentage, when the booking has a non-zero early bird
+/// to show on its documents (#146).
+fn early_bird_percent_of(booking: &Booking) -> Option<Decimal> {
+    booking
+        .early_bird_terms
+        .as_ref()
+        .filter(|_| booking.early_bird_discount > Decimal::ZERO)
+        .map(|terms| terms.0.percent)
 }
 
 /// The code a booking redeemed, for showing on its documents.
@@ -743,6 +826,19 @@ pub async fn issue_refund_receipt(
     booking: &Booking,
     supplier: &SupplierInfo,
     booking_history_id: Option<Uuid>,
+) -> Result<TaxDocumentRow> {
+    issue_refund_receipt_with_initiator(conn, booking, supplier, booking_history_id, false).await
+}
+
+/// Issues a statutory refund receipt (`REF-YYYY-{code}`) upon booking
+/// cancellation, supporting both policy-based guest cancellation and 100%
+/// host-initiated cancellation.
+pub async fn issue_refund_receipt_with_initiator(
+    conn: &mut PgConnection,
+    booking: &Booking,
+    supplier: &SupplierInfo,
+    booking_history_id: Option<Uuid>,
+    host_cancellation: bool,
 ) -> Result<TaxDocumentRow> {
     let issue_date = Utc::now();
 
@@ -783,6 +879,10 @@ pub async fn issue_refund_receipt(
     let recipient_company_name = booking.metadata.business_company_name.clone();
     let recipient_trn = booking.metadata.business_tax_id.clone();
 
+    let addons = crate::addon::get_booking_addons(&mut *conn, booking.id).await?;
+    let refundable_addons: Vec<common::cancellation::RefundableAddon> =
+        addons.iter().map(Into::into).collect();
+
     let accommodation_net = booking.accommodation_net();
     let amounts = common::cancellation::RefundableAmounts::new(
         accommodation_net,
@@ -791,16 +891,21 @@ pub async fn issue_refund_receipt(
         booking.platform_fee,
         booking.tax_rate,
         booking.total_price,
-    );
-
-    let quote = common::cancellation::quote_refund(
-        booking.cancellation_policy,
-        amounts,
-        booking.created_at,
-        booking.date_from,
-        issue_date,
     )
-    .map_err(|e| crate::error::DbError::ValidationError(e.to_string()))?;
+    .with_addons(refundable_addons);
+
+    let quote = if host_cancellation {
+        common::cancellation::quote_host_cancellation(amounts)
+    } else {
+        common::cancellation::quote_refund(
+            booking.cancellation_policy,
+            amounts,
+            booking.created_at,
+            booking.date_from,
+            issue_date,
+        )
+        .map_err(|e| crate::error::DbError::ValidationError(e.to_string()))?
+    };
 
     let mut line_items = Vec::new();
     if quote.accommodation_refund > Decimal::ZERO {
@@ -816,6 +921,8 @@ pub async fn issue_refund_receipt(
             tax_rate: booking.tax_rate,
             tax_amount: acc_tax,
             total_amount: quote.accommodation_refund + acc_tax,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -829,7 +936,22 @@ pub async fn issue_refund_receipt(
             tax_rate: booking.tax_rate,
             tax_amount: clean_tax,
             total_amount: quote.cleaning_refund + clean_tax,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
+    }
+
+    let mut taxable_addons_refund = Decimal::ZERO;
+    for (addon_refund, src) in quote.addon_refunds.iter().zip(addons.iter()) {
+        if src.is_taxable {
+            taxable_addons_refund += addon_refund.refund_amount;
+        }
+        if addon_refund.refund_amount > Decimal::ZERO || addon_refund.refund_tax > Decimal::ZERO {
+            line_items.push(common::tax_document::InvoiceLineItem::from_addon_refund(
+                addon_refund,
+                booking.tax_rate,
+            ));
+        }
     }
 
     if quote.deposit_refund > Decimal::ZERO {
@@ -841,6 +963,8 @@ pub async fn issue_refund_receipt(
             tax_rate: Decimal::ZERO,
             tax_amount: Decimal::ZERO,
             total_amount: quote.deposit_refund,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -853,6 +977,8 @@ pub async fn issue_refund_receipt(
             tax_rate: Decimal::ZERO,
             tax_amount: Decimal::ZERO,
             total_amount: quote.platform_fee_refund,
+            kind: common::tax_document::InvoiceLineKind::Stay,
+            listing_addon_id: None,
         });
     }
 
@@ -885,7 +1011,7 @@ pub async fn issue_refund_receipt(
         jmd_exchange_rate,
         accommodation_net: quote.accommodation_refund,
         cleaning_fee: quote.cleaning_refund,
-        taxable_amount: quote.accommodation_refund + quote.cleaning_refund,
+        taxable_amount: quote.accommodation_refund + quote.cleaning_refund + taxable_addons_refund,
         tax_rate: booking.tax_rate,
         tax_amount: quote.tax_refund,
         platform_fee: quote.platform_fee_refund,
@@ -900,6 +1026,8 @@ pub async fn issue_refund_receipt(
         line_items: line_items_val,
         promo_code: promo_code_of(booking),
         promo_discount: booking.promo_stay_discount + booking.promo_cleaning_discount,
+        early_bird_percent: early_bird_percent_of(booking),
+        early_bird_discount: booking.early_bird_discount,
     };
 
     insert_tax_document(conn, &new_doc).await
@@ -951,6 +1079,7 @@ mod tests {
             attributes: serde_json::json!({}),
             roles: Some(vec![crate::models::UserRole::Host]),
             default_currency: "USD".to_string(),
+            preferred_locale: None,
         };
         crate::user::create_user(&mut *tx, &host_user)
             .await
@@ -1018,6 +1147,7 @@ mod tests {
             attributes: serde_json::json!({}),
             roles: Some(vec![crate::models::UserRole::Booker]),
             default_currency: "USD".to_string(),
+            preferred_locale: None,
         };
         crate::user::create_user(&mut *tx, &guest_user)
             .await
@@ -1066,7 +1196,8 @@ mod tests {
                 door_access_code,
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-                promo_stay_discount, promo_cleaning_discount,
+                promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
+                addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
             booking_id,
@@ -1302,5 +1433,405 @@ mod promo_tests {
         assert_eq!(docs[0].promo_code, None);
         assert_eq!(docs[0].promo_discount, Decimal::ZERO);
         assert_eq!(docs[0].cleaning_fee, dec!(100.00));
+    }
+}
+
+#[cfg(test)]
+mod early_bird_tests {
+    //! The early-bird discount on tax documents and refund receipts (#146).
+
+    use crate::models::{
+        BookingStatus, SupplierInfo, TaxDocumentRow, TaxDocumentType, UpdatedBooking,
+    };
+    use crate::promo_tests::{migrated_db, raw_booking, raw_listing, raw_user};
+    use common::tax_document::InvoiceLineItem;
+    use rust_decimal::Decimal;
+    use rust_decimal_macros::dec;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    fn supplier() -> SupplierInfo {
+        SupplierInfo {
+            supplier_name: "Our Places Jamaica Limited".to_string(),
+            supplier_address: "Main Street, Ocho Rios, Jamaica".to_string(),
+            supplier_trn: "000-111-222".to_string(),
+        }
+    }
+
+    /// 7 nights: 1000 less 100 weekly, less a 10% early bird of 90 when
+    /// `with_early_bird`; cleaning 100, deposit 200.
+    async fn hold(pool: &PgPool, with_early_bird: bool) -> Uuid {
+        let host = raw_user(pool).await;
+        let guest = raw_user(pool).await;
+        let villa = raw_listing(pool, host).await;
+        let booking = raw_booking(pool, guest, villa, "pending").await;
+        let (tax, platform, total) = if with_early_bird {
+            (dec!(136.50), dec!(40.50), dec!(1287.00))
+        } else {
+            (dec!(150.00), dec!(45.00), dec!(1395.00))
+        };
+        sqlx::query(
+            "UPDATE booking SET expires_at = NOW() + INTERVAL '1 hour', sub_total_price = 1000,
+                 discount_value = 100, cleaning_fee = 100, damage_deposit = 200, platform_fee = $2,
+                 tax_rate = 0.15, tax_value = $3, total_price = $4, date_from = '2030-06-01',
+                 date_to = '2030-06-08', total_days = 7 WHERE id = $1",
+        )
+        .bind(booking)
+        .bind(platform)
+        .bind(tax)
+        .bind(total)
+        .execute(pool)
+        .await
+        .unwrap();
+        if with_early_bird {
+            let rule: Uuid = sqlx::query_scalar(
+                "INSERT INTO listing_early_bird_rule (listing_id, kind, percent, lead_days)
+                 VALUES ($1, 'lead_time', 10, 30) RETURNING id",
+            )
+            .bind(villa)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "UPDATE booking SET early_bird_rule_id = $2, early_bird_discount = 90,
+                     early_bird_terms = jsonb_build_object('rule_id', $2::text, 'kind', 'lead_time',
+                         'lead_days', 30, 'percent', '10')
+                 WHERE id = $1",
+            )
+            .bind(booking)
+            .bind(rule)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        booking
+    }
+
+    async fn set_status(pool: &PgPool, id: Uuid, status: BookingStatus) {
+        crate::booking::update_booking(
+            pool,
+            id,
+            &UpdatedBooking {
+                status: Some(status),
+                ..Default::default()
+            },
+            &supplier(),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn document(pool: &PgPool, id: Uuid, kind: TaxDocumentType) -> TaxDocumentRow {
+        crate::tax_document::list_for_booking(pool, id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|d| d.document_type == kind)
+            .expect("the document")
+    }
+
+    fn lines_add_up(doc: &TaxDocumentRow) {
+        let lines: Vec<InvoiceLineItem> = serde_json::from_value(doc.line_items.clone()).unwrap();
+        let sum: Decimal = lines.iter().map(|l| l.total_amount).sum();
+        assert_eq!(sum, doc.total_amount, "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn the_receipt_and_refund_carry_the_early_bird_and_add_up() {
+        let test_db = migrated_db();
+        let pool = test_db.get_pool().await;
+        let booking = hold(&pool, true).await;
+        set_status(&pool, booking, BookingStatus::Confirmed).await;
+
+        let receipt = document(&pool, booking, TaxDocumentType::PaymentReceipt).await;
+        assert_eq!(receipt.early_bird_percent, Some(dec!(10)));
+        assert_eq!(receipt.early_bird_discount, dec!(90.00));
+        assert_eq!(receipt.accommodation_net, dec!(810.00));
+        assert_eq!(receipt.taxable_amount, dec!(910.00));
+        assert_eq!(receipt.tax_amount, dec!(136.50));
+        lines_add_up(&receipt);
+
+        set_status(&pool, booking, BookingStatus::Cancelled).await;
+        let refund = document(&pool, booking, TaxDocumentType::RefundReceipt).await;
+        assert_eq!(refund.early_bird_percent, Some(dec!(10)));
+        assert_eq!(refund.early_bird_discount, dec!(90.00));
+        assert_eq!(
+            refund.total_amount + refund.retained_amount.unwrap_or_default(),
+            dec!(1287.00)
+        );
+    }
+
+    #[tokio::test]
+    async fn no_early_bird_means_no_line() {
+        let test_db = migrated_db();
+        let pool = test_db.get_pool().await;
+        let booking = hold(&pool, false).await;
+        set_status(&pool, booking, BookingStatus::Confirmed).await;
+
+        let receipt = document(&pool, booking, TaxDocumentType::PaymentReceipt).await;
+        assert_eq!(receipt.early_bird_percent, None);
+        assert_eq!(receipt.early_bird_discount, Decimal::ZERO);
+        lines_add_up(&receipt);
+    }
+}
+
+#[cfg(test)]
+mod addon_tests {
+    use super::*;
+    use crate::addon::{create_listing_addon, insert_booking_addons};
+    use crate::models::{BookingStatus, SupplierInfo, TaxDocumentType, UpdatedBooking};
+    use crate::promo_tests::{migrated_db, raw_booking, raw_listing, raw_user};
+    use common::addon::{
+        AddonDateMode, AddonLineInput, AddonPricingUnit, CreateListingAddonRequest,
+        calculate_addon_line,
+    };
+    use common::tax_document::{
+        InvoiceLineItem, InvoiceLineKind, InvoiceTaxCategory, TaxDocumentResponse,
+    };
+    use rust_decimal::Decimal;
+    use rust_decimal_macros::dec;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    fn supplier() -> SupplierInfo {
+        SupplierInfo {
+            supplier_name: "Our Places Jamaica Limited".to_string(),
+            supplier_address: "Main Street, Ocho Rios, Jamaica".to_string(),
+            supplier_trn: "000-111-222".to_string(),
+        }
+    }
+
+    async fn setup_addon_booking(pool: &PgPool, policy: &str, days_out: i64) -> (Uuid, Uuid, Uuid) {
+        let host = raw_user(pool).await;
+        let guest = raw_user(pool).await;
+        let villa = raw_listing(pool, host).await;
+
+        let chef = create_listing_addon(
+            pool,
+            villa,
+            &CreateListingAddonRequest {
+                catalogue_id: None,
+                name: "Private Chef".to_string(),
+                description: "Custom dinner".to_string(),
+                pricing_unit: AddonPricingUnit::PerStay,
+                unit_price: Some(dec!(200.00)),
+                is_taxable: true,
+                min_quantity: 1,
+                max_quantity: 5,
+                date_mode: AddonDateMode::None,
+                note_prompt: None,
+                sort_order: 1,
+            },
+        )
+        .await
+        .expect("create chef addon");
+
+        let transfer = create_listing_addon(
+            pool,
+            villa,
+            &CreateListingAddonRequest {
+                catalogue_id: None,
+                name: "Airport Transfer".to_string(),
+                description: "Private van".to_string(),
+                pricing_unit: AddonPricingUnit::PerTrip,
+                unit_price: Some(dec!(80.00)),
+                is_taxable: false,
+                min_quantity: 1,
+                max_quantity: 5,
+                date_mode: AddonDateMode::None,
+                note_prompt: None,
+                sort_order: 2,
+            },
+        )
+        .await
+        .expect("create transfer addon");
+
+        // Stay: 1000.00, Cleaning: 100.00, Deposit: 250.00
+        // Add-ons: 200.00 (taxable) + 80.00 (exempt) = 280.00
+        // Taxable base = 1000 + 100 + 200 = 1300 -> tax = 195.00
+        // Platform fee = 5% of 1000 = 50.00
+        // Total = 1000 + 100 + 280 + 195 + 50 + 250 = 1875.00
+        let booking = raw_booking(pool, guest, villa, "pending").await;
+        sqlx::query(
+            "UPDATE booking SET expires_at = NOW() + INTERVAL '1 hour',
+                 date_from = CURRENT_DATE + $2, date_to = CURRENT_DATE + $2 + 4, total_days = 4,
+                 sub_total_price = 1000.00, discount_value = 0.00, cleaning_fee = 100.00,
+                 damage_deposit = 250.00, platform_fee = 50.00, tax_rate = 0.15, tax_value = 195.00,
+                 addons_subtotal = 280.00, taxable_addons_subtotal = 200.00,
+                 total_price = 1875.00, cancellation_policy = $3::cancellation_policy
+             WHERE id = $1",
+        )
+        .bind(booking)
+        .bind(days_out as i32)
+        .bind(policy)
+        .execute(pool)
+        .await
+        .expect("update booking amounts");
+
+        let chef_line = calculate_addon_line(&AddonLineInput {
+            listing_addon_id: chef.id,
+            catalogue_id: None,
+            name: chef.name.clone(),
+            pricing_unit: chef.pricing_unit,
+            unit_price_listing: chef.unit_price,
+            quantity: 1,
+            nights: 4,
+            guests: 2,
+            service_date: None,
+            guest_note: None,
+            is_taxable: true,
+            exchange_rate: Decimal::ONE,
+            tax_rate: dec!(0.15),
+        })
+        .expect("calc chef");
+
+        let transfer_line = calculate_addon_line(&AddonLineInput {
+            listing_addon_id: transfer.id,
+            catalogue_id: None,
+            name: transfer.name.clone(),
+            pricing_unit: transfer.pricing_unit,
+            unit_price_listing: transfer.unit_price,
+            quantity: 1,
+            nights: 4,
+            guests: 2,
+            service_date: None,
+            guest_note: None,
+            is_taxable: false,
+            exchange_rate: Decimal::ONE,
+            tax_rate: dec!(0.15),
+        })
+        .expect("calc transfer");
+
+        let mut tx = pool.begin().await.expect("tx");
+        insert_booking_addons(&mut tx, booking, &[chef_line, transfer_line])
+            .await
+            .expect("insert addons");
+        tx.commit().await.expect("commit");
+
+        (booking, chef.id, transfer.id)
+    }
+
+    #[tokio::test]
+    async fn receipt_invoice_and_partial_refund_itemize_taxable_and_exempt_addons() {
+        let test_db = migrated_db();
+        let pool = test_db.get_pool().await;
+        let (booking_id, chef_id, transfer_id) = setup_addon_booking(&pool, "moderate", 3).await;
+
+        crate::booking::update_booking(
+            &pool,
+            booking_id,
+            &UpdatedBooking {
+                status: Some(BookingStatus::Confirmed),
+                ..Default::default()
+            },
+            &supplier(),
+        )
+        .await
+        .expect("confirm booking");
+
+        let docs = list_for_booking(&pool, booking_id)
+            .await
+            .expect("list docs");
+        let receipt_row = docs
+            .iter()
+            .find(|d| d.document_type == TaxDocumentType::PaymentReceipt)
+            .expect("payment receipt");
+        let receipt: TaxDocumentResponse = receipt_row.clone().into();
+        assert_eq!(receipt.addons_subtotal, dec!(280.00));
+        assert_eq!(receipt.taxable_amount, dec!(1300.00));
+        assert_eq!(receipt.tax_amount, dec!(195.00));
+        assert_eq!(receipt.total_amount, dec!(1875.00));
+        assert_eq!(receipt.jmd_tax_amount, dec!(31200.00));
+        assert_eq!(receipt.jmd_total_amount, dec!(300000.00));
+
+        let addon_lines: Vec<&InvoiceLineItem> = receipt
+            .line_items
+            .iter()
+            .filter(|l| l.kind == InvoiceLineKind::Addon)
+            .collect();
+        assert_eq!(addon_lines.len(), 2);
+        assert_eq!(addon_lines[0].listing_addon_id, Some(chef_id));
+        assert_eq!(addon_lines[0].tax_category, InvoiceTaxCategory::Gct);
+        assert_eq!(addon_lines[0].tax_amount, dec!(30.00));
+        assert_eq!(addon_lines[0].total_amount, dec!(230.00));
+        assert_eq!(addon_lines[1].listing_addon_id, Some(transfer_id));
+        assert_eq!(addon_lines[1].tax_category, InvoiceTaxCategory::Exempt);
+        assert_eq!(addon_lines[1].tax_amount, dec!(0));
+        assert_eq!(addon_lines[1].total_amount, dec!(80.00));
+
+        let line_sum: Decimal = receipt.line_items.iter().map(|l| l.total_amount).sum();
+        assert_eq!(line_sum, receipt.total_amount);
+
+        // Tax invoice also reconciles without deposit (1875 - 250 = 1625)
+        let mut tx = pool.begin().await.expect("tx");
+        let booking = crate::booking::get_booking_by_id(&pool, booking_id)
+            .await
+            .expect("get booking");
+        let inv_row = issue_tax_invoice(&mut tx, &booking, &supplier(), None)
+            .await
+            .expect("issue tax invoice");
+        tx.commit().await.expect("commit");
+        let inv: TaxDocumentResponse = inv_row.into();
+        assert_eq!(inv.addons_subtotal, dec!(280.00));
+        assert_eq!(inv.taxable_amount, dec!(1300.00));
+        assert_eq!(inv.tax_amount, dec!(195.00));
+        assert_eq!(inv.total_amount, dec!(1625.00));
+        let inv_sum: Decimal = inv.line_items.iter().map(|l| l.total_amount).sum();
+        assert_eq!(inv_sum, inv.total_amount);
+
+        // Guest partial cancellation (Moderate, 3 days out => 50%)
+        // Refunded: acc 500 + clean 100 + addons 140 (100 chef + 40 transfer) + deposit 250 + tax 105 (75+15+15) = 1095.00
+        crate::booking::update_booking(
+            &pool,
+            booking_id,
+            &UpdatedBooking {
+                status: Some(BookingStatus::Cancelled),
+                ..Default::default()
+            },
+            &supplier(),
+        )
+        .await
+        .expect("cancel booking");
+
+        let docs_after = list_for_booking(&pool, booking_id)
+            .await
+            .expect("list docs");
+        let refund_row = docs_after
+            .iter()
+            .find(|d| d.document_type == TaxDocumentType::RefundReceipt)
+            .expect("refund receipt");
+        let refund: TaxDocumentResponse = refund_row.clone().into();
+        assert_eq!(refund.policy_pct_or_zero(), dec!(0.50));
+        assert_eq!(refund.addons_subtotal, dec!(140.00));
+        assert_eq!(refund.taxable_amount, dec!(700.00)); // 500 + 100 + 100
+        assert_eq!(refund.tax_amount, dec!(105.00));
+        assert_eq!(refund.total_amount, dec!(1095.00));
+        assert_eq!(refund.retained_amount, Some(dec!(780.00)));
+        assert_eq!(refund.jmd_tax_amount, dec!(16800.00));
+        assert_eq!(refund.jmd_total_amount, dec!(175200.00));
+
+        let refund_addons: Vec<&InvoiceLineItem> = refund
+            .line_items
+            .iter()
+            .filter(|l| l.kind == InvoiceLineKind::Addon)
+            .collect();
+        assert_eq!(refund_addons.len(), 2);
+        assert_eq!(refund_addons[0].tax_amount, dec!(15.00));
+        assert_eq!(refund_addons[0].total_amount, dec!(115.00));
+        assert_eq!(refund_addons[1].tax_amount, dec!(0));
+        assert_eq!(refund_addons[1].total_amount, dec!(40.00));
+
+        let refund_line_sum: Decimal = refund.line_items.iter().map(|l| l.total_amount).sum();
+        assert_eq!(refund_line_sum, refund.total_amount);
+    }
+
+    trait RefundPctExt {
+        fn policy_pct_or_zero(&self) -> Decimal;
+    }
+
+    impl RefundPctExt for TaxDocumentResponse {
+        fn policy_pct_or_zero(&self) -> Decimal {
+            self.refund_pct.unwrap_or(Decimal::ZERO)
+        }
     }
 }

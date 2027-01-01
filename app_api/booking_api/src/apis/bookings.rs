@@ -1,8 +1,8 @@
 //! Creating bookings (pending holds) and reading them back.
 
 use super::stay_pricing::{
-    OnRefusal, PromoRequest, StayRequest, check_guest_count, log_promo_refusal, price_stay,
-    stay_today,
+    EarlyBirdRequest, OnRefusal, PromoRequest, StayRequest, check_guest_count, log_promo_refusal,
+    price_stay, stay_today,
 };
 use super::{
     CurrencyQuery, authorize_booking_party, caller, convert_booking_amounts, display_rate,
@@ -13,14 +13,14 @@ use api_core::auth::Claims;
 use api_core::response::{Payload, respond};
 use api_core::{
     error::ApiError,
-    models::{BookingResponse, BookingsWrapper, map_booking_to_response},
+    models::{BookingResponse, BookingsWrapper, map_booking_with_addons_to_response},
     pagination,
     settings::Settings,
 };
 use common::models::NewBookingRequest;
 use db_core::booking as db_booking;
 use db_core::listing as db_listing;
-use db_core::models::{BookingMetadata, CancellationPolicy, NewBooking};
+use db_core::models::{BookingMetadata, CancellationPolicy, EarlyBirdCheck, NewBooking};
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -84,6 +84,7 @@ pub(super) async fn create_booking(
         (req_data.num_adults + req_data.num_children + req_data.num_infants) as i32;
     check_guest_count(&listing_details.listing, number_of_persons)?;
 
+    let today = stay_today();
     let priced = price_stay(
         pool.get_ref(),
         StayRequest {
@@ -98,9 +99,11 @@ pub(super) async fn create_booking(
                 on_refusal: OnRefusal::Fail,
             }),
             max_stay_nights: settings.application.max_stay_nights,
-            today: stay_today(),
+            today,
             locked_rate: None,
             stay_override: None,
+            addons: &req_data.addons,
+            early_bird: EarlyBirdRequest::Match,
         },
     )
     .await?;
@@ -124,6 +127,12 @@ pub(super) async fn create_booking(
         // Fresh code per attempt: retrying with the same code would collide again.
         let confirmation_code = generate_confirmation_code();
         let new_booking = NewBooking {
+            early_bird_check: Some(EarlyBirdCheck {
+                booked_on: today,
+                stay: priced.early_bird_stay.clone(),
+            }),
+            early_bird_terms: calculator.early_bird.clone(),
+            early_bird_discount: calculator.early_bird_discount,
             confirmation_code: confirmation_code.clone(),
             guest_id: req_data.guest_id,
             listing_id: req_data.listing_id,
@@ -158,6 +167,10 @@ pub(super) async fn create_booking(
             tax_rate: calculator.tax_rate,
             exchange_rate: priced.conversion_rate,
             promo: priced.promo.clone(),
+            addons_subtotal: calculator.addons_subtotal,
+            taxable_addons_subtotal: calculator.taxable_addons_subtotal,
+            addons: calculator.addons.clone(),
+            selected_addons: req_data.addons.clone(),
         };
 
         match db_booking::create_booking_superseding(
@@ -212,9 +225,17 @@ pub(super) async fn create_booking(
                     .await;
                 });
 
+                let addons = if req_data.addons.is_empty() {
+                    Vec::new()
+                } else {
+                    db_core::addon::get_booking_addons(pool.get_ref(), booking.id)
+                        .await
+                        .map_err(ApiError::Database)?
+                };
+
                 return Ok(respond(
                     &req,
-                    Payload::Item(map_booking_to_response(booking)),
+                    Payload::Item(map_booking_with_addons_to_response(booking, addons)),
                     |_| (),
                     actix_web::http::StatusCode::CREATED,
                 ));
@@ -260,6 +281,17 @@ pub(super) async fn create_booking(
                     "hold refused: dates unavailable"
                 );
                 return Err(ApiError::Database(db_core::error::DbError::DateUnavailable));
+            }
+            Err(db_core::error::DbError::AddonValidation(err)) => {
+                tracing::warn!(
+                    listing_id = %req_data.listing_id,
+                    guest_id = %req_data.guest_id,
+                    code = err.code(),
+                    "hold refused: add-on validation failed"
+                );
+                return Err(ApiError::Database(
+                    db_core::error::DbError::AddonValidation(err),
+                ));
             }
             Err(e) => {
                 tracing::error!(
@@ -312,8 +344,19 @@ pub(super) async fn get_bookings(
         ApiError::Database(e)
     })?;
 
-    let mut response: Vec<BookingResponse> =
-        bookings.into_iter().map(map_booking_to_response).collect();
+    let booking_ids: Vec<Uuid> = bookings.iter().map(|b| b.id).collect();
+    let mut addons_by_booking =
+        db_core::addon::get_booking_addons_batch(pool.get_ref(), &booking_ids)
+            .await
+            .map_err(ApiError::Database)?;
+
+    let mut response: Vec<BookingResponse> = bookings
+        .into_iter()
+        .map(|b| {
+            let addons = addons_by_booking.remove(&b.id).unwrap_or_default();
+            map_booking_with_addons_to_response(b, addons)
+        })
+        .collect();
 
     if let Some(target_currency) = &currency_query.currency {
         let mut rates: std::collections::HashMap<String, Decimal> =
@@ -389,7 +432,10 @@ pub(super) async fn get_booking_by_id(
         .map_err(ApiError::Database)?;
 
     let reveal = reveals_location(&booking.status).then_some(booking.id);
-    let mut response = map_booking_to_response(booking);
+    let addons = db_core::addon::get_booking_addons(pool.get_ref(), booking.id)
+        .await
+        .map_err(ApiError::Database)?;
+    let mut response = map_booking_with_addons_to_response(booking, addons);
     response.listing_location = locations_for(pool.get_ref(), reveal.as_slice())
         .await?
         .remove(&response.id);
@@ -445,11 +491,17 @@ pub(super) async fn get_user_bookings(
         .filter(|b| reveals_location(&b.booking.status))
         .map(|b| b.booking.id)
         .collect();
+    let booking_ids: Vec<Uuid> = bookings.iter().map(|b| b.booking.id).collect();
+    let mut addons_by_booking =
+        db_core::addon::get_booking_addons_batch(pool.get_ref(), &booking_ids)
+            .await
+            .map_err(ApiError::Database)?;
     let mut locations = locations_for(pool.get_ref(), &revealed).await?;
     let response: Vec<BookingResponse> = bookings
         .into_iter()
         .map(|b| {
-            let mut resp = map_booking_to_response(b.booking);
+            let addons = addons_by_booking.remove(&b.booking.id).unwrap_or_default();
+            let mut resp = map_booking_with_addons_to_response(b.booking, addons);
             resp.review_eligibility = b.review_eligibility;
             resp.listing_location = locations.remove(&resp.id);
             resp
@@ -507,8 +559,18 @@ pub(super) async fn get_listing_bookings(
         .await
         .map_err(ApiError::Database)?;
 
-    let response: Vec<BookingResponse> =
-        bookings.into_iter().map(map_booking_to_response).collect();
+    let booking_ids: Vec<Uuid> = bookings.iter().map(|b| b.id).collect();
+    let mut addons_by_booking =
+        db_core::addon::get_booking_addons_batch(pool.get_ref(), &booking_ids)
+            .await
+            .map_err(ApiError::Database)?;
+    let response: Vec<BookingResponse> = bookings
+        .into_iter()
+        .map(|b| {
+            let addons = addons_by_booking.remove(&b.id).unwrap_or_default();
+            map_booking_with_addons_to_response(b, addons)
+        })
+        .collect();
 
     Ok(respond(
         &req,

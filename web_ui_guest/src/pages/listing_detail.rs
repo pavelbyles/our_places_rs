@@ -6,6 +6,7 @@ use common::listing_details::{CuratedTestimonial, ServiceAddon, SuiteItem};
 #[cfg(test)]
 use common::models::ListingImageResponse;
 use common::models::{ListingDetails, ListingResponse, ReviewResponse};
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use topcoat::{
     Result,
@@ -79,7 +80,10 @@ async fn calendar_props(
             Vec::new()
         });
     CalendarProps {
-        calendar_url_prefix: format!("/listings/{}/calendar", details.listing.slug),
+        calendar_url_prefix: crate::l10n::path(
+            cx,
+            &format!("/listings/{}/calendar", details.listing.slug),
+        ),
         month,
         months: CALENDAR_MONTHS,
         today: jamaica_today(),
@@ -91,8 +95,8 @@ async fn calendar_props(
     }
 }
 
-fn checkout_href(slug: &str, q: &StayQuery, currency: Option<&str>) -> String {
-    let mut href = format!("/checkout/{slug}");
+fn checkout_href(cx: &Cx, slug: &str, q: &StayQuery, currency: Option<&str>) -> String {
+    let mut href = crate::l10n::path(cx, &format!("/checkout/{slug}"));
     if let Some((a, b)) = stay_dates(q) {
         href.push_str(&format!("?check_in={a}&check_out={b}"));
         if let Some(g) = q.guests {
@@ -106,8 +110,8 @@ fn checkout_href(slug: &str, q: &StayQuery, currency: Option<&str>) -> String {
 }
 
 /// The enquiry form's URL, keeping the stay chosen so far.
-fn enquire_href(slug: &str, q: &StayQuery) -> String {
-    let mut href = format!("/listings/{slug}/enquire");
+fn enquire_href(cx: &Cx, slug: &str, q: &StayQuery) -> String {
+    let mut href = crate::l10n::path(cx, &format!("/listings/{slug}/enquire"));
     if let Some((a, b)) = stay_dates(q) {
         href.push_str(&format!("?check_in={a}&check_out={b}"));
         if let Some(g) = q.guests {
@@ -126,6 +130,52 @@ struct Loaded {
     currency: Option<String>,
     /// The display currency that had no exchange rate, for the notice.
     no_rate_for: Option<String>,
+    /// Currency code used to render `details.addons` prices.
+    addon_currency: String,
+    /// FX multiplier converting `listing.base_currency` -> `addon_currency`.
+    addon_fx_rate: Option<Decimal>,
+}
+
+/// Resolves the currency and FX rate for `details.addons` when a guest display
+/// currency is active.
+async fn resolve_addon_fx(
+    cx: &Cx,
+    slug: &str,
+    details: &ListingDetails,
+    currency: Option<&str>,
+) -> (String, Option<Decimal>) {
+    let listing_currency = details.listing.base_currency.clone();
+    let Some(target) = currency else {
+        return (listing_currency, Some(Decimal::ONE));
+    };
+    let has_fixed_addons = details
+        .addons
+        .iter()
+        .any(|a| a.is_active && !a.pricing_unit.is_quote_on_request() && a.unit_price.is_some());
+    if !has_fixed_addons {
+        return (target.to_string(), Some(Decimal::ONE));
+    }
+    let Ok(base_details) = get_api_client(cx).get_listing_by_id(slug, None).await else {
+        return (listing_currency, None);
+    };
+    if base_details
+        .listing
+        .base_currency
+        .eq_ignore_ascii_case(target)
+    {
+        return (target.to_string(), Some(Decimal::ONE));
+    }
+    match (
+        base_details.listing.price_per_night,
+        details.listing.price_per_night,
+    ) {
+        (Some(base_ppn), Some(conv_ppn))
+            if base_ppn > Decimal::ZERO && conv_ppn > Decimal::ZERO =>
+        {
+            (target.to_string(), Some(conv_ppn / base_ppn))
+        }
+        _ => (base_details.listing.base_currency, Some(Decimal::ONE)),
+    }
 }
 
 /// The active listing in the guest's display currency. With no exchange rate
@@ -139,38 +189,53 @@ struct Loaded {
 async fn load(cx: &Cx, slug: &str) -> Result<Loaded> {
     let currency = display_currency(cx).await;
     let api = get_api_client(cx);
-    let loaded = match api.get_listing_by_id(slug, currency.as_deref()).await {
-        Ok(details) => Loaded {
-            details,
-            currency,
-            no_rate_for: None,
-        },
+    let mut loaded = match api.get_listing_by_id(slug, currency.as_deref()).await {
+        Ok(details) => {
+            let addon_currency = details.listing.base_currency.clone();
+            Loaded {
+                details,
+                currency,
+                no_rate_for: None,
+                addon_currency,
+                addon_fx_rate: Some(Decimal::ONE),
+            }
+        }
         Err(e) if api_error_code(&e) == Some("FX_RATE_UNAVAILABLE") => {
             tracing::warn!(slug, currency = ?currency, error = %e, "no exchange rate for the display currency; showing the listing's own currency");
             let details = api
                 .get_listing_by_id(slug, None)
                 .await
                 .map_err(|e| listing_error(slug, None, e))?;
+            let addon_currency = details.listing.base_currency.clone();
             Loaded {
                 details,
                 currency: None,
                 no_rate_for: currency,
+                addon_currency,
+                addon_fx_rate: Some(Decimal::ONE),
             }
         }
         Err(e) => return Err(listing_error(slug, currency.as_deref(), e)),
     };
-    if loaded.details.listing.is_active {
-        Ok(loaded)
-    } else {
-        Err(not_found().into())
+    if !loaded.details.listing.is_active {
+        return Err(not_found().into());
     }
+    if loaded.currency.is_some() {
+        let (addon_currency, addon_fx_rate) =
+            resolve_addon_fx(cx, slug, &loaded.details, loaded.currency.as_deref()).await;
+        loaded.addon_currency = addon_currency;
+        loaded.addon_fx_rate = addon_fx_rate;
+    }
+    Ok(loaded)
 }
 
-/// The listing's canonical URL, from its slug: a listing also answers at
-/// `/listings/<uuid>`, which must not compete with the slug URL (spec 102
-/// D10). `None` only without a configured origin (never in a running portal).
+/// The listing's canonical URL, from its slug, under the page's language
+/// (spec 108 FR-17): a listing also answers at `/listings/<uuid>`, which must
+/// not compete with the slug URL (spec 102 D10). `None` only without a
+/// configured origin (never in a running portal).
 pub fn listing_canonical(cx: &Cx, listing: &ListingResponse) -> Option<String> {
-    try_base_url(cx).map(|base| base.join(&format!("/listings/{}", listing.slug)))
+    let path = crate::l10n::path(cx, &format!("/listings/{}", listing.slug));
+    try_base_url(cx).map(|base| base.join(&path))
 }
 
 /// The listing's `VacationRental` JSON-LD (spec 102 §1.4), identified by
@@ -215,6 +280,7 @@ fn listing_head(cx: &Cx, details: &ListingDetails) -> Metadata {
         Some(photo) => {
             let url = variant_url(&photo.url, "desktop").unwrap_or_else(|| photo.url.clone());
             head.open_graph(OpenGraph::new().image(Image::new(url).alt(photo_alt(
+                cx,
                 &listing.name,
                 0,
                 photo.name.as_deref(),
@@ -238,13 +304,15 @@ fn listing_error(slug: &str, currency: Option<&str>, e: anyhow::Error) -> topcoa
 
 /// Most photos shown on the page; the rest are in the gallery dialog.
 /// Listing detail: gallery, facts, reviews and the booking card.
-#[page("/listings/{slug}", with(Metadata::from_fn(listing_metadata)))]
+#[page("/{locale}/listings/{slug}", with(Metadata::from_fn(listing_metadata)))]
 pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
     let slug: &str = slug(cx);
     let Loaded {
         details,
         currency,
         no_rate_for,
+        addon_currency,
+        addon_fx_rate,
     } = load(cx, slug).await?.clone();
     let structured_data = listing_structured_data(cx, &details);
     let q = stay_query(cx);
@@ -255,9 +323,9 @@ pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
     );
     let reviews: Vec<ReviewResponse> = reviews.unwrap_or_default();
     let default_guests = guests_or_default(q.guests);
-    let quote_url = format!("/listings/{}/quote", details.listing.slug);
-    let checkout = checkout_href(&details.listing.slug, &q, currency.as_deref());
-    let enquire = enquire_href(&details.listing.slug, &q);
+    let quote_url = crate::l10n::path(cx, &format!("/listings/{}/quote", details.listing.slug));
+    let checkout = checkout_href(cx, &details.listing.slug, &q, currency.as_deref());
+    let enquire = enquire_href(cx, &details.listing.slug, &q);
     let breakdown = initial_breakdown(cx, &details, &q, currency.as_deref()).await;
     Ok(view! {
         listing_detail_view(
@@ -266,12 +334,11 @@ pub async fn listing_detail_page(cx: &Cx) -> Result<impl View> {
             calendar: calendar,
             quote: breakdown,
             quote_url: quote_url,
-            cta_mode: CtaMode::Live {
-                checkout_href: checkout,
-                enquire_href: enquire,
-            },
+            cta_mode: CtaMode::Live { checkout_href: checkout, enquire_href: enquire },
             no_rate_for: no_rate_for,
             currency: currency,
+            addon_currency: addon_currency,
+            addon_fx_rate: addon_fx_rate,
             default_guests: default_guests
         )
         if let Some(structured_data) = structured_data {
@@ -305,7 +372,7 @@ async fn initial_breakdown(
 }
 
 /// Quote fragment for the booking card (`hx-get` on date/guest change).
-#[page("/listings/{slug}/quote")]
+#[page("/{locale}/listings/{slug}/quote")]
 pub async fn listing_quote(cx: &Cx) -> Result<impl View> {
     let slug: &str = slug(cx);
     let Loaded {
@@ -313,27 +380,24 @@ pub async fn listing_quote(cx: &Cx) -> Result<impl View> {
     } = load(cx, slug).await?.clone();
     let q = stay_query(cx);
     let breakdown = initial_breakdown(cx, &details, &q, currency.as_deref()).await;
-    let href = checkout_href(&details.listing.slug, &q, currency.as_deref());
+    let href = checkout_href(cx, &details.listing.slug, &q, currency.as_deref());
     let slug = details.listing.slug.clone();
     let mode = details.listing.booking_mode;
-    let enquire = enquire_href(&slug, &q);
+    let enquire = enquire_href(cx, &slug, &q);
     let rate_unset = details.listing.price_per_night.is_none();
     Ok(view! {
         quote_panel(
             slug: slug,
             quote: breakdown,
             mode: mode,
-            cta_mode: CtaMode::Live {
-                checkout_href: href,
-                enquire_href: enquire,
-            },
+            cta_mode: CtaMode::Live { checkout_href: href, enquire_href: enquire },
             rate_unset: rate_unset
         )
     })
 }
 
 /// Calendar fragment for prev/next month navigation.
-#[page("/listings/{slug}/calendar")]
+#[page("/{locale}/listings/{slug}/calendar")]
 pub async fn listing_calendar(cx: &Cx) -> Result<impl View> {
     let slug: &str = slug(cx);
     let details = load(cx, slug).await?.details.clone();
@@ -353,11 +417,46 @@ mod booking_mode_cta {
 
     #[test]
     fn booking_mode_cta_labels_follow_the_mode() {
-        assert_eq!(booking_cta(BookingMode::Instant).0, "Reserve");
-        assert_eq!(booking_cta(BookingMode::Request).0, "Request to book");
-        assert_eq!(booking_cta(BookingMode::Both).0, "Reserve");
-        assert!(booking_cta(BookingMode::Both).1.contains("request"));
-        assert!(booking_cta(BookingMode::Request).1.contains("not charged"));
+        assert_eq!(
+            booking_cta(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                BookingMode::Instant
+            )
+            .0,
+            "Reserve"
+        );
+        assert_eq!(
+            booking_cta(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                BookingMode::Request
+            )
+            .0,
+            "Request to book"
+        );
+        assert_eq!(
+            booking_cta(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                BookingMode::Both
+            )
+            .0,
+            "Reserve"
+        );
+        assert!(
+            booking_cta(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                BookingMode::Both
+            )
+            .1
+            .contains("request")
+        );
+        assert!(
+            booking_cta(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                BookingMode::Request
+            )
+            .1
+            .contains("not charged")
+        );
     }
 }
 
@@ -368,11 +467,32 @@ mod photo_alt_tests {
     #[test]
     fn named_photos_use_their_name_and_others_fall_back() {
         assert_eq!(
-            photo_alt("Sea Grape", 0, Some(" Ocean terrace ")),
+            photo_alt(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                "Sea Grape",
+                0,
+                Some(" Ocean terrace ")
+            ),
             "Ocean terrace"
         );
-        assert_eq!(photo_alt("Sea Grape", 2, None), "Sea Grape, photo 3");
-        assert_eq!(photo_alt("Sea Grape", 0, Some("  ")), "Sea Grape, photo 1");
+        assert_eq!(
+            photo_alt(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                "Sea Grape",
+                2,
+                None
+            ),
+            "Sea Grape, photo 3"
+        );
+        assert_eq!(
+            photo_alt(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                "Sea Grape",
+                0,
+                Some("  ")
+            ),
+            "Sea Grape, photo 1"
+        );
     }
 }
 
@@ -414,24 +534,51 @@ mod services_tests {
     #[test]
     fn addon_prices_use_the_listing_currency_and_unit() {
         assert_eq!(
-            addon_price(&addon(Some(Decimal::new(180, 0)), Some("each way")), "USD"),
+            addon_price(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                &addon(Some(Decimal::new(180, 0)), Some("each way")),
+                "USD"
+            ),
             "US$180 each way"
         );
         assert_eq!(
-            addon_price(&addon(Some(Decimal::new(1250, 0)), None), "JMD"),
+            addon_price(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                &addon(Some(Decimal::new(1250, 0)), None),
+                "JMD"
+            ),
             "J$1,250"
         );
         assert_eq!(
-            addon_price(&addon(Some(Decimal::new(9950, 2)), Some(" ")), "USD"),
+            addon_price(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                &addon(Some(Decimal::new(9950, 2)), Some(" ")),
+                "USD"
+            ),
             "US$99.50"
         );
-        assert_eq!(addon_price(&addon(None, Some("day")), "USD"), "On request");
         assert_eq!(
-            addon_price(&addon(Some(Decimal::new(220, 0)), Some("day")), "USD"),
+            addon_price(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                &addon(None, Some("day")),
+                "USD"
+            ),
+            "On request"
+        );
+        assert_eq!(
+            addon_price(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                &addon(Some(Decimal::new(220, 0)), Some("day")),
+                "USD"
+            ),
             "US$220 / day"
         );
         assert_eq!(
-            addon_price(&addon(Some(Decimal::new(40, 0)), Some("per guest")), "USD"),
+            addon_price(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                &addon(Some(Decimal::new(40, 0)), Some("per guest")),
+                "USD"
+            ),
             "US$40 per guest"
         );
     }
@@ -457,34 +604,69 @@ mod layout_tests {
     use uuid::Uuid;
 
     #[test]
-    fn suite_photos_come_only_from_the_listings_own_images() {
-        let own = Uuid::now_v7();
-        let images = vec![ListingImageResponse {
-            id: own,
-            url: "https://storage.googleapis.com/b/listings/own".into(),
-            name: None,
-        }];
-        let suite = |image_id| SuiteItem {
-            name: "Master".into(),
+    fn suite_photos_preserve_order_trim_captions_filter_missing_and_allow_reuse() {
+        let own1 = Uuid::now_v7();
+        let own2 = Uuid::now_v7();
+        let own3 = Uuid::now_v7();
+        let images = vec![
+            ListingImageResponse {
+                id: own1,
+                url: "https://storage.googleapis.com/b/listings/1".into(),
+                name: Some("  Ocean balcony  ".into()),
+                is_primary: false,
+            },
+            ListingImageResponse {
+                id: own2,
+                url: "https://storage.googleapis.com/b/listings/2".into(),
+                name: Some("   ".into()),
+                is_primary: false,
+            },
+            ListingImageResponse {
+                id: own3,
+                url: "https://storage.googleapis.com/b/listings/3".into(),
+                name: None,
+                is_primary: false,
+            },
+        ];
+        let suite = |name: &str, image_ids: Vec<Uuid>| SuiteItem {
+            name: name.into(),
             bed_configuration: "1 king".into(),
             max_guests: 2,
             features: vec![],
             en_suite: None,
-            image_id,
+            image_ids,
         };
         let resolved = suites_with_photos(
-            &[suite(Some(own)), suite(Some(Uuid::now_v7())), suite(None)],
+            &[
+                suite("Master", vec![own2, Uuid::now_v7(), own1]),
+                suite("Guest", vec![own1, own3]),
+                suite("Empty", vec![Uuid::now_v7()]),
+            ],
             &images,
         );
-        let photos: Vec<_> = resolved.iter().map(|(_, p)| p.as_deref()).collect();
+        let urls: Vec<Vec<&str>> = resolved
+            .iter()
+            .map(|(_, ps)| ps.iter().map(|p| p.url.as_str()).collect())
+            .collect();
         assert_eq!(
-            photos,
-            [
-                Some("https://storage.googleapis.com/b/listings/own"),
-                None,
-                None
+            urls,
+            vec![
+                vec![
+                    "https://storage.googleapis.com/b/listings/2",
+                    "https://storage.googleapis.com/b/listings/1",
+                ],
+                vec![
+                    "https://storage.googleapis.com/b/listings/1",
+                    "https://storage.googleapis.com/b/listings/3",
+                ],
+                vec![],
             ]
         );
+        let captions: Vec<Option<&str>> =
+            resolved[0].1.iter().map(|p| p.caption.as_deref()).collect();
+        assert_eq!(captions, [None, Some("Ocean balcony")]);
+        assert_eq!(resolved[0].1[0].alt, "Master — Photo 2");
+        assert_eq!(resolved[0].1[1].alt, "Master — Ocean balcony");
     }
 
     #[test]
@@ -502,10 +684,13 @@ mod layout_tests {
     #[test]
     fn the_section_nav_links_only_shown_sections_in_page_order() {
         let ids = |s: &Sections| {
-            section_links(s)
-                .into_iter()
-                .map(|(id, _)| id)
-                .collect::<Vec<_>>()
+            section_links(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                s,
+            )
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
         };
         assert_eq!(ids(&Sections::default()), ["overview", "amenities"]);
         let all = Sections {
@@ -538,9 +723,24 @@ mod facts_tests {
 
     #[test]
     fn a_missing_bed_count_is_left_out() {
-        let facts = core_facts(10, 5, 0, 5);
+        let facts = core_facts(
+            &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+            10,
+            5,
+            0,
+            5,
+        );
         assert_eq!(facts, ["Up to 10 guests", "5 bedrooms", "5 bathrooms"]);
-        assert!(core_facts(10, 5, 6, 5).contains(&"6 beds".to_string()));
+        assert!(
+            core_facts(
+                &topcoat::context::Cx::new().with(topcoat::l10n::locale!("en")),
+                10,
+                5,
+                6,
+                5
+            )
+            .contains(&"6 beds".to_string())
+        );
     }
 }
 

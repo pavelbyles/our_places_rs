@@ -2,7 +2,9 @@
 
 use crate::error::Result;
 use crate::models::{BookingMetadata, DbBookingRequest, DbRequestQuote};
-use common::booking_request::{DeclineReason, RequestOrigin, RequestStatus, StayPriceSnapshot};
+use common::booking_request::{
+    DeclineReason, RequestOrigin, RequestStatus, RequestedAddonSnapshot, StayPriceSnapshot,
+};
 use sqlx::PgPool;
 use sqlx::types::Json;
 use uuid::Uuid;
@@ -33,6 +35,7 @@ pub async fn get_request(pool: &PgPool, id: Uuid) -> Result<Option<RequestDetail
             r.metadata AS "metadata: Json<BookingMetadata>",
             r.promo_code_id, r.current_quote_id, r.expires_at, r.first_response_at,
             r.decline_reason AS "decline_reason: DeclineReason", r.decline_note, r.booking_id,
+            r.requested_addons AS "requested_addons: Json<Vec<RequestedAddonSnapshot>>",
             r.created_at, r.updated_at,
             l.user_id AS host_id, l.base_currency
         FROM booking_request r
@@ -67,6 +70,7 @@ pub async fn get_request(pool: &PgPool, id: Uuid) -> Result<Option<RequestDetail
         decline_reason: row.decline_reason,
         decline_note: row.decline_note,
         booking_id: row.booking_id,
+        requested_addons: row.requested_addons,
         created_at: row.created_at,
         updated_at: row.updated_at,
     };
@@ -117,6 +121,7 @@ pub async fn list_for_guest(
             metadata AS "metadata: Json<BookingMetadata>",
             promo_code_id, current_quote_id, expires_at, first_response_at,
             decline_reason AS "decline_reason: DeclineReason", decline_note, booking_id,
+            requested_addons AS "requested_addons: Json<Vec<RequestedAddonSnapshot>>",
             created_at, updated_at
         FROM booking_request
         WHERE guest_id = $1

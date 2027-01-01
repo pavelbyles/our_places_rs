@@ -8,6 +8,10 @@
 use chrono::{Datelike, Months, NaiveDate, Weekday};
 use common::availability::UnavailableRange;
 use topcoat::context::Cx;
+use topcoat::l10n::DateTimeStyle;
+
+use crate::l10n::fmt::{date, month_caption, weekday_abbr, weekday_short};
+use crate::l10n::{active_or_en, plain, t};
 use topcoat::{
     Result,
     view::{View, component, view},
@@ -88,13 +92,15 @@ pub fn day_state(day: NaiveDate, today: NaiveDate, ranges: &[UnavailableRange]) 
     }
 }
 
-/// Accessible label, e.g. "Tuesday, 12 January 2027, available".
-pub fn day_label(day: NaiveDate, state: DayState) -> String {
-    let status = match state {
-        DayState::Available => "available",
-        DayState::Booked | DayState::Past => "unavailable",
+/// Accessible label in the request's language, e.g. "Tuesday, January
+/// 12, 2027, available" or "martes, 12 de enero de 2027, disponible".
+pub fn day_label(cx: &Cx, day: NaiveDate, state: DayState) -> String {
+    let full = date(active_or_en(cx), day, DateTimeStyle::Full);
+    let label = match state {
+        DayState::Available => t!(cal_day_available, date: full),
+        DayState::Booked | DayState::Past => t!(cal_day_unavailable, date: full),
     };
-    format!("{}, {status}", day.format("%A, %-d %B %Y"))
+    plain(cx, label)
 }
 
 /// URL of the calendar fragment for `month`, keeping the current selection.
@@ -155,6 +161,7 @@ pub async fn date_range_calendar(
     let min = today.to_string();
     let check_in_value = check_in.map(|d| d.to_string()).unwrap_or_default();
     let check_out_value = check_out.map(|d| d.to_string()).unwrap_or_default();
+    let locale = active_or_en(cx);
     Ok(view! {
         <div
             id="booking-dates"
@@ -167,7 +174,7 @@ pub async fn date_range_calendar(
                 <label
                     class="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
                 >
-                    "Check in"
+                    (t!(cal_check_in))
                     <input
                         type="text"
                         data-date-picker=""
@@ -184,7 +191,7 @@ pub async fn date_range_calendar(
                 <label
                     class="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
                 >
-                    "Check out"
+                    (t!(cal_check_out))
                     <input
                         type="text"
                         data-date-picker=""
@@ -203,8 +210,8 @@ pub async fn date_range_calendar(
                 <div class="flex items-center justify-between">
                     <button
                         type="button"
-                        data-calendar-nav=""
-                        aria-label="Previous month"
+                        data-calendar-nav="prev"
+                        aria-label=(plain(cx, t!(client_previous_month)))
                         disabled=(!can_go_back)
                         hx-get=(prev_url)
                         hx-target="#booking-dates"
@@ -220,8 +227,8 @@ pub async fn date_range_calendar(
                     ></p>
                     <button
                         type="button"
-                        data-calendar-nav=""
-                        aria-label="Next month"
+                        data-calendar-nav="next"
+                        aria-label=(plain(cx, t!(client_next_month)))
                         hx-get=(next_url)
                         hx-target="#booking-dates"
                         hx-swap="outerHTML"
@@ -232,7 +239,7 @@ pub async fn date_range_calendar(
                 </div>
                 <div class="grid gap-6 @2xl:grid-cols-2">
                     for (index, first) in shown.into_iter().enumerate() {
-                        let caption = first.format("%B %Y").to_string();
+                        let caption = month_caption(locale, first.year(), first.month());
                         let weeks: Vec<Vec<Option<NaiveDate>>> = month_grid(first)
                             .chunks(7)
                             .map(<[_]>::to_vec)
@@ -252,10 +259,10 @@ pub async fn date_range_calendar(
                                     for wd in WEEKDAYS {
                                         <th
                                             scope="col"
-                                            abbr=(format!("{wd:?}"))
+                                            abbr=(weekday_abbr(locale, wd))
                                             class="pb-1 text-xs font-medium text-muted-foreground"
                                         >
-                                            (format!("{wd:?}").chars().take(2).collect::<String>())
+                                            (weekday_short(locale, wd))
                                         </th>
                                     }
                                 </tr>
@@ -283,7 +290,7 @@ pub async fn date_range_calendar(
                                                         type="button"
                                                         data-date=(day.to_string())
                                                         data-state=(state_attr)
-                                                        aria-label=(day_label(day, state))
+                                                        aria-label=(day_label(cx, day, state))
                                                         aria-disabled=(disabled.then_some("true"))
                                                         tabindex="-1"
                                                         class="mx-auto block aspect-square w-full max-w-11 rounded-full text-sm tabular-nums aria-disabled:cursor-not-allowed aria-disabled:text-muted-foreground aria-disabled:line-through data-[selected]:bg-primary data-[selected]:text-primary-foreground data-[in-range]:bg-chip"

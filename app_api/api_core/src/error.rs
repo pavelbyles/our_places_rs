@@ -39,6 +39,10 @@ pub enum ApiError {
     #[error("Stay refused: {0}")]
     StayPricing(common::pricing::PricingError),
 
+    /// Add-on selection, configuration, or pricing validation failed.
+    #[error("Add-on refused: {0}")]
+    AddonValidation(#[from] common::addon::AddonValidationError),
+
     /// Reservation is in a terminal status or dates cannot be modified.
     #[error("Booking not modifiable: {0}")]
     BookingNotModifiable(String),
@@ -63,6 +67,69 @@ pub enum ApiError {
     /// A transient condition the client can resolve by retrying.
     #[error("Service temporarily unavailable: {0}")]
     ServiceUnavailable(String),
+
+    /// Structured OAuth 400 Bad Request failure.
+    #[error("OAuth bad request ({code}): {message}")]
+    OAuthBadRequest {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
+
+    /// Structured OAuth 401 Unauthorized failure.
+    #[error("OAuth unauthorized ({code}): {message}")]
+    OAuthUnauthorized {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
+
+    /// Structured OAuth 403 Forbidden failure.
+    #[error("OAuth forbidden ({code}): {message}")]
+    OAuthForbidden {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
+
+    /// Structured OAuth 404 Not Found failure.
+    #[error("OAuth not found ({code}): {message}")]
+    OAuthNotFound {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
+
+    /// Structured OAuth 409 Conflict failure.
+    #[error("OAuth conflict ({code}): {message}")]
+    OAuthConflict {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
+
+    /// Structured OAuth 502 Bad Gateway failure (upstream identity provider error).
+    #[error("OAuth bad gateway ({code}): {message}")]
+    OAuthBadGateway {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
+
+    /// Structured OAuth 503 Service Unavailable failure.
+    #[error("OAuth service unavailable ({code}): {message}")]
+    OAuthServiceUnavailable {
+        /// Stable OAuth error code constant from `common::oauth`.
+        code: &'static str,
+        /// Human-readable error explanation.
+        message: String,
+    },
 }
 
 // Implement Debug manually to avoid printing the source error in production.
@@ -72,73 +139,112 @@ impl Debug for ApiError {
     }
 }
 
+fn db_currency_or_promo_status_code(err: &DbError) -> Option<StatusCode> {
+    match err {
+        DbError::CurrencyNotFound(_) => Some(StatusCode::NOT_FOUND),
+        DbError::FxRateUnavailable { .. }
+        | DbError::PromoRefused(_)
+        | DbError::CurrencyUnknown(_)
+        | DbError::CurrencyInactive(_)
+        | DbError::EffectiveAtInPast
+        | DbError::EffectiveAtTooFar
+        | DbError::RateChangeConfirmationRequired { .. } => Some(StatusCode::UNPROCESSABLE_ENTITY),
+        DbError::CurrencyInUse(_)
+        | DbError::CurrencyExists(_)
+        | DbError::RateAlreadyEffective
+        | DbError::RateVersionExists
+        | DbError::PromoCodeExists
+        | DbError::PromoAlreadyDeactivated => Some(StatusCode::CONFLICT),
+        _ => None,
+    }
+}
+
+fn is_db_domain_conflict(err: &DbError) -> bool {
+    matches!(
+        err,
+        DbError::DateUnavailable
+            | DbError::ListingUnavailable
+            | DbError::ListingSlugExists
+            | DbError::BookingNotModifiable(_)
+            | DbError::ChangeRequestAlreadyPending
+            | DbError::HoldExpired
+            | DbError::PriceChanged
+            | DbError::CalendarFeedLimit
+            | DbError::CalendarFeedDuplicate
+            | DbError::CalendarBlockManagedByFeed
+            | DbError::CalendarBlockDuplicate
+            | DbError::TurnoverStatusConflict { .. }
+            | DbError::CannotUnlinkLastAuthMethod
+            | DbError::OAuthIdentityAlreadyLinked
+            | DbError::OAuthProviderAlreadyLinked
+    )
+}
+
+fn db_error_status_code(err: &DbError) -> StatusCode {
+    if let Some(status) = db_currency_or_promo_status_code(err) {
+        return status;
+    }
+    if is_db_domain_conflict(err) {
+        return StatusCode::CONFLICT;
+    }
+    match err {
+        DbError::Sqlx(sqlx::Error::RowNotFound)
+        | DbError::EarlyBirdRuleNotFound
+        | DbError::IdentityNotFound(_) => StatusCode::NOT_FOUND,
+        DbError::ValidationError(_) | DbError::StayInput(_) | DbError::EarlyBird(_) => {
+            StatusCode::BAD_REQUEST
+        }
+        DbError::EarlyBirdRuleLimit => StatusCode::UNPROCESSABLE_ENTITY,
+        DbError::LockContention(_) => StatusCode::SERVICE_UNAVAILABLE,
+        DbError::CalendarSyncRateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
+        DbError::Forbidden(_)
+        | DbError::TurnoverTransitionForbidden(_)
+        | DbError::OAuthAccountNotEligible => StatusCode::FORBIDDEN,
+        DbError::RequestRefused(refusal) => {
+            StatusCode::from_u16(refusal.http_status()).unwrap_or(StatusCode::CONFLICT)
+        }
+        DbError::AddonValidation(addon_err) => {
+            StatusCode::from_u16(addon_err.http_status()).unwrap_or(StatusCode::BAD_REQUEST)
+        }
+        // All other database errors are treated as internal server errors.
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 // This is the key implementation that allows Actix Web to convert our errors.
 impl ResponseError for ApiError {
     fn status_code(&self) -> StatusCode {
         match self {
-            ApiError::Database(DbError::Sqlx(sqlx::Error::RowNotFound)) => StatusCode::NOT_FOUND,
-            ApiError::Database(DbError::ValidationError(_) | DbError::StayInput(_)) => {
-                StatusCode::BAD_REQUEST
+            ApiError::Database(err) => db_error_status_code(err),
+            // An early-bird failure is server-side (corrupt saved terms or an
+            // overflow), never a guest's fault and never "no discount".
+            ApiError::StayPricing(common::pricing::PricingError::EarlyBird(_)) => {
+                StatusCode::INTERNAL_SERVER_ERROR
             }
-            ApiError::Database(DbError::FxRateUnavailable { .. }) => {
+            ApiError::ValidationError(_) | ApiError::StayPricing(_) => StatusCode::BAD_REQUEST,
+            ApiError::AddonValidation(err) => {
+                StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::BAD_REQUEST)
+            }
+            ApiError::DateUnavailable
+            | ApiError::BookingNotModifiable(_)
+            | ApiError::ChangeRequestAlreadyPending => StatusCode::CONFLICT,
+            ApiError::PaymentSettlementFailed(_) | ApiError::Unprocessable { .. } => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
-            // Validation errors are always 400 Bad Request
-            ApiError::ValidationError(_) | ApiError::StayPricing(_) => StatusCode::BAD_REQUEST,
-            ApiError::Database(DbError::DateUnavailable) | ApiError::DateUnavailable => {
-                StatusCode::CONFLICT
+            ApiError::ServiceUnavailable(_) | ApiError::OAuthServiceUnavailable { .. } => {
+                StatusCode::SERVICE_UNAVAILABLE
             }
-            ApiError::Database(DbError::ListingUnavailable) => StatusCode::CONFLICT,
-            ApiError::Database(DbError::BookingNotModifiable(_))
-            | ApiError::BookingNotModifiable(_) => StatusCode::CONFLICT,
-            ApiError::Database(DbError::ChangeRequestAlreadyPending)
-            | ApiError::ChangeRequestAlreadyPending => StatusCode::CONFLICT,
-            ApiError::PaymentSettlementFailed(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            ApiError::Database(DbError::HoldExpired) => StatusCode::CONFLICT,
-            ApiError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-            ApiError::Database(DbError::CurrencyNotFound(_)) => StatusCode::NOT_FOUND,
-            ApiError::Database(
-                DbError::CurrencyUnknown(_)
-                | DbError::CurrencyInactive(_)
-                | DbError::EffectiveAtInPast
-                | DbError::EffectiveAtTooFar
-                | DbError::RateChangeConfirmationRequired { .. },
-            ) => StatusCode::UNPROCESSABLE_ENTITY,
-            ApiError::Database(
-                DbError::CurrencyInUse(_)
-                | DbError::CurrencyExists(_)
-                | DbError::RateAlreadyEffective
-                | DbError::RateVersionExists,
-            ) => StatusCode::CONFLICT,
-            ApiError::Database(DbError::LockContention(_)) => StatusCode::SERVICE_UNAVAILABLE,
-            ApiError::Database(DbError::PromoRefused(_)) => StatusCode::UNPROCESSABLE_ENTITY,
-            ApiError::Database(DbError::RequestRefused(refusal)) => {
-                StatusCode::from_u16(refusal.http_status()).unwrap_or(StatusCode::CONFLICT)
+            ApiError::OAuthBadRequest { .. } => StatusCode::BAD_REQUEST,
+            ApiError::Unauthorized(_) | ApiError::OAuthUnauthorized { .. } => {
+                StatusCode::UNAUTHORIZED
             }
-            ApiError::Database(DbError::PromoCodeExists | DbError::PromoAlreadyDeactivated) => {
-                StatusCode::CONFLICT
-            }
-            ApiError::Database(
-                DbError::CalendarFeedLimit
-                | DbError::CalendarFeedDuplicate
-                | DbError::CalendarBlockManagedByFeed
-                | DbError::CalendarBlockDuplicate,
-            ) => StatusCode::CONFLICT,
-            ApiError::Database(DbError::CalendarSyncRateLimited { .. }) => {
-                StatusCode::TOO_MANY_REQUESTS
-            }
-            ApiError::Database(DbError::Forbidden(_))
-            | ApiError::Database(DbError::TurnoverTransitionForbidden(_)) => StatusCode::FORBIDDEN,
-            ApiError::Database(DbError::TurnoverStatusConflict { .. }) => StatusCode::CONFLICT,
-            // All other database errors are likely internal server errors.
-            ApiError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            // A generic internal error.
+            ApiError::FeatureDisabled(_)
+            | ApiError::Forbidden(_)
+            | ApiError::OAuthForbidden { .. } => StatusCode::FORBIDDEN,
+            ApiError::OAuthNotFound { .. } => StatusCode::NOT_FOUND,
+            ApiError::OAuthConflict { .. } => StatusCode::CONFLICT,
+            ApiError::OAuthBadGateway { .. } => StatusCode::BAD_GATEWAY,
             ApiError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
-            // Feature disabled error is 403 Forbidden
-            ApiError::FeatureDisabled(_) => StatusCode::FORBIDDEN,
-            ApiError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
-            ApiError::Unprocessable { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
 
@@ -154,12 +260,52 @@ impl ResponseError for ApiError {
         if let Some(response) = self.calendar_error_response() {
             return response;
         }
+        if let Some(response) = self.booking_and_listing_error_response() {
+            return response;
+        }
+        if let Some(response) = self.oauth_error_response() {
+            return response;
+        }
         match self {
             ApiError::Database(DbError::RequestRefused(refusal)) => {
                 tracing::warn!(code = refusal.code(), "request action refused");
                 HttpResponse::build(self.status_code()).json(serde_json::json!({
                     "code": refusal.code(),
                     "message": refusal.message(),
+                }))
+            }
+            ApiError::AddonValidation(err) | ApiError::Database(DbError::AddonValidation(err)) => {
+                tracing::warn!(code = err.code(), "add-on request refused");
+                HttpResponse::build(self.status_code()).json(serde_json::json!({
+                    "code": err.code(),
+                    "message": err.to_string(),
+                }))
+            }
+            ApiError::Database(DbError::EarlyBird(err)) => {
+                HttpResponse::BadRequest().json(serde_json::json!({
+                    "code": err.code(),
+                    "message": err.to_string(),
+                }))
+            }
+            ApiError::Database(DbError::EarlyBirdRuleLimit) => {
+                HttpResponse::UnprocessableEntity().json(serde_json::json!({
+                    "code": "EARLY_BIRD_RULE_LIMIT",
+                    "message": format!(
+                        "A listing can have at most {} early-bird rules. Delete one to add another.",
+                        common::early_bird::MAX_RULES_PER_LISTING
+                    ),
+                }))
+            }
+            ApiError::Database(DbError::EarlyBirdRuleNotFound) => {
+                HttpResponse::NotFound().json(serde_json::json!({
+                    "code": "EARLY_BIRD_RULE_NOT_FOUND",
+                    "message": "That early-bird rule doesn't exist.",
+                }))
+            }
+            ApiError::Database(DbError::PriceChanged) => {
+                HttpResponse::Conflict().json(serde_json::json!({
+                    "code": "PRICE_CHANGED",
+                    "message": "The price for these dates has changed. Please review the new total."
                 }))
             }
             ApiError::Database(DbError::HoldExpired) => {
@@ -180,13 +326,22 @@ impl ResponseError for ApiError {
                 HttpResponse::UnprocessableEntity()
                     .json(serde_json::json!({ "code": code, "message": message }))
             }
+            ApiError::StayPricing(common::pricing::PricingError::EarlyBird(e))
+            | ApiError::Database(DbError::EarlyBirdPricing(e)) => {
+                tracing::error!(error = %e, "early-bird pricing failed");
+                HttpResponse::InternalServerError().json(serde_json::json!({
+                    "code": "EARLY_BIRD_PRICING_FAILED",
+                    "message": "This stay can't be priced right now."
+                }))
+            }
             ApiError::StayPricing(refused) => {
                 tracing::warn!(code = refused.code(), %refused, "stay refused");
                 let required = match refused {
                     common::pricing::PricingError::MinNightsNotMet { required, .. } => {
                         Some(*required)
                     }
-                    common::pricing::PricingError::InvalidDateRange => None,
+                    common::pricing::PricingError::InvalidDateRange
+                    | common::pricing::PricingError::EarlyBird(_) => None,
                 };
                 HttpResponse::BadRequest().json(serde_json::json!({
                     "code": refused.code(),
@@ -197,17 +352,37 @@ impl ResponseError for ApiError {
             ApiError::Database(DbError::ValidationError(msg)) => {
                 HttpResponse::BadRequest().json(serde_json::json!({ "error": msg }))
             }
-            ApiError::Database(DbError::StayInput(refused)) => HttpResponse::BadRequest().json(
-                serde_json::json!({
+            ApiError::Database(DbError::StayInput(refused)) => {
+                HttpResponse::BadRequest().json(serde_json::json!({
                     "code": refused.code(),
                     "message": refused.message()
-                }),
-            ),
-            ApiError::Database(DbError::PromoRefused(refusal)) => HttpResponse::UnprocessableEntity()
-                .json(serde_json::json!({
+                }))
+            }
+            ApiError::Unauthorized(msg) => {
+                HttpResponse::Unauthorized().json(serde_json::json!({ "error": msg }))
+            }
+            ApiError::FeatureDisabled(msg) => {
+                HttpResponse::Forbidden().json(serde_json::json!({ "error": msg }))
+            }
+            ApiError::Forbidden(msg) | ApiError::Database(DbError::Forbidden(msg)) => {
+                HttpResponse::Forbidden().json(serde_json::json!({ "error": msg }))
+            }
+            _ => HttpResponse::build(self.status_code()).finish(),
+        }
+    }
+}
+
+impl ApiError {
+    /// Structured bodies for booking, listing, promo, and turnover domain
+    /// errors; `None` for every other error.
+    fn booking_and_listing_error_response(&self) -> Option<HttpResponse> {
+        let response = match self {
+            ApiError::Database(DbError::PromoRefused(refusal)) => {
+                HttpResponse::UnprocessableEntity().json(serde_json::json!({
                     "code": refusal.code(),
                     "message": refusal.message()
-                })),
+                }))
+            }
             ApiError::Database(DbError::PromoCodeExists) => {
                 HttpResponse::Conflict().json(serde_json::json!({
                     "code": "PROMO_CODE_EXISTS",
@@ -238,13 +413,14 @@ impl ResponseError for ApiError {
                     "message": "This listing is not available for booking."
                 }))
             }
-            ApiError::BookingNotModifiable(msg) => {
+            ApiError::Database(DbError::ListingSlugExists) => {
                 HttpResponse::Conflict().json(serde_json::json!({
-                    "code": "BOOKING_NOT_MODIFIABLE",
-                    "message": msg
+                    "code": "LISTING_SLUG_EXISTS",
+                    "message": "That listing URL is already in use by another listing."
                 }))
             }
-            ApiError::Database(DbError::BookingNotModifiable(msg)) => {
+            ApiError::BookingNotModifiable(msg)
+            | ApiError::Database(DbError::BookingNotModifiable(msg)) => {
                 HttpResponse::Conflict().json(serde_json::json!({
                     "code": "BOOKING_NOT_MODIFIABLE",
                     "message": msg
@@ -262,15 +438,6 @@ impl ResponseError for ApiError {
                     "code": "PAYMENT_SETTLEMENT_FAILED",
                     "message": msg
                 }))
-            }
-            ApiError::Unauthorized(msg) => {
-                HttpResponse::Unauthorized().json(serde_json::json!({ "error": msg }))
-            }
-            ApiError::FeatureDisabled(msg) => {
-                HttpResponse::Forbidden().json(serde_json::json!({ "error": msg }))
-            }
-            ApiError::Forbidden(msg) | ApiError::Database(DbError::Forbidden(msg)) => {
-                HttpResponse::Forbidden().json(serde_json::json!({ "error": msg }))
             }
             ApiError::Database(DbError::TurnoverTransitionForbidden(err)) => {
                 let msg = err.to_string();
@@ -294,12 +461,11 @@ impl ResponseError for ApiError {
                     "actual_status": actual,
                 }))
             }
-            _ => HttpResponse::build(self.status_code()).finish(),
-        }
+            _ => return None,
+        };
+        Some(response)
     }
-}
 
-impl ApiError {
     /// Structured bodies for calendar sync refusals, logged at `warn`; `None`
     /// for every other error.
     fn calendar_error_response(&self) -> Option<HttpResponse> {
@@ -342,6 +508,44 @@ impl ApiError {
         Some(
             HttpResponse::build(self.status_code())
                 .json(serde_json::json!({ "code": code, "message": message })),
+        )
+    }
+
+    /// Structured bodies for OAuth authentication, linking, and identity errors.
+    fn oauth_error_response(&self) -> Option<HttpResponse> {
+        let (code, message): (&'static str, String) = match self {
+            ApiError::OAuthBadRequest { code, message }
+            | ApiError::OAuthUnauthorized { code, message }
+            | ApiError::OAuthForbidden { code, message }
+            | ApiError::OAuthNotFound { code, message }
+            | ApiError::OAuthConflict { code, message }
+            | ApiError::OAuthBadGateway { code, message }
+            | ApiError::OAuthServiceUnavailable { code, message } => (*code, message.clone()),
+            ApiError::Database(err @ DbError::IdentityNotFound(_)) => {
+                (common::oauth::OAUTH_IDENTITY_NOT_FOUND, err.to_string())
+            }
+            ApiError::Database(err @ DbError::CannotUnlinkLastAuthMethod) => (
+                common::oauth::CANNOT_UNLINK_LAST_AUTH_METHOD,
+                err.to_string(),
+            ),
+            ApiError::Database(err @ DbError::OAuthIdentityAlreadyLinked) => (
+                common::oauth::OAUTH_IDENTITY_ALREADY_LINKED,
+                err.to_string(),
+            ),
+            ApiError::Database(err @ DbError::OAuthProviderAlreadyLinked) => (
+                common::oauth::OAUTH_PROVIDER_ALREADY_LINKED,
+                err.to_string(),
+            ),
+            ApiError::Database(err @ DbError::OAuthAccountNotEligible) => {
+                (common::oauth::OAUTH_ACCOUNT_NOT_ELIGIBLE, err.to_string())
+            }
+            _ => return None,
+        };
+        Some(
+            HttpResponse::build(self.status_code()).json(serde_json::json!({
+                "code": code,
+                "message": message,
+            })),
         )
     }
 
@@ -522,6 +726,11 @@ mod error_mapping_tests {
 
         let cases: Vec<(ApiError, StatusCode, &str)> = vec![
             (
+                ApiError::Database(DbError::ListingSlugExists),
+                StatusCode::CONFLICT,
+                "LISTING_SLUG_EXISTS",
+            ),
+            (
                 ApiError::Database(DbError::PromoCodeExists),
                 StatusCode::CONFLICT,
                 "PROMO_CODE_EXISTS",
@@ -593,6 +802,79 @@ mod error_mapping_tests {
                 ApiError::Database(DbError::RateVersionExists),
                 StatusCode::CONFLICT,
                 "RATE_VERSION_EXISTS",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::QuoteRequired(
+                    uuid::Uuid::nil(),
+                )),
+                StatusCode::BAD_REQUEST,
+                "ADDON_QUOTE_REQUIRED",
+            ),
+            (
+                ApiError::Database(DbError::AddonValidation(
+                    common::addon::AddonValidationError::AddonChanged(uuid::Uuid::nil()),
+                )),
+                StatusCode::CONFLICT,
+                "ADDON_CHANGED",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::DuplicateAddon(
+                    uuid::Uuid::nil(),
+                )),
+                StatusCode::BAD_REQUEST,
+                "DUPLICATE_ADDON",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::InvalidQuantity {
+                    quantity: 0,
+                    min: 1,
+                    max: 5,
+                }),
+                StatusCode::BAD_REQUEST,
+                "INVALID_ADDON_QUANTITY",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::InvalidServiceDate(
+                    "bad date",
+                )),
+                StatusCode::BAD_REQUEST,
+                "INVALID_ADDON_SERVICE_DATE",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::InvalidNote),
+                StatusCode::BAD_REQUEST,
+                "INVALID_ADDON_NOTE",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::Unavailable(
+                    uuid::Uuid::nil(),
+                )),
+                StatusCode::BAD_REQUEST,
+                "ADDON_UNAVAILABLE",
+            ),
+            (
+                ApiError::AddonValidation(common::addon::AddonValidationError::AmountOverflow),
+                StatusCode::BAD_REQUEST,
+                "ADDON_AMOUNT_OVERFLOW",
+            ),
+            (
+                ApiError::StayPricing(PricingError::EarlyBird(
+                    common::early_bird::EarlyBirdError::CorruptTerms,
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "EARLY_BIRD_PRICING_FAILED",
+            ),
+            (
+                ApiError::Database(DbError::EarlyBirdPricing(
+                    common::early_bird::EarlyBirdError::CorruptTerms,
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "EARLY_BIRD_PRICING_FAILED",
+            ),
+            (
+                ApiError::Database(DbError::PriceChanged),
+                StatusCode::CONFLICT,
+                "PRICE_CHANGED",
             ),
         ];
 
@@ -681,5 +963,102 @@ mod error_mapping_tests {
         assert!(matches!(other, DbError::Sqlx(sqlx::Error::RowNotFound)));
         assert_eq!(db_core::error::SQLSTATE_DEADLOCK_DETECTED, "40P01");
         assert_eq!(db_core::error::SQLSTATE_LOCK_NOT_AVAILABLE, "55P03");
+    }
+
+    #[tokio::test]
+    async fn oauth_error_status_codes_and_structured_json_payloads() {
+        let cases = [
+            (
+                ApiError::OAuthBadRequest {
+                    code: "UNSUPPORTED_OAUTH_PROVIDER",
+                    message: "Unsupported provider".into(),
+                },
+                StatusCode::BAD_REQUEST,
+                "UNSUPPORTED_OAUTH_PROVIDER",
+            ),
+            (
+                ApiError::OAuthUnauthorized {
+                    code: common::oauth::OAUTH_CODE_INVALID_OR_EXPIRED,
+                    message: "Code expired".into(),
+                },
+                StatusCode::UNAUTHORIZED,
+                common::oauth::OAUTH_CODE_INVALID_OR_EXPIRED,
+            ),
+            (
+                ApiError::OAuthForbidden {
+                    code: common::oauth::OAUTH_ADMIN_ACCOUNT_REQUIRED,
+                    message: "Staff account required".into(),
+                },
+                StatusCode::FORBIDDEN,
+                common::oauth::OAUTH_ADMIN_ACCOUNT_REQUIRED,
+            ),
+            (
+                ApiError::OAuthNotFound {
+                    code: common::oauth::OAUTH_IDENTITY_NOT_FOUND,
+                    message: "Not linked".into(),
+                },
+                StatusCode::NOT_FOUND,
+                common::oauth::OAUTH_IDENTITY_NOT_FOUND,
+            ),
+            (
+                ApiError::OAuthConflict {
+                    code: common::oauth::OAUTH_PROVIDER_ALREADY_LINKED,
+                    message: "Already linked".into(),
+                },
+                StatusCode::CONFLICT,
+                common::oauth::OAUTH_PROVIDER_ALREADY_LINKED,
+            ),
+            (
+                ApiError::OAuthBadGateway {
+                    code: common::oauth::OAUTH_TOKEN_EXCHANGE_FAILED,
+                    message: "Upstream 5xx".into(),
+                },
+                StatusCode::BAD_GATEWAY,
+                common::oauth::OAUTH_TOKEN_EXCHANGE_FAILED,
+            ),
+            (
+                ApiError::OAuthServiceUnavailable {
+                    code: common::oauth::OAUTH_NOT_CONFIGURED,
+                    message: "Not configured".into(),
+                },
+                StatusCode::SERVICE_UNAVAILABLE,
+                common::oauth::OAUTH_NOT_CONFIGURED,
+            ),
+            (
+                ApiError::Database(DbError::IdentityNotFound("google".into())),
+                StatusCode::NOT_FOUND,
+                common::oauth::OAUTH_IDENTITY_NOT_FOUND,
+            ),
+            (
+                ApiError::Database(DbError::CannotUnlinkLastAuthMethod),
+                StatusCode::CONFLICT,
+                common::oauth::CANNOT_UNLINK_LAST_AUTH_METHOD,
+            ),
+            (
+                ApiError::Database(DbError::OAuthIdentityAlreadyLinked),
+                StatusCode::CONFLICT,
+                common::oauth::OAUTH_IDENTITY_ALREADY_LINKED,
+            ),
+            (
+                ApiError::Database(DbError::OAuthProviderAlreadyLinked),
+                StatusCode::CONFLICT,
+                common::oauth::OAUTH_PROVIDER_ALREADY_LINKED,
+            ),
+            (
+                ApiError::Database(DbError::OAuthAccountNotEligible),
+                StatusCode::FORBIDDEN,
+                common::oauth::OAUTH_ACCOUNT_NOT_ELIGIBLE,
+            ),
+        ];
+
+        for (err, expected_status, expected_code) in cases {
+            let (status, body, _) = render_api(err).await;
+            assert_eq!(status, expected_status, "code={expected_code}");
+            assert_eq!(body["code"], expected_code);
+            assert!(
+                body["message"].as_str().is_some_and(|m| !m.is_empty()),
+                "expected non-empty message for {expected_code}"
+            );
+        }
     }
 }

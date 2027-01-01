@@ -30,6 +30,7 @@ pub(super) async fn user(pool: &PgPool, role: crate::models::UserRole) -> Uuid {
         attributes: serde_json::json!({}),
         roles: Some(vec![role]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     crate::user::create_user(pool, &new_user).await.unwrap();
     id
@@ -125,6 +126,9 @@ pub(crate) fn new_booking(
     to: NaiveDate,
 ) -> NewBooking {
     NewBooking {
+        early_bird_check: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         // UUIDv7 starts with a timestamp; take the random tail.
         confirmation_code: Uuid::now_v7().simple().to_string()[22..].to_uppercase(),
         guest_id,
@@ -152,6 +156,10 @@ pub(crate) fn new_booking(
         tax_rate: dec!(0.1000),
         exchange_rate: Decimal::ONE,
         promo: None,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
+        addons: Vec::new(),
+        selected_addons: Vec::new(),
     }
 }
 

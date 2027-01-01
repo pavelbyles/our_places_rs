@@ -259,3 +259,193 @@ async fn request_quote_tests_quoting_an_enquiry_over_a_block_is_refused() {
         result.err()
     );
 }
+
+#[tokio::test]
+async fn request_quote_tests_per_line_addons_partial_decline_optimistic_lock_and_accept_guard() {
+    use super::{QuoteAddonOptions, accept_request, send_quote_with_addons};
+    use crate::addon::create_listing_addon;
+    use common::addon::{
+        AddonDateMode, AddonPricingUnit, AddonValidationError, CreateListingAddonRequest,
+        SelectedAddonInput,
+    };
+    use common::booking_request::AddonQuoteInput;
+
+    let test_db = migrated_db();
+    let pool = test_db.get_pool().await;
+    let (villa, owner) = listing_in_mode(&pool, "instant", 0).await;
+    let guest = raw_user(&pool).await;
+
+    let fixed = create_listing_addon(
+        &pool,
+        villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Transfer".to_string(),
+            description: String::default(),
+            pricing_unit: AddonPricingUnit::PerTrip,
+            unit_price: Some(dec!(50.00)),
+            is_taxable: false,
+            min_quantity: 1,
+            max_quantity: 3,
+            date_mode: AddonDateMode::None,
+            note_prompt: None,
+            sort_order: 1,
+        },
+    )
+    .await
+    .expect("fixed");
+    let chef = create_listing_addon(
+        &pool,
+        villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Private Chef".to_string(),
+            description: String::default(),
+            pricing_unit: AddonPricingUnit::QuoteOnRequest,
+            unit_price: None,
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 2,
+            date_mode: AddonDateMode::Optional,
+            note_prompt: None,
+            sort_order: 2,
+        },
+    )
+    .await
+    .expect("chef");
+    let yacht = create_listing_addon(
+        &pool,
+        villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Yacht Charter".to_string(),
+            description: String::default(),
+            pricing_unit: AddonPricingUnit::QuoteOnRequest,
+            unit_price: None,
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 1,
+            date_mode: AddonDateMode::None,
+            note_prompt: None,
+            sort_order: 3,
+        },
+    )
+    .await
+    .expect("yacht");
+
+    let mut req = new_request(villa, guest, day(3, 1), day(3, 4));
+    req.snapshot.exchange_rate = dec!(2.0);
+    req.selected_addons = vec![
+        SelectedAddonInput {
+            listing_addon_id: fixed.id,
+            quantity: 1,
+            service_date: None,
+            guest_note: None,
+            expected_unit_price: None,
+            expected_is_taxable: None,
+        },
+        SelectedAddonInput {
+            listing_addon_id: chef.id,
+            quantity: 2,
+            service_date: Some(day(3, 2)),
+            guest_note: Some("Birthday dinner".to_string()),
+            expected_unit_price: None,
+            expected_is_taxable: None,
+        },
+        SelectedAddonInput {
+            listing_addon_id: yacht.id,
+            quantity: 1,
+            service_date: None,
+            guest_note: None,
+            expected_unit_price: None,
+            expected_is_taxable: None,
+        },
+    ];
+    let created = create_request(&pool, &req).await.expect("create request");
+
+    // Cannot accept directly while QuoteOnRequest add-ons remain unquoted.
+    let accept_err = accept_request(&pool, created.request.id, host(owner), 48).await;
+    assert!(
+        matches!(
+            accept_err,
+            Err(DbError::AddonValidation(
+                AddonValidationError::QuoteRequired(id)
+            )) if id == chef.id
+        ),
+        "expected QuoteRequired, got {accept_err:?}"
+    );
+
+    // Negative unit_price is rejected.
+    let neg_quote = [AddonQuoteInput {
+        listing_addon_id: chef.id,
+        unit_price: Some(dec!(-5.00)),
+        declined: false,
+    }];
+    let neg_err = send_quote_with_addons(
+        &pool,
+        created.request.id,
+        host(owner),
+        &quoted(dec!(500.00)),
+        QuoteAddonOptions {
+            addon_quotes: &neg_quote,
+            expected_quote_id: Some(None),
+        },
+    )
+    .await;
+    assert!(matches!(
+        neg_err,
+        Err(DbError::AddonValidation(AddonValidationError::InvalidPrice))
+    ));
+
+    // Quote chef at 100.00/ea, omit yacht (auto-declined), keep fixed Transfer (50.00).
+    let valid_quotes = [AddonQuoteInput {
+        listing_addon_id: chef.id,
+        unit_price: Some(dec!(100.00)),
+        declined: false,
+    }];
+    let mut base_quote = quoted(dec!(0));
+    base_quote.snapshot.exchange_rate = dec!(2.0);
+    let sent = send_quote_with_addons(
+        &pool,
+        created.request.id,
+        host(owner),
+        &base_quote,
+        QuoteAddonOptions {
+            addon_quotes: &valid_quotes,
+            expected_quote_id: Some(None),
+        },
+    )
+    .await
+    .expect("send quote with addons");
+
+    // Stay 300 + Transfer (50*1*2 = 100, non-taxable) + Chef (100*2*2 = 400, taxable).
+    // Taxable base = 300 + 400 = 700 -> tax = 105.00; platform_fee = 15.00; total = 300 + 500 + 105 + 15 = 920.00.
+    let qsnap = &sent.quote.price_snapshot.0;
+    assert_eq!(qsnap.addons_subtotal, dec!(500.00));
+    assert_eq!(qsnap.taxable_addons_subtotal, dec!(400.00));
+    assert_eq!(qsnap.addons.len(), 2);
+    assert_eq!(qsnap.tax_value, Some(dec!(105.00)));
+    assert_eq!(qsnap.total_price, dec!(920.00));
+    assert_eq!(sent.request.requested_addons.0.len(), 3);
+    assert!(!sent.request.requested_addons.0[0].declined);
+    assert_eq!(
+        sent.request.requested_addons.0[1].unit_price_listing,
+        Some(dec!(100.00))
+    );
+    assert!(!sent.request.requested_addons.0[1].declined);
+    assert!(sent.request.requested_addons.0[2].declined);
+
+    // Stale expected_quote_id (None after quote was sent) triggers QUOTE_SUPERSEDED.
+    let stale_err = send_quote_with_addons(
+        &pool,
+        created.request.id,
+        host(owner),
+        &base_quote,
+        QuoteAddonOptions {
+            addon_quotes: &valid_quotes,
+            expected_quote_id: Some(None),
+        },
+    )
+    .await;
+    assert_eq!(refusal(stale_err), RequestRefusal::QuoteSuperseded);
+}

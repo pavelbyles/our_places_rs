@@ -3,6 +3,11 @@ import * as path from 'node:path';
 
 const currentDir = __dirname;
 const rootDir = path.resolve(currentDir, '..');
+const oidcPort = process.env.OIDC_FIXTURE_PORT || '18085';
+const oidcAuthUrl =
+  process.env.GOOGLE_OAUTH_AUTH_URL || `http://127.0.0.1:${oidcPort}/o/oauth2/v2/auth`;
+const oidcClientId =
+  process.env.GOOGLE_CLIENT_ID || 'mock-google-client-id.apps.googleusercontent.com';
 
 /**
  * See https://playwright.dev/docs/test-configuration.
@@ -133,6 +138,8 @@ export default defineConfig({
         CURRENCY_CACHE_TTL_SECONDS: process.env.CURRENCY_CACHE_TTL_SECONDS || '0',
         // Required by the guest portal (#102): canonical and sitemap URLs.
         GUEST_PORTAL_URL: process.env.GUEST_PORTAL_URL || 'http://localhost:3010',
+        GOOGLE_CLIENT_ID: oidcClientId,
+        GOOGLE_OAUTH_AUTH_URL: oidcAuthUrl,
       } as Record<string, string>,
       cwd: rootDir,
       url: 'http://localhost:3010',
@@ -150,6 +157,9 @@ export default defineConfig({
         JWT_SECRET: process.env.JWT_SECRET || 'secret',
         // Currency lists must reflect admin changes immediately in e2e (#100).
         CURRENCY_CACHE_TTL_SECONDS: process.env.CURRENCY_CACHE_TTL_SECONDS || '0',
+        ADMIN_BASE_URL: process.env.ADMIN_BASE_URL || 'http://localhost:3012',
+        GOOGLE_CLIENT_ID: oidcClientId,
+        GOOGLE_OAUTH_AUTH_URL: oidcAuthUrl,
       } as Record<string, string>,
       cwd: rootDir,
       url: 'http://localhost:3012',

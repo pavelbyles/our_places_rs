@@ -625,6 +625,9 @@ pub struct PasswordResetRequest {
     /// Target account email address.
     #[validate(custom(function = "validate_trimmed_email"))]
     pub email: String,
+    /// Target portal whose `/reset-password` route will redeem the token (defaults to admin).
+    #[serde(default)]
+    pub portal: Option<crate::oauth::PortalTarget>,
 }
 
 /// Public request payload to redeem an invite or password-reset token.

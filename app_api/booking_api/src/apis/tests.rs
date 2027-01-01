@@ -19,6 +19,7 @@ fn test_booking_calculator_state_machine() {
 
     // Discounted -> Taxed (15% tax)
     let taxed = discounted
+        .apply_early_bird(None)
         .apply_promo(None)
         .apply_taxes(Decimal::new(15, 2));
     assert_eq!(taxed.tax_value.unwrap(), Decimal::new(135, 0));
@@ -62,6 +63,7 @@ fn test_booking_calculator_with_seasonal_override() {
 
     let calc = BookingCalculator::with_subtotal(quote.effective_daily_rate, 5, quote.subtotal)
         .apply_discounts(None, None)
+        .apply_early_bird(None)
         .apply_promo(None)
         .apply_taxes(Decimal::new(15, 2))
         .finalize();
@@ -114,6 +116,9 @@ fn test_user_bookings_response_mapping() {
     use uuid::Uuid;
 
     let booking = Booking {
+        early_bird_rule_id: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         id: Uuid::new_v4(),
         confirmation_code: "CONF-TEST123".to_string(),
         guest_id: Uuid::new_v4(),
@@ -152,6 +157,8 @@ fn test_user_bookings_response_mapping() {
         promo_terms: None,
         promo_stay_discount: Decimal::ZERO,
         promo_cleaning_discount: Decimal::ZERO,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
         created_at: Utc::now(),
         updated_at: Utc::now(),
     };
@@ -189,6 +196,9 @@ fn test_listing_bookings_response_mapping_all_statuses() {
 
     for (status, expected_str) in statuses {
         let booking = Booking {
+            early_bird_rule_id: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             id: Uuid::new_v4(),
             confirmation_code: "CONF-STATUS".to_string(),
             guest_id: Uuid::new_v4(),
@@ -217,6 +227,8 @@ fn test_listing_bookings_response_mapping_all_statuses() {
             promo_terms: None,
             promo_stay_discount: Decimal::ZERO,
             promo_cleaning_discount: Decimal::ZERO,
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
@@ -290,6 +302,7 @@ fn test_statutory_tax_resolution_for_jamaican_and_fallback_countries() {
     let tax_rate = SupportedCountry::tax_rate_for("Jamaica");
     let calc = BookingCalculator::new(daily_rate, 5)
         .apply_discounts(None, None)
+        .apply_early_bird(None)
         .apply_promo(None)
         .apply_taxes(tax_rate)
         .finalize();
@@ -304,7 +317,6 @@ fn test_statutory_tax_resolution_for_jamaican_and_fallback_countries() {
 #[tokio::test]
 async fn test_get_booking_documents_and_authorization() {
     use actix_web::{App, test, web};
-    use chrono::NaiveDate;
     use rust_decimal_macros::dec;
     use sqlx::types::Json;
     use sqlx_db_tester::TestPg;
@@ -340,6 +352,7 @@ async fn test_get_booking_documents_and_authorization() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Host]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &host_user)
         .await
@@ -369,6 +382,7 @@ async fn test_get_booking_documents_and_authorization() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &guest_user)
         .await
@@ -389,6 +403,7 @@ async fn test_get_booking_documents_and_authorization() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Admin]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &admin_user)
         .await
@@ -409,6 +424,7 @@ async fn test_get_booking_documents_and_authorization() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &stranger_user)
         .await
@@ -494,15 +510,16 @@ async fn test_get_booking_documents_and_authorization() {
                 door_access_code,
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-                promo_stay_discount, promo_cleaning_discount,
+                promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
+                addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
             booking_id,
             code,
             guest_id,
             listing.id,
-            NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
-            NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+            chrono::Utc::now().date_naive() + chrono::Duration::days(30),
+            chrono::Utc::now().date_naive() + chrono::Duration::days(33),
             Json(db_core::models::BookingMetadata {
                 num_adults: 2,
                 business_company_name: Some("Test Client".to_string()),
@@ -725,6 +742,7 @@ async fn test_booking_date_change_api() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Host]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &host_user)
         .await
@@ -754,6 +772,7 @@ async fn test_booking_date_change_api() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &guest_user)
         .await
@@ -774,6 +793,7 @@ async fn test_booking_date_change_api() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &stranger_user)
         .await
@@ -859,7 +879,8 @@ async fn test_booking_date_change_api() {
                 door_access_code,
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-                promo_stay_discount, promo_cleaning_discount,
+                promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
+                addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
             booking_id,
@@ -918,7 +939,8 @@ async fn test_booking_date_change_api() {
                 door_access_code,
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-                promo_stay_discount, promo_cleaning_discount,
+                promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
+                addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
             b2_id,
@@ -953,6 +975,7 @@ async fn test_booking_date_change_api() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Admin]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     let mut tx_admin = pool.begin().await.unwrap();
     db_core::user::create_user(&mut *tx_admin, &admin_user)
@@ -1367,6 +1390,7 @@ async fn test_complete_stays_cron() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Host]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &host_user)
         .await
@@ -1396,6 +1420,7 @@ async fn test_complete_stays_cron() {
         attributes: serde_json::json!({}),
         roles: Some(vec![db_core::models::UserRole::Booker]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     db_core::user::create_user(&mut *tx, &guest_user)
         .await
@@ -1485,7 +1510,8 @@ async fn test_complete_stays_cron() {
                 door_access_code,
                 cleaning_fee, damage_deposit, platform_fee, tax_rate, exchange_rate,
                 promo_code_id, promo_terms as "promo_terms: Json<common::promo::PromoTerms>",
-                promo_stay_discount, promo_cleaning_discount,
+                promo_stay_discount, promo_cleaning_discount, early_bird_rule_id, early_bird_terms as "early_bird_terms: Json<common::early_bird::EarlyBirdTerms>", early_bird_discount,
+                addons_subtotal, taxable_addons_subtotal,
                 created_at, updated_at
             "#,
             booking_id,
@@ -1682,6 +1708,9 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
 
     let booking_id = Uuid::new_v4();
     let mut booking = Booking {
+        early_bird_rule_id: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         id: booking_id,
         confirmation_code: "CONF1234".to_string(),
         guest_id: Uuid::new_v4(),
@@ -1710,12 +1739,16 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
         promo_terms: None,
         promo_stay_discount: Decimal::ZERO,
         promo_cleaning_discount: Decimal::ZERO,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
     };
 
     // Case 1: Booking with discount
     let payload_with_discount = BookingConfirmationGuestPayload {
+        early_bird_percent: None,
+        early_bird_discount: None,
         booking_id: booking.id,
         confirmation_code: booking.confirmation_code.clone(),
         listing_name: "Villa Azure".to_string(),
@@ -1733,6 +1766,9 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
         receipt_url: Some("http://localhost:8080/bookings/doc/1".to_string()),
         promo_code: None,
         promo_discount: None,
+        addons_subtotal: None,
+        addons: Vec::new(),
+        addons_html: None,
     };
 
     assert_eq!(
@@ -1744,6 +1780,8 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
     // Case 2: Booking without discount (None)
     booking.discount_value = None;
     let payload_no_discount = BookingConfirmationGuestPayload {
+        early_bird_percent: None,
+        early_bird_discount: None,
         booking_id: booking.id,
         confirmation_code: booking.confirmation_code.clone(),
         listing_name: "Villa Azure".to_string(),
@@ -1761,6 +1799,9 @@ fn test_booking_confirmation_guest_payload_accommodation_net_accounts_for_discou
         receipt_url: Some("http://localhost:8080/bookings/doc/1".to_string()),
         promo_code: None,
         promo_discount: None,
+        addons_subtotal: None,
+        addons: Vec::new(),
+        addons_html: None,
     };
 
     assert_eq!(
@@ -1800,6 +1841,7 @@ async fn test_unavailable_ranges_endpoint() {
         attributes: serde_json::json!({}),
         roles: Some(vec![role]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
 
     let host_id = Uuid::now_v7();
@@ -1870,6 +1912,9 @@ async fn test_unavailable_ranges_endpoint() {
         db_core::booking::create_booking(
             &pool,
             &db_core::models::NewBooking {
+                early_bird_check: None,
+                early_bird_terms: None,
+                early_bird_discount: rust_decimal::Decimal::ZERO,
                 confirmation_code: Uuid::now_v7().simple().to_string()[22..].to_uppercase(),
                 guest_id,
                 listing_id: listing.id,
@@ -1896,6 +1941,10 @@ async fn test_unavailable_ranges_endpoint() {
                 tax_rate: dec!(0.1000),
                 exchange_rate: Decimal::ONE,
                 promo: None,
+                addons_subtotal: Decimal::ZERO,
+                taxable_addons_subtotal: Decimal::ZERO,
+                addons: Vec::new(),
+                selected_addons: Vec::new(),
             },
             api_core::settings::DEFAULT_PENDING_HOLD_MINUTES,
         )
@@ -1973,6 +2022,7 @@ async fn test_admin_exchange_rates_endpoint() {
         attributes: serde_json::json!({}),
         roles: Some(vec![role]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     let (admin_id, host_id, booker_id) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
     db_core::user::create_user(&pool, &new_user(admin_id, db_core::models::UserRole::Admin))
@@ -2062,6 +2112,7 @@ async fn test_create_booking_currency_policy_and_hold_expiry() {
         attributes: serde_json::json!({}),
         roles: Some(vec![role]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     let host_id = Uuid::now_v7();
     db_core::user::create_user(&pool, &new_user(host_id, db_core::models::UserRole::Host))
@@ -2126,16 +2177,7 @@ async fn test_create_booking_currency_policy_and_hold_expiry() {
             host: "127.0.0.1".to_string(),
             port: 0,
         },
-        database: api_core::settings::DatabaseSettings {
-            username: String::new(),
-            password: String::new(),
-            port: 0,
-            host: String::new(),
-            database_name: String::new(),
-            cloud: false,
-            instance_name: String::new(),
-            database_url: None,
-        },
+        database: api_core::settings::DatabaseSettings::default(),
         log: api_core::settings::Log {
             level: "info".to_string(),
         },
@@ -2287,6 +2329,7 @@ async fn test_confirmation_code_collision_is_detected() {
         attributes: serde_json::json!({}),
         roles: Some(vec![role]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     };
     let host_id = Uuid::now_v7();
     db_core::user::create_user(&pool, &user(host_id, db_core::models::UserRole::Host))
@@ -2340,6 +2383,9 @@ async fn test_confirmation_code_collision_is_detected() {
     .unwrap();
 
     let booking = |guest_id: Uuid, month: u32| db_core::models::NewBooking {
+        early_bird_check: None,
+        early_bird_terms: None,
+        early_bird_discount: rust_decimal::Decimal::ZERO,
         confirmation_code: "DUPLICATE1".to_string(),
         guest_id,
         listing_id: listing.id,
@@ -2366,6 +2412,10 @@ async fn test_confirmation_code_collision_is_detected() {
         tax_rate: dec!(0.1500),
         exchange_rate: Decimal::ONE,
         promo: None,
+        addons_subtotal: Decimal::ZERO,
+        taxable_addons_subtotal: Decimal::ZERO,
+        addons: Vec::new(),
+        selected_addons: Vec::new(),
     };
     let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
     for id in [first, second] {
@@ -2422,6 +2472,7 @@ mod gap_change_tests {
                 attributes: serde_json::json!({}),
                 roles: Some(vec![role]),
                 default_currency: "USD".to_string(),
+                preferred_locale: None,
             },
         )
         .await
@@ -3017,16 +3068,7 @@ async fn test_preview_listing_quote_auth_and_draft() -> Result<(), Box<dyn std::
             host: "127.0.0.1".to_string(),
             port: 0,
         },
-        database: api_core::settings::DatabaseSettings {
-            username: String::new(),
-            password: String::new(),
-            port: 0,
-            host: String::new(),
-            database_name: String::new(),
-            cloud: false,
-            instance_name: String::new(),
-            database_url: None,
-        },
+        database: api_core::settings::DatabaseSettings::default(),
         log: api_core::settings::Log {
             level: "info".to_string(),
         },

@@ -25,7 +25,7 @@ test.describe('Guest Portal - Listings Exploration Page', () => {
     await expect(villaCard).toContainText('4 Guests');
 
     // Verify link to detail page
-    const detailLink = villaCard.locator(`a[href="/listings/${targetVilla.slug}"]`).first();
+    const detailLink = villaCard.locator(`a[href="/en/listings/${targetVilla.slug}"]`).first();
     await expect(detailLink).toBeVisible();
   });
 
@@ -37,7 +37,7 @@ test.describe('Guest Portal - Listings Exploration Page', () => {
     await expect(nameLink).toBeVisible();
 
     await nameLink.click();
-    await expect(page).toHaveURL(`/listings/${targetVilla.slug}`);
+    await expect(page).toHaveURL(`/en/listings/${targetVilla.slug}`);
     await expect(page.locator('h1')).toHaveText(targetVilla.name);
   });
 
@@ -83,7 +83,7 @@ test.describe('Guest Portal - Listings Exploration Page', () => {
     await page.goto('/listings');
     const hostLink = page.locator(`#listing-card-${targetVilla.slug} [data-host-link]`);
     await expect(hostLink).toHaveText(hostName);
-    await expect(hostLink).toHaveAttribute('href', `/listings?host=${hostSlug}`);
+    await expect(hostLink).toHaveAttribute('href', `/en/listings?host=${hostSlug}`);
 
     await hostLink.click();
     await expect(page).toHaveURL(new RegExp(`/listings\\?host=${hostSlug}$`));
@@ -92,7 +92,7 @@ test.describe('Guest Portal - Listings Exploration Page', () => {
     const hosts = await page.locator('#listings-grid [data-host-link]').evaluateAll(
       (links) => [...new Set(links.map((a) => a.getAttribute('href')))],
     );
-    expect(hosts).toEqual([`/listings?host=${hostSlug}`]);
+    expect(hosts).toEqual([`/en/listings?host=${hostSlug}`]);
 
     await page.locator('#clear-host-filter').click();
     await expect(page).toHaveURL(/\/listings$/);

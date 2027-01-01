@@ -38,6 +38,7 @@ fn new_user(id: Uuid, role: db_core::models::UserRole) -> db_core::models::NewUs
         attributes: serde_json::json!({}),
         roles: Some(vec![role]),
         default_currency: "USD".to_string(),
+        preferred_locale: None,
     }
 }
 
@@ -133,16 +134,7 @@ pub(super) async fn app(
             host: "127.0.0.1".to_string(),
             port: 0,
         },
-        database: api_core::settings::DatabaseSettings {
-            username: String::new(),
-            password: String::new(),
-            port: 0,
-            host: String::new(),
-            database_name: String::new(),
-            cloud: false,
-            instance_name: String::new(),
-            database_url: None,
-        },
+        database: api_core::settings::DatabaseSettings::default(),
         log: api_core::settings::Log {
             level: "info".to_string(),
         },
@@ -658,6 +650,9 @@ mod currency_inactive_tests {
             .await
             .expect("deactivate JMD");
         let booking = db_core::models::NewBooking {
+            early_bird_check: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             confirmation_code: format!("C{}", Uuid::now_v7().simple())[..10].to_uppercase(),
             guest_id: f.guest_id,
             listing_id: f.listing_id,
@@ -684,6 +679,10 @@ mod currency_inactive_tests {
             tax_rate: dec!(0.1500),
             exchange_rate: dec!(160),
             promo: None,
+            addons_subtotal: rust_decimal::Decimal::ZERO,
+            taxable_addons_subtotal: rust_decimal::Decimal::ZERO,
+            addons: Vec::new(),
+            selected_addons: Vec::new(),
         };
         let r = db_core::booking::create_booking(&f.pool, &booking, 120).await;
         assert!(

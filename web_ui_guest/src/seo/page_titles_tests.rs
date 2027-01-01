@@ -5,18 +5,23 @@
 use super::titles;
 
 const PAGES: [(&str, &str, &str); 8] = [
-    ("listings.rs", "/listings", "LISTINGS"),
-    ("about.rs", "/about", "ABOUT"),
-    ("policies.rs", "/terms", "TERMS"),
-    ("policies.rs", "/cancellation-policy", "CANCELLATION"),
-    ("policies.rs", "/privacy-policy", "PRIVACY"),
-    ("policies.rs", "/house-rules", "HOUSE_RULES"),
-    ("auth.rs", "/login", "SIGN_IN"),
-    ("register.rs", "/register", "REGISTER"),
+    ("listings.rs", "/{locale}/listings", "LISTINGS"),
+    ("about.rs", "/{locale}/about", "ABOUT"),
+    ("policies.rs", "/{locale}/terms", "TERMS"),
+    (
+        "policies.rs",
+        "/{locale}/cancellation-policy",
+        "CANCELLATION",
+    ),
+    ("policies.rs", "/{locale}/privacy-policy", "PRIVACY"),
+    ("policies.rs", "/{locale}/house-rules", "HOUSE_RULES"),
+    ("auth.rs", "/{locale}/login", "SIGN_IN"),
+    ("register.rs", "/{locale}/register", "REGISTER"),
 ];
 
 #[test]
 fn page_titles_end_with_the_site_name() {
+    let cx = &crate::l10n::test_cx("en");
     for (title, expected) in [
         (titles::LISTINGS, "Villas in Jamaica · Our Places"),
         (titles::ABOUT, "About Our Places · Our Places"),
@@ -27,8 +32,23 @@ fn page_titles_end_with_the_site_name() {
         (titles::SIGN_IN, "Sign in · Our Places"),
         (titles::REGISTER, "Register · Our Places"),
     ] {
-        assert_eq!(web_ui_common::site_config::page_title(title), expected);
+        assert_eq!(titles::text(cx, title), expected);
     }
+}
+
+/// Spec 108 FR-16: titles are in the page's language.
+#[test]
+fn page_titles_are_localized() {
+    let fr = &crate::l10n::test_cx("fr");
+    assert_eq!(
+        titles::text(fr, titles::LISTINGS),
+        "Villas en Jamaïque · Our Places"
+    );
+    let es = &crate::l10n::test_cx("es");
+    assert_eq!(
+        titles::text(es, titles::SIGN_IN),
+        "Iniciar sesión · Our Places"
+    );
 }
 
 #[test]
@@ -37,6 +57,11 @@ fn page_titles_attach_each_title_to_its_page() {
     for (file, path, constant) in PAGES {
         let src = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
         let expected = format!(r#"#[page("{path}", with(titles::metadata(titles::{constant})))]"#);
-        assert!(src.contains(&expected), "{file} lacks {expected}");
+        // rustfmt may wrap a long attribute; compare without whitespace.
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let found = squash(&src)
+            .replace(",)]", ")]")
+            .contains(&squash(&expected));
+        assert!(found, "{file} lacks {expected}");
     }
 }

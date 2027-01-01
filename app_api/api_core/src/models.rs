@@ -87,6 +87,7 @@ pub fn photo_images(
                     id: photo.id,
                     url,
                     name: photo.name.clone(),
+                    is_primary: photo.is_primary,
                 })
         })
         .collect()
@@ -101,6 +102,8 @@ pub fn map_listing_details_to_response(
         images: photo_images(&details.images),
         host_name: details.owner_name,
         rating_summary: details.rating_summary,
+        addons: Vec::new(),
+        early_bird_offers: Vec::new(),
     }
 }
 
@@ -240,8 +243,11 @@ pub struct BookingsWrapper<T> {
     pub booking: Vec<T>,
 }
 
-/// Helper to map database booking model to API response DTO.
-pub fn map_booking_to_response(booking: Booking) -> BookingResponse {
+/// Helper to map database booking model and snapshotted add-ons to API response DTO.
+pub fn map_booking_with_addons_to_response(
+    booking: Booking,
+    addons: Vec<common::addon::BookingAddonSnapshot>,
+) -> BookingResponse {
     BookingResponse {
         id: booking.id,
         confirmation_code: booking.confirmation_code,
@@ -282,11 +288,24 @@ pub fn map_booking_to_response(booking: Booking) -> BookingResponse {
             .as_ref()
             .map(|terms| terms.0.code.clone()),
         promo_discount: booking.promo_stay_discount + booking.promo_cleaning_discount,
+        early_bird_percent: booking
+            .early_bird_terms
+            .as_ref()
+            .map(|terms| terms.0.percent),
+        early_bird_discount: booking.early_bird_discount,
+        addons_subtotal: booking.addons_subtotal,
+        taxable_addons_subtotal: booking.taxable_addons_subtotal,
+        addons,
         // Only the booking reads fill this, after their own check (spec 103 §1.5).
         listing_location: None,
         created_at: booking.created_at,
         updated_at: booking.updated_at,
     }
+}
+
+/// Helper to map database booking model to API response DTO.
+pub fn map_booking_to_response(booking: Booking) -> BookingResponse {
+    map_booking_with_addons_to_response(booking, Vec::new())
 }
 
 #[cfg(test)]
@@ -347,6 +366,20 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, photo);
         assert_eq!(listed[0].url, "desktop");
+        assert!(!listed[0].is_primary);
+    }
+
+    #[test]
+    fn photo_images_propagates_is_primary() {
+        let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
+        let mut p1 = image(first, None, ImageResolution::Raw, "first");
+        p1.is_primary = false;
+        let mut p2 = image(second, None, ImageResolution::Raw, "second");
+        p2.is_primary = true;
+        let listed = photo_images(&[p1, p2]);
+        assert_eq!(listed.len(), 2);
+        assert!(!listed[0].is_primary);
+        assert!(listed[1].is_primary);
     }
 
     #[test]

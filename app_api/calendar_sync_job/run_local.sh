@@ -33,4 +33,5 @@ ensure_db_running
 
 # Run Calendar Sync Job
 EA__DATABASE__HOST="${EA__DATABASE__HOST:-localhost}" \
+EA__DATABASE__PASSWORD="${EA__DATABASE__PASSWORD:-password}" \
 exec cargo run "$@"

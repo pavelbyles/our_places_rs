@@ -11,14 +11,25 @@ use topcoat::{
     view::{View, component, view},
 };
 use web_ui_common::components::star_rating::star_rating_input;
+use web_ui_common::l10n::{fmt, plain};
 
-/// The categories guests rate, as (form field prefix, label).
-const CATEGORIES: [(&str, &str); 4] = [
-    ("cleanliness", "Cleanliness"),
-    ("accuracy", "Accuracy"),
-    ("location", "Location"),
-    ("value", "Value"),
-];
+use crate::l10n::{active, path, t};
+use topcoat::l10n::DateTimeStyle;
+
+/// The categories guests rate, by form field prefix.
+const CATEGORIES: [&str; 4] = ["cleanliness", "accuracy", "location", "value"];
+
+/// The visible name of a rating category.
+fn category_label(cx: &Cx, field: &str) -> String {
+    let text = match field {
+        "cleanliness" => t!(review_cat_cleanliness),
+        "accuracy" => t!(review_cat_accuracy),
+        "location" => t!(review_cat_location),
+        "value" => t!(review_cat_value),
+        other => return other.to_string(),
+    };
+    plain(cx, text)
+}
 
 #[derive(Deserialize, Default)]
 struct TokenQuery {
@@ -78,17 +89,26 @@ async fn review_form(
 ) -> Result<impl View> {
     let label = "block text-xs font-semibold tracking-wide text-muted-foreground uppercase";
     let input = "mt-1 block w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground normal-case tracking-normal font-normal";
+    let locale = active(cx);
+    let stay = plain(
+        cx,
+        t!(
+            review_stay,
+            listing: info.listing_name.as_str(),
+            check_in: fmt::date(locale, info.check_in, DateTimeStyle::Medium),
+            check_out: fmt::date(locale, info.check_out, DateTimeStyle::Medium)
+        ),
+    );
+    let categories: Vec<(String, String)> = CATEGORIES
+        .iter()
+        .map(|field| (format!("{field}_rating"), category_label(cx, field)))
+        .collect();
     Ok(view! {
         <div class="mx-auto max-w-2xl space-y-6">
             <div class="space-y-1">
-                <h1 class="font-serif text-[clamp(28px,4vw,40px)]">"Rate your stay"</h1>
+                <h1 class="font-serif text-[clamp(28px,4vw,40px)]">(t!(review_heading))</h1>
                 <p class="text-sm text-muted-foreground">
-                    (format!(
-                        "{}, {} → {}",
-                        info.listing_name,
-                        info.check_in.format("%-d %b %Y"),
-                        info.check_out.format("%-d %b %Y"),
-                    ))
+                    (stay)
                 </p>
             </div>
             if let Some(error) = error {
@@ -101,20 +121,17 @@ async fn review_form(
             }
             <form
                 method="post"
-                action="/reviews/submit"
+                action=(path(cx, "/reviews/submit"))
                 class="space-y-6 rounded-[var(--radius-surface,16px)] border border-border bg-card p-6"
             >
                 <input type="hidden" name="token" value=(token) />
                 <div class="grid gap-6 sm:grid-cols-2">
-                    for (field, title) in CATEGORIES {
-                        star_rating_input(
-                            name: format!("{field}_rating"),
-                            label: title.to_string()
-                        )
+                    for (name, title) in categories {
+                        star_rating_input(name: name, label: title)
                     }
                 </div>
                 <label class=(label) for="public-review">
-                    "Your review (shown publicly)"
+                    (t!(review_public))
                     <textarea
                         id="public-review"
                         name="public_review_text"
@@ -124,7 +141,7 @@ async fn review_form(
                     ></textarea>
                 </label>
                 <label class=(label) for="private-feedback">
-                    "Private note to your host (optional)"
+                    (t!(review_private))
                     <textarea
                         id="private-feedback"
                         name="private_host_feedback"
@@ -137,7 +154,7 @@ async fn review_form(
                     type="submit"
                     class="h-11 rounded-full bg-primary px-6 text-sm font-medium text-primary-foreground"
                 >
-                    "Submit review"
+                    (t!(review_submit))
                 </button>
             </form>
         </div>
@@ -145,7 +162,7 @@ async fn review_form(
 }
 
 /// The review form for a verified stay (`?token=` from the post-stay email).
-#[page("/reviews/submit")]
+#[page("/{locale}/reviews/submit")]
 pub async fn review_page(cx: &Cx) -> Result<impl View> {
     let token = parse_query_params::<TokenQuery>(cx)
         .ok()
@@ -156,13 +173,12 @@ pub async fn review_page(cx: &Cx) -> Result<impl View> {
 }
 
 /// Submits the review to `listing_api`.
-#[page(POST "/reviews/submit")]
+#[page(POST "/{locale}/reviews/submit")]
 pub async fn review_submit(
     cx: &Cx,
     /// The review form.
     Form(form): Form<ReviewForm>,
 ) -> Result<impl View> {
-    let _ = cx;
     let info = token_info(&form.token).await?;
     let ratings = [
         form.cleanliness_rating,
@@ -171,7 +187,7 @@ pub async fn review_submit(
         form.value_rating,
     ];
     let error = if ratings.iter().any(|r| !(1..=5).contains(r)) {
-        "Please rate every category from 1 to 5.".to_string()
+        plain(cx, t!(review_error_ratings))
     } else {
         let request = NewReviewRequest {
             token: form.token.clone(),
@@ -185,10 +201,10 @@ pub async fn review_submit(
                 .filter(|t| !t.is_empty()),
         };
         match common::app_client::submit_review(&form.token, &request).await {
-            Ok(()) => return Err(see_other("/reviews/success").into()),
+            Ok(()) => return Err(see_other(path(cx, "/reviews/success")).into()),
             Err(e) => {
                 tracing::info!("review rejected: {e}");
-                "Your review could not be saved. Please try again.".to_string()
+                plain(cx, t!(review_error_save))
             }
         }
     };
@@ -197,31 +213,72 @@ pub async fn review_submit(
 }
 
 /// Thank-you page after a review.
-#[page("/reviews/success")]
+#[page("/{locale}/reviews/success")]
 pub async fn review_success(cx: &Cx) -> Result<impl View> {
-    let _ = cx;
     Ok(view! {
         <div class="mx-auto max-w-xl space-y-4 py-10 text-center">
             <h1 class="font-serif text-[clamp(28px,4vw,40px)]">
-                "Thank you for your review"
+                (t!(review_thanks))
             </h1>
             <p class="text-muted-foreground">
-                "Your verified review helps future guests choose their stay."
+                (t!(review_thanks_body))
             </p>
             <div class="flex justify-center gap-3">
                 <a
-                    href="/listings"
+                    href=(path(cx, "/listings"))
                     class="inline-flex h-11 items-center rounded-full bg-primary px-6 text-sm font-medium text-primary-foreground no-underline"
                 >
-                    "Explore more listings"
+                    (t!(review_explore))
                 </a>
                 <a
-                    href="/bookings"
+                    href=(path(cx, "/bookings"))
                     class="inline-flex h-11 items-center rounded-full border border-border px-6 text-sm font-medium no-underline"
                 >
-                    "My bookings"
+                    (t!(review_my_bookings))
                 </a>
             </div>
         </div>
     })
+}
+
+#[cfg(test)]
+mod reviews_l10n_tests {
+    use super::*;
+    use chrono::{NaiveDate, Utc};
+    use topcoat::view::ViewExt;
+
+    fn info() -> ReviewTokenInfoResponse {
+        ReviewTokenInfoResponse {
+            is_valid: true,
+            listing_name: "Sea Grape".to_string(),
+            guest_first_name: "Ada".to_string(),
+            check_in: NaiveDate::from_ymd_opt(2026, 12, 5).unwrap_or_default(),
+            check_out: NaiveDate::from_ymd_opt(2026, 12, 9).unwrap_or_default(),
+            expires_at: Utc::now(),
+            error_code: None,
+        }
+    }
+
+    /// The review form under `/fr`: French labels and dates, and a prefixed
+    /// POST target.
+    #[tokio::test]
+    async fn the_review_form_speaks_french() -> std::result::Result<(), Box<dyn std::error::Error>>
+    {
+        let cx = &crate::l10n::test_cx("fr");
+        let html = view! { review_form(info: info(), token: "tok".to_string(), error: None) }
+            .first()
+            .await
+            .map_err(|e| format!("render failed: {e}"))?
+            .render(cx);
+        for expected in [
+            "Évaluez votre séjour",
+            "Propreté",
+            "5 déc. 2026",
+            r#"action="/fr/reviews/submit""#,
+            "étoiles pour Propreté",
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
+        Ok(())
+    }
 }

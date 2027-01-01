@@ -246,3 +246,189 @@ async fn a_request_from_an_enquiry_closes_it_and_someone_elses_is_refused() {
         ("closed".to_string(), Some("request_submitted".to_string()))
     );
 }
+
+#[tokio::test]
+async fn instant_listing_bypass_requires_active_quote_on_request_addon_on_listing() {
+    use crate::addon::create_listing_addon;
+    use crate::booking_request::get_request;
+    use common::addon::{
+        AddonDateMode, AddonPricingUnit, AddonValidationError, CreateListingAddonRequest,
+        SelectedAddonInput,
+    };
+    use rust_decimal_macros::dec;
+
+    let test_db = migrated_db();
+    let pool = test_db.get_pool().await;
+    let (instant_villa, _) = listing_in_mode(&pool, "instant", 0).await;
+    let (other_villa, _) = listing_in_mode(&pool, "instant", 0).await;
+    let guest = raw_user(&pool).await;
+
+    let fixed = create_listing_addon(
+        &pool,
+        instant_villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Airport Transfer".to_string(),
+            description: String::default(),
+            pricing_unit: AddonPricingUnit::PerTrip,
+            unit_price: Some(dec!(80.00)),
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 3,
+            date_mode: AddonDateMode::Optional,
+            note_prompt: None,
+            sort_order: 1,
+        },
+    )
+    .await
+    .expect("fixed addon");
+
+    let quote_addon = create_listing_addon(
+        &pool,
+        instant_villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Private Chef".to_string(),
+            description: String::default(),
+            pricing_unit: AddonPricingUnit::QuoteOnRequest,
+            unit_price: None,
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 2,
+            date_mode: AddonDateMode::Required,
+            note_prompt: Some("Menu preferences".to_string()),
+            sort_order: 2,
+        },
+    )
+    .await
+    .expect("quote addon");
+
+    let inactive_quote = create_listing_addon(
+        &pool,
+        instant_villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Inactive Chef".to_string(),
+            description: String::default(),
+            pricing_unit: AddonPricingUnit::QuoteOnRequest,
+            unit_price: None,
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 1,
+            date_mode: AddonDateMode::None,
+            note_prompt: None,
+            sort_order: 3,
+        },
+    )
+    .await
+    .expect("inactive quote addon");
+    sqlx::query("UPDATE listing_addon SET is_active = FALSE WHERE id = $1")
+        .bind(inactive_quote.id)
+        .execute(&pool)
+        .await
+        .expect("deactivate addon");
+
+    let foreign_quote = create_listing_addon(
+        &pool,
+        other_villa,
+        &CreateListingAddonRequest {
+            catalogue_id: None,
+            name: "Other Villa Chef".to_string(),
+            description: String::default(),
+            pricing_unit: AddonPricingUnit::QuoteOnRequest,
+            unit_price: None,
+            is_taxable: true,
+            min_quantity: 1,
+            max_quantity: 1,
+            date_mode: AddonDateMode::None,
+            note_prompt: None,
+            sort_order: 1,
+        },
+    )
+    .await
+    .expect("foreign quote addon");
+
+    // 1. Instant listing with only fixed-price addon still refuses BOOKING_MODE_NOT_ALLOWED.
+    let mut only_fixed = new_request(instant_villa, guest, day(3, 1), day(3, 4));
+    only_fixed.selected_addons = vec![SelectedAddonInput {
+        listing_addon_id: fixed.id,
+        quantity: 1,
+        service_date: None,
+        guest_note: None,
+        expected_unit_price: Some(dec!(80.00)),
+        expected_is_taxable: Some(true),
+    }];
+    assert_eq!(
+        refusal(create_request(&pool, &only_fixed).await),
+        Some(RequestRefusal::BookingModeNotAllowed)
+    );
+
+    // 2. Inactive or cross-listing QuoteOnRequest addon is rejected with ADDON_UNAVAILABLE.
+    for bad_id in [inactive_quote.id, foreign_quote.id] {
+        let mut req = new_request(instant_villa, guest, day(3, 1), day(3, 4));
+        req.selected_addons = vec![SelectedAddonInput {
+            listing_addon_id: bad_id,
+            quantity: 1,
+            service_date: None,
+            guest_note: None,
+            expected_unit_price: None,
+            expected_is_taxable: None,
+        }];
+        let err = create_request(&pool, &req).await;
+        assert!(
+            matches!(
+                err,
+                Err(DbError::AddonValidation(AddonValidationError::Unavailable(id))) if id == bad_id
+            ),
+            "expected Unavailable({bad_id}), got {err:?}"
+        );
+    }
+
+    // 3. Valid active QuoteOnRequest + fixed-price addon on Instant listing succeeds.
+    let mut valid = new_request(instant_villa, guest, day(3, 1), day(3, 4));
+    valid.selected_addons = vec![
+        SelectedAddonInput {
+            listing_addon_id: fixed.id,
+            quantity: 2,
+            service_date: Some(day(3, 1)),
+            guest_note: Some("  Flight AA100  ".to_string()),
+            expected_unit_price: Some(dec!(80.00)),
+            expected_is_taxable: Some(true),
+        },
+        SelectedAddonInput {
+            listing_addon_id: quote_addon.id,
+            quantity: 1,
+            service_date: Some(day(3, 2)),
+            guest_note: Some("Vegetarian dinner".to_string()),
+            expected_unit_price: None,
+            expected_is_taxable: Some(true),
+        },
+    ];
+    let created = create_request(&pool, &valid)
+        .await
+        .expect("instant request with QuoteOnRequest addon succeeds");
+    assert_eq!(created.request.requested_addons.0.len(), 2);
+    assert_eq!(
+        created.request.requested_addons.0[0].guest_note.as_deref(),
+        Some("Flight AA100")
+    );
+    assert_eq!(
+        created.request.requested_addons.0[1].unit_price_listing,
+        None
+    );
+
+    // Fixed-price addon flows into StayPriceSnapshot (2 * 80 = 160; GCT on 300+160 = 69; platform_fee stays 15).
+    let snap = &created.request.price_snapshot.0;
+    assert_eq!(snap.addons_subtotal, dec!(160.00));
+    assert_eq!(snap.taxable_addons_subtotal, dec!(160.00));
+    assert_eq!(snap.addons.len(), 1);
+    assert_eq!(snap.tax_value, Some(dec!(69.00)));
+    assert_eq!(snap.platform_fee, dec!(15.00));
+    assert_eq!(snap.total_price, dec!(544.00));
+
+    let fetched = get_request(&pool, created.request.id)
+        .await
+        .expect("get_request")
+        .expect("exists");
+    assert_eq!(fetched.request.requested_addons.0.len(), 2);
+}

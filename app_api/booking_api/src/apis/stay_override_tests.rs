@@ -3,13 +3,14 @@
 
 use super::stay_pricing::apply_stay_override;
 use common::booking_request::RequestRefusal;
-use common::pricing::{BookingCalculator, Discounted};
+use common::pricing::{BookingCalculator, EarlyBirdApplied};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
-fn discounted() -> BookingCalculator<Discounted> {
+fn discounted() -> BookingCalculator<EarlyBirdApplied> {
     BookingCalculator::with_subtotal(dec!(100.00), 7, dec!(700.00))
         .apply_discounts(None, Some(dec!(10)))
+        .apply_early_bird(None)
         .with_fees(Some(dec!(80.00)), Some(dec!(300.00)))
 }
 
@@ -54,7 +55,7 @@ mod pure {
 mod db {
     use super::super::authz_tests::{listing, settings, user};
     use super::super::stay_pricing::{
-        OnRefusal, PromoRequest, StayRequest, load_listing, price_stay,
+        EarlyBirdRequest, OnRefusal, PromoRequest, StayRequest, load_listing, price_stay,
     };
     use super::super::stay_pricing_pin_tests::{amount, seed_case, test_db};
     use super::{Decimal, RequestRefusal, dec};
@@ -104,6 +105,8 @@ mod db {
                 today: NaiveDate::from_ymd_opt(2030, 1, 1).expect("today"),
                 locked_rate,
                 stay_override: Some(stay_price),
+                addons: &[],
+                early_bird: EarlyBirdRequest::None,
             },
         )
         .await
@@ -242,6 +245,8 @@ mod db {
                 today: NaiveDate::from_ymd_opt(2030, 1, 1).expect("today"),
                 locked_rate: None,
                 stay_override: None,
+                addons: &[],
+                early_bird: EarlyBirdRequest::None,
             },
         )
         .await

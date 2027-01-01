@@ -5,6 +5,7 @@ use actix_web::web;
 use api_core::api_common::content_negotiation_middleware;
 use api_core::{error::ApiError, models::BookingResponse, pagination};
 use chrono::{DateTime, Utc};
+use common::locale::SupportedLocale;
 use common::models::ListingResponse;
 use db_core::models::User;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,7 @@ pub use common::turnover::{
 
 mod account;
 mod admin;
+mod oauth;
 mod profile;
 mod registration;
 mod sessions;
@@ -122,6 +124,8 @@ pub struct UserResponse {
     pub roles: Vec<String>,
     /// Preferred currency code.
     pub default_currency: String,
+    /// Preferred guest-portal language code, or `None` until one is saved.
+    pub preferred_locale: Option<String>,
     /// When this was soft-deleted, if it was.
     pub deleted_at: Option<DateTime<Utc>>,
     /// Unique public handle, e.g. `jane-brown`.
@@ -153,6 +157,23 @@ fn field_error(field: &'static str, message: String) -> ApiError {
     ApiError::ValidationError(errors)
 }
 
+/// `raw` as a canonical [`SupportedLocale`] code, or a 400 on
+/// `preferred_locale` when it is not one (spec 108 FR-1).
+fn locale_field(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    raw.map(|code| {
+        code.parse::<SupportedLocale>()
+            .map(|locale| locale.code().to_string())
+            .map_err(|_| {
+                tracing::warn!(requested = code, "unsupported preferred_locale rejected");
+                field_error(
+                    "preferred_locale",
+                    "Choose one of the supported languages: en, es or fr.".to_string(),
+                )
+            })
+    })
+    .transpose()
+}
+
 fn map_user_to_response(user: User) -> UserResponse {
     UserResponse {
         id: user.id,
@@ -168,6 +189,7 @@ fn map_user_to_response(user: User) -> UserResponse {
         attributes: user.attributes,
         roles: user.roles.into_iter().map(|r| r.to_string()).collect(),
         default_currency: user.default_currency,
+        preferred_locale: user.preferred_locale,
         deleted_at: user.deleted_at,
         slug: user.slug,
     }
@@ -198,6 +220,12 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             staff::remove_staff_user,
             account::change_email,
             account::deactivate_account,
+            oauth::google_exchange,
+            oauth::google_link_confirm,
+            oauth::get_my_identities,
+            oauth::link_my_google_identity,
+            oauth::unlink_my_identity,
+            oauth::request_my_password_setup,
             sessions::create_session_handler,
             sessions::get_session_handler,
             sessions::delete_session_handler,
@@ -206,13 +234,24 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
             schemas(
                 NewUserRequest, UpdateUserRequest, VerifyRequest, ResendVerificationRequest,
                 UserResponse, ListingResponse, BookingResponse, pagination::Pagination,
+                common::addon::BookingAddonSnapshot, common::addon::AddonPricingUnit,
                 UserFilter, UsersWrapper, PasswordChangeRequest,
                 PasswordChangeConfirm, PasswordResetRequest, PasswordTokenRedeemRequest,
                 StaffListQuery, StaffListResponse, StaffMemberSummary, StaffListingAssignment,
                 InviteStaffRequest, StaffInviteResponse, StaffInviteAcceptRequest,
                 UpdateStaffAssignmentsRequest,
                 ActionStatusResponse, EmailChangeRequest, DeactivateRequest,
-                CreateSessionRequest, SessionResponse, SessionNamespaceQuery
+                CreateSessionRequest, SessionResponse, SessionNamespaceQuery,
+                common::oauth::OAuthExchangeRequest,
+                common::oauth::OAuthExchangeResponse,
+                common::oauth::OAuthLinkConfirmRequest,
+                common::oauth::OAuthProfileLinkRequest,
+                common::oauth::PasswordSetupRequest,
+                common::oauth::LinkedIdentitySummary,
+                common::oauth::AccountIdentitiesResponse,
+                common::oauth::OAuthProvider,
+                common::oauth::PortalTarget,
+                common::models::UserResponse
             )
         ),
         tags(
@@ -366,6 +405,36 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
                 web::post()
                     .to(staff::accept_staff_invite)
                     .wrap(from_fn(content_negotiation_middleware)),
+            )
+            .route(
+                "/oauth/google/exchange",
+                web::post()
+                    .to(oauth::google_exchange)
+                    .wrap(from_fn(content_negotiation_middleware)),
+            )
+            .route(
+                "/oauth/google/link-confirm",
+                web::post()
+                    .to(oauth::google_link_confirm)
+                    .wrap(from_fn(content_negotiation_middleware)),
+            )
+            .service(
+                web::scope("/me")
+                    .wrap(from_fn(api_core::auth::require_user))
+                    .wrap(from_fn(content_negotiation_middleware))
+                    .route("/identities", web::get().to(oauth::get_my_identities))
+                    .route(
+                        "/identities/google/link",
+                        web::post().to(oauth::link_my_google_identity),
+                    )
+                    .route(
+                        "/identities/{provider}",
+                        web::delete().to(oauth::unlink_my_identity),
+                    )
+                    .route(
+                        "/password-setup",
+                        web::post().to(oauth::request_my_password_setup),
+                    ),
             ),
     );
 
@@ -387,5 +456,7 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
     );
 }
 
+#[cfg(test)]
+mod oauth_tests;
 #[cfg(test)]
 mod tests;

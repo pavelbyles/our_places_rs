@@ -176,3 +176,20 @@ fn site_metadata_canonical_path_is_same_origin() {
         "https://ourplaces.io/evil.example/x"
     );
 }
+
+/// Spec 108 FR-16: the site defaults are translated; English is unchanged.
+#[test]
+fn the_site_defaults_are_translated() {
+    use common::locale::SupportedLocale;
+    use web_ui_common::site_config::{DEFAULT_PAGE_TITLE, default_title_and_description};
+    assert_eq!(
+        default_title_and_description(SupportedLocale::En),
+        (DEFAULT_PAGE_TITLE.to_string(), SITE_DESCRIPTION.to_string())
+    );
+    let (title, description) = default_title_and_description(SupportedLocale::Fr);
+    assert_eq!(title, "Séjours de luxe en Jamaïque");
+    assert!(
+        description.starts_with("Villas et appartements"),
+        "{description}"
+    );
+}

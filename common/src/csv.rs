@@ -15,11 +15,11 @@ pub fn csv_cell(value: &str) -> String {
 /// working.
 pub fn format_payout_ledger_csv(entries: &[PayoutLedgerEntry]) -> String {
     let mut csv = String::from(
-        "Ledger ID,Booking Confirmation,Property Name,Check-In Date,Check-Out Date,Gross Amount,Currency,Platform Fee Pct,Platform Fee Amount,Tax Withheld,Net Payout Amount,Status,Gateway Reference,Payout Date,Created At,Cleaning Fee,Promo Code,Promo Discount\n",
+        "Ledger ID,Booking Confirmation,Property Name,Check-In Date,Check-Out Date,Gross Amount,Currency,Platform Fee Pct,Platform Fee Amount,Tax Withheld,Net Payout Amount,Status,Gateway Reference,Payout Date,Created At,Cleaning Fee,Promo Code,Promo Discount,Add-ons Subtotal,Early-Bird Discount\n",
     );
     for entry in entries {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             entry.id,
             csv_cell(entry.booking_confirmation_code.as_deref().unwrap_or("")),
             csv_cell(entry.listing_name.as_deref().unwrap_or("")),
@@ -47,6 +47,8 @@ pub fn format_payout_ledger_csv(entries: &[PayoutLedgerEntry]) -> String {
             entry.cleaning_fee_amount,
             csv_cell(entry.promo_code.as_deref().unwrap_or("")),
             entry.promo_discount_amount,
+            entry.addons_subtotal,
+            entry.early_bird_discount_amount,
         ));
     }
     csv
@@ -63,6 +65,7 @@ mod tests {
     #[test]
     fn test_format_payout_ledger_csv() {
         let entry = PayoutLedgerEntry {
+            early_bird_discount_amount: rust_decimal::Decimal::ZERO,
             id: Uuid::nil(),
             booking_id: Uuid::nil(),
             booking_confirmation_code: Some("ABCDEF12".to_string()),
@@ -80,6 +83,7 @@ mod tests {
             exchange_rate: Decimal::ONE,
             net_payout_amount: Decimal::new(116400, 2),
             cleaning_fee_amount: Decimal::ZERO,
+            addons_subtotal: Decimal::ZERO,
             promo_discount_amount: Decimal::ZERO,
             promo_code: None,
             status: PayoutStatus::Pending,
@@ -110,6 +114,7 @@ mod promo_columns {
 
     fn entry(listing_name: &str, promo_code: Option<&str>) -> PayoutLedgerEntry {
         PayoutLedgerEntry {
+            early_bird_discount_amount: rust_decimal::Decimal::ZERO,
             id: Uuid::nil(),
             booking_id: Uuid::nil(),
             booking_confirmation_code: Some("ABCDEF12".to_string()),
@@ -127,6 +132,7 @@ mod promo_columns {
             exchange_rate: Decimal::ONE,
             net_payout_amount: Decimal::new(81000, 2),
             cleaning_fee_amount: Decimal::new(9000, 2),
+            addons_subtotal: Decimal::new(15000, 2),
             promo_discount_amount: Decimal::new(10000, 2),
             promo_code: promo_code.map(str::to_string),
             status: PayoutStatus::Pending,
@@ -146,8 +152,9 @@ mod promo_columns {
             "{csv}"
         );
         assert!(
-            csv.trim_end()
-                .ends_with(",Cleaning Fee,Promo Code,Promo Discount"),
+            csv.trim_end().ends_with(
+                ",Cleaning Fee,Promo Code,Promo Discount,Add-ons Subtotal,Early-Bird Discount"
+            ),
             "{csv}"
         );
     }
@@ -156,7 +163,8 @@ mod promo_columns {
     fn rows_carry_the_cleaning_fee_code_and_discount() {
         let csv = format_payout_ledger_csv(&[entry("Villa", Some("SUMMER"))]);
         assert!(
-            csv.trim_end().ends_with(",90.00,\"SUMMER\",100.00"),
+            csv.trim_end()
+                .ends_with(",90.00,\"SUMMER\",100.00,150.00,0"),
             "{csv}"
         );
     }

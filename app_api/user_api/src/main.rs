@@ -8,11 +8,13 @@
 //!
 //! - [x] Create user
 
+use actix_web::web;
 use anyhow::Context;
 use api_core::{settings, startup::run, sys};
-use db_core::{connection::create_connection_pool, run_migrations};
+use db_core::connection::create_connection_pool_lazy;
 use std::net::TcpListener;
-mod apis;
+use user_api::apis::configure_routes;
+use user_api::oauth::GoogleOAuthService;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -29,19 +31,36 @@ async fn main() -> anyhow::Result<()> {
     // User tokens cannot be verified without it, and there is no fallback.
     api_core::auth::jwt_secret().context("Refusing to start")?;
 
-    // Create database connection pool
-    tracing::info!("Connecting to database");
-    let db_connection_pool = create_connection_pool(&config.database.connection_string()).await;
-    run_migrations(&db_connection_pool).await;
-    let admin_password = std::env::var("SYSTEM_ADMIN_PASSWORD").ok();
-    db_core::user::initialize_system_admin(&db_connection_pool, admin_password.as_deref())
-        .await
-        .context("Could not initialize the system admin")?;
-    tracing::info!(
-        "Done connecting to database: {} on {}",
-        &config.database.database_name,
-        &config.database.host
+    // Construct the shared Google OAuth service once (zero network I/O at startup) and enforce
+    // Cloud Run safety guards before binding or spawning Actix workers.
+    let oauth_service = web::Data::new(
+        GoogleOAuthService::from_env().context("Invalid Google OAuth configuration")?,
     );
+
+    // Create lazy database connection pool (zero DB I/O at cold start;
+    // migrations and system admin bootstrap run in the db-migrate job)
+    tracing::info!(
+        target = %config.database.safe_target_summary(),
+        max_connections = config.database.max_connections,
+        "Configuring lazy database connection pool"
+    );
+    let connect_options = match config.database.connect_options() {
+        Ok(opts) => opts,
+        Err(e) => {
+            tracing::error!(error = %e, "Invalid database connection settings");
+            api_core::tracing_utils::shutdown_telemetry().await;
+            return Err(anyhow::Error::new(e).context("Invalid database connection settings"));
+        }
+    };
+    let db_connection_pool =
+        match create_connection_pool_lazy(connect_options, &config.database.pool_config()) {
+            Ok(pool) => pool,
+            Err(e) => {
+                tracing::error!(error = %e, "Invalid database pool settings");
+                api_core::tracing_utils::shutdown_telemetry().await;
+                return Err(anyhow::Error::new(e).context("Invalid database pool settings"));
+            }
+        };
 
     // Setup web server
     let http_port: u16 = sys::get_port(config.server.port);
@@ -55,7 +74,10 @@ async fn main() -> anyhow::Result<()> {
     let served = run(
         listener,
         db_connection_pool,
-        apis::configure_routes,
+        move |cfg| {
+            cfg.app_data(oauth_service.clone());
+            configure_routes(cfg);
+        },
         config.clone(),
     )?
     .await

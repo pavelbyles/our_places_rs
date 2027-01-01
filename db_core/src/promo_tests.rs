@@ -578,6 +578,9 @@ mod redemption {
         let from = NaiveDate::from_ymd_opt(2030, 3, 1).expect("valid date");
         let to = NaiveDate::from_ymd_opt(2030, 3, 3).expect("valid date");
         NewBooking {
+            early_bird_check: None,
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
             confirmation_code: Uuid::now_v7().simple().to_string()[22..].to_uppercase(),
             guest_id,
             listing_id,
@@ -604,6 +607,10 @@ mod redemption {
             tax_rate: dec!(0.1500),
             exchange_rate: Decimal::ONE,
             promo,
+            addons_subtotal: Decimal::ZERO,
+            taxable_addons_subtotal: Decimal::ZERO,
+            addons: Vec::new(),
+            selected_addons: Vec::new(),
         }
     }
 

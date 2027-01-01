@@ -21,7 +21,7 @@ test.describe('Guest Portal - My Bookings', () => {
     await expect(page.locator(`#btn-cancel-${booking.id}`)).toBeVisible();
     await expect(page.locator(`#btn-change-dates-${booking.id}`)).toHaveAttribute(
       'href',
-      `/bookings/${booking.id}/change-dates`,
+      `/en/bookings/${booking.id}/change-dates`,
     );
   });
 

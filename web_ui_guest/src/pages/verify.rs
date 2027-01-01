@@ -8,7 +8,9 @@ use topcoat::{
 };
 use web_client::get_api_client;
 
+use crate::l10n::{path, t};
 use crate::support::start_guest_session;
+use web_ui_common::l10n::plain;
 
 #[derive(Deserialize, Default)]
 struct VerifyQuery {
@@ -48,7 +50,7 @@ async fn verify_form(
             class="mx-auto w-full max-w-md space-y-6 rounded-[var(--radius-surface,16px)] border border-border bg-card p-8 text-card-foreground"
         >
             <div class="space-y-1 text-center">
-                <h1 class="font-serif text-3xl">"Verify your email"</h1>
+                <h1 class="font-serif text-3xl">(t!(verify_heading))</h1>
             </div>
             <div
                 id="verify-info"
@@ -66,8 +68,8 @@ async fn verify_form(
                     <span id="verify-error-text">(error)</span>
                 </div>
             }
-            <form method="post" action="/verify" class="space-y-4">
-                <label class=(label) for="verify-email">"Email address"</label>
+            <form method="post" action=(path(cx, "/verify")) class="space-y-4">
+                <label class=(label) for="verify-email">(t!(account_email))</label>
                 <input
                     id="verify-email"
                     name="email"
@@ -77,7 +79,7 @@ async fn verify_form(
                     value=(email.clone())
                     class=(input)
                 />
-                <label class=(label) for="verify-code">"Verification code"</label>
+                <label class=(label) for="verify-code">(t!(verify_code))</label>
                 <input
                     id="verify-code"
                     name="code"
@@ -93,56 +95,53 @@ async fn verify_form(
                     type="submit"
                     class="h-11 w-full rounded-[var(--radius-control,10px)] bg-primary text-[15px] font-medium text-primary-foreground"
                 >
-                    "Verify and sign in"
+                    (t!(verify_submit))
                 </button>
             </form>
-            <form method="post" action="/verify/resend" class="text-center">
+            <form method="post" action=(path(cx, "/verify/resend")) class="text-center">
                 <input type="hidden" name="email" value=(email) />
                 <button
                     id="btn-resend-code"
                     type="submit"
                     class="text-sm font-medium text-link underline"
                 >
-                    "Send a new code"
+                    (t!(verify_resend))
                 </button>
             </form>
         </div>
     })
 }
 
-fn sent_to(email: &str) -> String {
+fn sent_to(cx: &Cx, email: &str) -> String {
     if email.is_empty() {
-        "Enter the 6-character code we emailed you.".to_string()
+        plain(cx, t!(verify_sent_generic))
     } else {
-        format!("We emailed a 6-character code to {email}.")
+        plain(cx, t!(verify_sent_to, email))
     }
 }
 
 /// Shown when sign-in finds the account unverified, e.g. one an administrator
 /// created: its code may well have expired by the time they first sign in.
-fn unverified_notice(email: &str) -> String {
-    format!(
-        "Your account isn't verified yet. Enter the 6-character code we emailed to {email}, \
-         or send a new one if it has expired."
-    )
+fn unverified_notice(cx: &Cx, email: &str) -> String {
+    plain(cx, t!(verify_unverified, email))
 }
 
 /// The verification page (`?email=` pre-fills the address).
-#[page("/verify")]
+#[page("/{locale}/verify")]
 pub async fn verify_page(cx: &Cx) -> Result<impl View> {
     let q = parse_query_params::<VerifyQuery>(cx).unwrap_or_default();
     let email = q.email.unwrap_or_default();
     let info = if q.unverified.is_some() {
-        unverified_notice(&email)
+        unverified_notice(cx, &email)
     } else {
-        sent_to(&email)
+        sent_to(cx, &email)
     };
     Ok(view! { verify_form(email: email, info: info, error: None) })
 }
 
 /// Checks the code with `user_api` and signs the guest in, as the legacy
 /// portal does after verification.
-#[page(POST "/verify")]
+#[page(POST "/{locale}/verify")]
 pub async fn verify_submit(
     cx: &Cx,
     /// The submitted verification form.
@@ -154,25 +153,25 @@ pub async fn verify_submit(
     };
     let error = match get_api_client(cx).verify_user(&request).await {
         Ok(user) => match start_guest_session(cx, &user).await {
-            Ok(()) => return Err(see_other("/").into()),
+            Ok(()) => return Err(see_other(crate::l10n::prefix(cx)).into()),
             Err(e) => {
                 tracing::error!("{e}");
                 // Verified, but no session: let them sign in normally.
-                return Err(see_other("/login?verified=1").into());
+                return Err(see_other(path(cx, "/login?verified=1")).into());
             }
         },
         Err(e) => {
             tracing::info!("verification rejected: {e}");
-            "Invalid or expired verification code.".to_string()
+            plain(cx, t!(verify_error_code))
         }
     };
     let email = form.email;
-    let info = sent_to(&email);
+    let info = sent_to(cx, &email);
     Ok(view! { verify_form(email: email, info: info, error: Some(error)) })
 }
 
 /// Sends a fresh code.
-#[page(POST "/verify/resend")]
+#[page(POST "/{locale}/verify/resend")]
 pub async fn verify_resend(
     cx: &Cx,
     /// The submitted resend form.
@@ -183,15 +182,12 @@ pub async fn verify_resend(
         email: email.clone(),
     };
     let (info, error) = match get_api_client(cx).resend_verification(&request).await {
-        Ok(_) => (
-            format!("A new verification code has been sent to {email}."),
-            None,
-        ),
+        Ok(_) => (plain(cx, t!(verify_resent, email: email.as_str())), None),
         Err(e) => {
             tracing::info!("resend rejected: {e}");
             (
-                sent_to(&email),
-                Some("We couldn't send a new code. Check the address and try again.".to_string()),
+                sent_to(cx, &email),
+                Some(plain(cx, t!(verify_error_resend))),
             )
         }
     };

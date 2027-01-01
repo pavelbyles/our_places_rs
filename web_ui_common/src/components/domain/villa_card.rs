@@ -13,23 +13,16 @@ use topcoat::{
 
 use super::listing_card::{ListingSummary, StayTotalLines};
 use super::responsive_image::responsive_image;
+use crate::l10n::{plain, t};
 use topcoat::context::Cx;
-
-/// `"1 Bedroom"` / `"3 Bedrooms"`.
-fn count(n: i32, singular: &str) -> String {
-    match n {
-        1 => format!("1 {singular}"),
-        _ => format!("{n} {singular}s"),
-    }
-}
 
 /// Spec parts shown under a [`villa_card`]'s name, e.g.
 /// `["Up to 5 Bedrooms", "5 Bathrooms", "10 Guests"]`.
-pub fn villa_specs(listing: &ListingSummary) -> [String; 3] {
+pub fn villa_specs(cx: &Cx, listing: &ListingSummary) -> [String; 3] {
     [
-        format!("Up to {}", count(listing.bedrooms, "Bedroom")),
-        count(listing.full_bathrooms, "Bathroom"),
-        count(listing.max_guests, "Guest"),
+        plain(cx, t!(villa_spec_bedrooms, count: listing.bedrooms)),
+        plain(cx, t!(villa_spec_bathrooms, count: listing.full_bathrooms)),
+        plain(cx, t!(villa_spec_guests, count: listing.max_guests)),
     ]
 }
 
@@ -48,11 +41,12 @@ pub async fn villa_card(
     #[default]
     mut attrs: Attributes,
 ) -> Result<impl View> {
-    let href = listing.href();
+    let href = listing.href(cx);
     let location = listing.location();
-    let specs = villa_specs(&listing);
-    let price = listing.price_text();
-    let stay_lines = listing.stay_total_lines();
+    let specs = villa_specs(cx, &listing);
+    let price = listing.price_text(cx);
+    let stay_lines = listing.stay_total_lines(cx);
+    let early_bird_badge = listing.early_bird_badge(cx);
     let ListingSummary {
         name,
         image_url,
@@ -98,9 +92,9 @@ pub async fn villa_card(
                 <p class="text-xs text-muted-foreground">(location)</p>
                 if let Some(host) = host {
                     <p class="text-xs text-muted-foreground">
-                        "Hosted by "
+                        (t!(villa_hosted_by)) " "
                         <a
-                            href=(host.href())
+                            href=(host.href(cx))
                             data-host-link=""
                             class="font-medium text-foreground hover:underline underline-offset-4"
                         >
@@ -110,7 +104,7 @@ pub async fn villa_card(
                 }
                 <ul
                     class="flex flex-wrap justify-center gap-x-2 text-xs text-link"
-                    aria-label="Villa size"
+                    aria-label=(plain(cx, t!(villa_size_label)))
                 >
                     for (i, spec) in specs.into_iter().enumerate() {
                         <li class="flex items-center gap-2">
@@ -128,9 +122,9 @@ pub async fn villa_card(
                     match price {
                         Ok(price) => {
                             <span>
-                                <span class="text-muted-foreground">"from "</span>
+                                <span class="text-muted-foreground">(t!(card_from)) " "</span>
                                 <span class="font-medium">(price)</span>
-                                <span class="text-muted-foreground">" / night"</span>
+                                <span class="text-muted-foreground">" " (t!(card_per_night_short))</span>
                             </span>
                         }
                         Err(unavailable) => {
@@ -155,12 +149,20 @@ pub async fn villa_card(
                             class="text-xs text-muted-foreground"
                             data-stay-total-unavailable=""
                         >
-                            "Total unavailable for these dates"
+                            (t!(card_total_unavailable))
                         </p>
                     }
                     None => {
 
                     }
+                }
+                if let Some(badge) = early_bird_badge {
+                    <span
+                        data-early-bird-badge=""
+                        class="inline-flex rounded-full border border-border px-2 py-0.5 text-xs font-medium"
+                    >
+                        (badge)
+                    </span>
                 }
             </div>
         </article>
@@ -185,17 +187,18 @@ pub async fn villa_carousel(
     listings: Vec<ListingSummary>,
     /// `id` of the scrolling track (the arrows' `aria-controls`).
     track_id: String,
-    /// Accessible name of the track.
-    #[default("Villas".to_string())]
-    label: String,
+    /// Accessible name of the track; "Villas" in the request's language
+    /// when not given.
+    #[default]
+    label: Option<String>,
 ) -> Result<impl View> {
     // Arrows sit on the middle of the photos: card width × 5/4 ÷ 2.
     let arrow = "absolute top-[150px] z-10 grid size-11 -translate-y-1/2 place-items-center rounded-full border border-border bg-card/85 text-foreground shadow-sm backdrop-blur transition hover:scale-105 hover:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:opacity-0 sm:top-[175px]";
     Ok(view! {
         <div class="relative" data-carousel="">
             for (step, aria, side) in [
-                ("-1", "Previous villas", "left-2"),
-                ("1", "Next villas", "right-2"),
+                ("-1", plain(cx, t!(villa_previous)), "left-2"),
+                ("1", plain(cx, t!(villa_next)), "right-2"),
             ] {
                 <button
                     type="button"
@@ -223,7 +226,7 @@ pub async fn villa_carousel(
                 id=(track_id.clone())
                 data-carousel-track=""
                 role="region"
-                aria-label=(label)
+                aria-label=(label.unwrap_or_else(|| plain(cx, t!(villa_carousel_label))))
                 tabindex="0"
                 class="flex snap-x snap-mandatory scroll-px-1 gap-6 overflow-x-auto px-1 pb-4 outline-none motion-safe:scroll-smooth [scrollbar-width:none] focus-visible:ring-2 focus-visible:ring-primary [&::-webkit-scrollbar]:hidden"
             >
@@ -249,7 +252,7 @@ mod tests {
             slug: "s".into(),
             name: "n".into(),
             image_url: None,
-            price: "650".into(),
+            nightly: Some(rust_decimal::Decimal::from(650)),
             currency: "USD".into(),
             country: "Jamaica".into(),
             city: None,
@@ -270,11 +273,17 @@ mod tests {
     #[test]
     fn specs_pluralise() {
         assert_eq!(
-            villa_specs(&listing(5, 5, 10)),
+            villa_specs(
+                &Cx::new().with(topcoat::l10n::locale!("en")),
+                &listing(5, 5, 10)
+            ),
             ["Up to 5 Bedrooms", "5 Bathrooms", "10 Guests"]
         );
         assert_eq!(
-            villa_specs(&listing(1, 1, 1)),
+            villa_specs(
+                &Cx::new().with(topcoat::l10n::locale!("en")),
+                &listing(1, 1, 1)
+            ),
             ["Up to 1 Bedroom", "1 Bathroom", "1 Guest"]
         );
     }
@@ -291,7 +300,7 @@ mod villa_card_price_tests {
             slug: "villa".into(),
             name: "Villa".into(),
             image_url: None,
-            price: "650".into(),
+            nightly: Some(rust_decimal::Decimal::from(650)),
             currency: "TTD".into(),
             country: "Jamaica".into(),
             city: None,
@@ -318,7 +327,7 @@ mod villa_card_price_tests {
 
     #[tokio::test]
     async fn unavailable_price_shows_the_currency_and_no_amount() {
-        let cx = &Cx::default();
+        let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
         let listing = summary(Some("CAD"));
         let out = html(view! { villa_card(listing: listing) }, cx).await;
         assert!(out.contains("Price unavailable in CAD"), "{out}");
@@ -328,19 +337,67 @@ mod villa_card_price_tests {
 
     #[tokio::test]
     async fn normal_price_is_unchanged() {
-        let cx = &Cx::default();
+        let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
         let listing = summary(None);
         let out = html(view! { villa_card(listing: listing) }, cx).await;
-        assert!(out.contains("TTD 650"), "{out}");
+        assert!(out.contains("TTD\u{a0}650"), "{out}");
         assert!(!out.contains("Price unavailable"), "{out}");
     }
 
     #[test]
     fn price_text_never_invents_an_amount() {
-        assert_eq!(summary(None).price_text(), Ok("TTD 650".to_string()));
         assert_eq!(
-            summary(Some("JMD")).price_text(),
+            summary(None).price_text(&Cx::new().with(topcoat::l10n::locale!("en"))),
+            Ok("TTD\u{a0}650".to_string())
+        );
+        assert_eq!(
+            summary(Some("JMD")).price_text(&Cx::new().with(topcoat::l10n::locale!("en"))),
             Err("Price unavailable in JMD".to_string())
         );
+    }
+
+    /// #146: the badge shows only on a dated card whose total has an early
+    /// bird, and the "from" price is the same either way.
+    #[tokio::test]
+    async fn early_bird_notes_badge_only_on_dated_cards() {
+        let cx = &Cx::new().with(topcoat::l10n::locale!("en"));
+        let total = |early_bird_percent| common::models::StayTotal {
+            nights: 7,
+            total_amount: rust_decimal::Decimal::from(1287),
+            damage_deposit: rust_decimal::Decimal::ZERO,
+            currency: "TTD".into(),
+            early_bird_percent,
+        };
+        let dated = ListingSummary {
+            stay_total: Some(total(Some(rust_decimal::Decimal::from(10)))),
+            stay_searched: true,
+            ..summary(None)
+        };
+        let nightly = dated.price_text(cx).unwrap_or_default();
+        let out = html(view! { villa_card(listing: dated) }, cx).await;
+        assert!(out.contains("data-early-bird-badge"), "{out}");
+        assert!(out.contains(&nightly), "the from price is unchanged: {out}");
+        assert!(out.contains("Early bird −10%"), "{out}");
+
+        let plain_total = ListingSummary {
+            stay_total: Some(total(None)),
+            stay_searched: true,
+            ..summary(None)
+        };
+        let out = html(view! { villa_card(listing: plain_total) }, cx).await;
+        assert!(!out.contains("data-early-bird-badge"), "{out}");
+
+        let undated = html(view! { villa_card(listing: summary(None)) }, cx).await;
+        assert!(!undated.contains("data-early-bird-badge"), "{undated}");
+        assert!(undated.contains(&nightly), "{undated}");
+
+        let cx = &Cx::new().with(topcoat::l10n::locale!("fr"));
+        let fr = ListingSummary {
+            stay_total: Some(total(Some(rust_decimal::Decimal::new(125, 1)))),
+            stay_searched: true,
+            ..summary(None)
+        };
+        let out = html(view! { villa_card(listing: fr) }, cx).await;
+        assert!(out.contains("Réservation anticipée −12,5 %"), "{out}");
     }
 }

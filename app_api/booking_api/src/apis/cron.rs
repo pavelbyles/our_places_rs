@@ -344,6 +344,9 @@ async fn complete_stays_through(
     for booking in eligible {
         let old_booking = booking.clone();
         let update_params = db_core::models::UpdatedBooking {
+            early_bird_terms: None,
+            early_bird_discount: rust_decimal::Decimal::ZERO,
+            expected_early_bird: None,
             status: Some(BookingStatus::Completed),
             metadata: None,
             door_access_code: None,
@@ -366,6 +369,7 @@ async fn complete_stays_through(
             promo_stay_discount: None,
             promo_cleaning_discount: None,
             clear_promo: false,
+            host_cancellation: false,
         };
 
         match db_booking::update_booking(pool, booking.id, &update_params, &supplier).await {

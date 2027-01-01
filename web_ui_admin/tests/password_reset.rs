@@ -102,6 +102,7 @@ fn staff_user(user_id: Uuid) -> common::models::UserResponse {
         attributes: serde_json::json!({}),
         roles: vec!["staff".into()],
         default_currency: "USD".into(),
+        preferred_locale: None,
         deleted_at: None,
         slug: "ken-cleaner".into(),
     }

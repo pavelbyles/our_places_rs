@@ -242,14 +242,6 @@ impl UserForm {
     }
 }
 
-/// Whether a stored account is an administrator (those cannot be archived
-/// or purged).
-pub(crate) fn is_admin_account(user: &common::models::UserResponse) -> bool {
-    user.roles
-        .iter()
-        .any(|r| r.eq_ignore_ascii_case("admin") || r.eq_ignore_ascii_case("superadmin"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::UserForm;

@@ -32,7 +32,10 @@ pub use notify::{
     requests_due_for_reminder,
 };
 pub use queries::{RequestDetail, get_request, list_for_guest, quotes_by_id};
-pub use quote::{NewQuote, SentQuote, quote_enquiry, send_quote};
+pub use quote::{
+    NewQuote, QuoteAddonOptions, QuoteAddonResolutionInput, SentQuote, quote_enquiry,
+    resolve_and_price_quote_addons, send_quote, send_quote_with_addons,
+};
 pub(crate) use request::upsert_conversation;
 pub use request::{CreatedRequest, NewRequest, create_request};
 pub use respond::{accept_request, decline_request, withdraw_request};

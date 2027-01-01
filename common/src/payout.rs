@@ -134,8 +134,12 @@ pub struct PayoutRecord<State> {
     pub net_payout_amount: Decimal,
     /// Part of the gross that is the cleaning fee, in this row's currency.
     pub cleaning_fee_amount: Decimal,
+    /// Part of the gross that is add-on services, in this row's currency.
+    pub addons_subtotal: Decimal,
     /// The promo discount the host funded, in this row's currency.
     pub promo_discount_amount: Decimal,
+    /// The early-bird discount the host funded, in this row's currency (#146).
+    pub early_bird_discount_amount: Decimal,
     /// Payment gateway reference, once sent.
     pub gateway_reference: Option<String>,
     /// Why the payout failed or was cancelled, if it did.
@@ -174,8 +178,12 @@ pub struct NewPayout {
     pub net_payout_amount: Decimal,
     /// Part of the gross that is the cleaning fee, in this row's currency.
     pub cleaning_fee_amount: Decimal,
+    /// Part of the gross that is add-on services, in this row's currency.
+    pub addons_subtotal: Decimal,
     /// The promo discount the host funded, in this row's currency.
     pub promo_discount_amount: Decimal,
+    /// The early-bird discount the host funded, in this row's currency (#146).
+    pub early_bird_discount_amount: Decimal,
 }
 
 impl PayoutRecord<PendingPayout> {
@@ -194,7 +202,9 @@ impl PayoutRecord<PendingPayout> {
             exchange_rate: payout.exchange_rate,
             net_payout_amount: payout.net_payout_amount,
             cleaning_fee_amount: payout.cleaning_fee_amount,
+            addons_subtotal: payout.addons_subtotal,
             promo_discount_amount: payout.promo_discount_amount,
+            early_bird_discount_amount: payout.early_bird_discount_amount,
             gateway_reference: None,
             failure_reason: None,
             payout_date: None,
@@ -217,7 +227,9 @@ impl PayoutRecord<PendingPayout> {
             exchange_rate: self.exchange_rate,
             net_payout_amount: self.net_payout_amount,
             cleaning_fee_amount: self.cleaning_fee_amount,
+            addons_subtotal: self.addons_subtotal,
             promo_discount_amount: self.promo_discount_amount,
+            early_bird_discount_amount: self.early_bird_discount_amount,
             gateway_reference: self.gateway_reference,
             failure_reason: self.failure_reason,
             payout_date: self.payout_date,
@@ -240,7 +252,9 @@ impl PayoutRecord<PendingPayout> {
             exchange_rate: self.exchange_rate,
             net_payout_amount: self.net_payout_amount,
             cleaning_fee_amount: self.cleaning_fee_amount,
+            addons_subtotal: self.addons_subtotal,
             promo_discount_amount: self.promo_discount_amount,
+            early_bird_discount_amount: self.early_bird_discount_amount,
             gateway_reference: self.gateway_reference,
             failure_reason: reason,
             payout_date: self.payout_date,
@@ -269,7 +283,9 @@ impl PayoutRecord<ProcessingPayout> {
             exchange_rate: self.exchange_rate,
             net_payout_amount: self.net_payout_amount,
             cleaning_fee_amount: self.cleaning_fee_amount,
+            addons_subtotal: self.addons_subtotal,
             promo_discount_amount: self.promo_discount_amount,
+            early_bird_discount_amount: self.early_bird_discount_amount,
             gateway_reference,
             failure_reason: None,
             payout_date: Some(payout_date),
@@ -292,7 +308,9 @@ impl PayoutRecord<ProcessingPayout> {
             exchange_rate: self.exchange_rate,
             net_payout_amount: self.net_payout_amount,
             cleaning_fee_amount: self.cleaning_fee_amount,
+            addons_subtotal: self.addons_subtotal,
             promo_discount_amount: self.promo_discount_amount,
+            early_bird_discount_amount: self.early_bird_discount_amount,
             gateway_reference: self.gateway_reference,
             failure_reason: reason,
             payout_date: self.payout_date,
@@ -317,7 +335,9 @@ impl PayoutRecord<PaidPayout> {
             exchange_rate: self.exchange_rate,
             net_payout_amount: self.net_payout_amount,
             cleaning_fee_amount: self.cleaning_fee_amount,
+            addons_subtotal: self.addons_subtotal,
             promo_discount_amount: self.promo_discount_amount,
+            early_bird_discount_amount: self.early_bird_discount_amount,
             gateway_reference: self.gateway_reference,
             failure_reason: reason,
             payout_date: self.payout_date,
@@ -364,9 +384,15 @@ pub struct PayoutLedgerEntry {
     /// Part of the gross that is the cleaning fee, in this row's currency.
     #[serde(default)]
     pub cleaning_fee_amount: Decimal,
+    /// Part of the gross that is add-on services, in this row's currency.
+    #[serde(default)]
+    pub addons_subtotal: Decimal,
     /// The promo discount the host funded, in this row's currency.
     #[serde(default)]
     pub promo_discount_amount: Decimal,
+    /// The early-bird discount the host funded, in this row's currency (#146).
+    #[serde(default)]
+    pub early_bird_discount_amount: Decimal,
     /// The promo code the booking redeemed, if any.
     #[serde(default)]
     pub promo_code: Option<String>,
@@ -499,6 +525,7 @@ mod tests {
     #[test]
     fn test_typestate_payout_record() {
         let record = PayoutRecord::new(NewPayout {
+            early_bird_discount_amount: rust_decimal::Decimal::ZERO,
             id: Uuid::new_v4(),
             booking_id: Uuid::new_v4(),
             listing_id: Uuid::new_v4(),
@@ -511,6 +538,7 @@ mod tests {
             exchange_rate: Decimal::ONE,
             net_payout_amount: Decimal::new(970, 0),
             cleaning_fee_amount: Decimal::ZERO,
+            addons_subtotal: Decimal::ZERO,
             promo_discount_amount: Decimal::ZERO,
         });
 
@@ -523,5 +551,39 @@ mod tests {
             refunded.failure_reason,
             Some("Chargeback requested".to_string())
         );
+    }
+
+    #[test]
+    fn test_payout_ledger_entry_deserializes_without_addons_subtotal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let legacy_json = serde_json::json!({
+            "id": Uuid::nil(),
+            "booking_id": Uuid::nil(),
+            "booking_confirmation_code": "ABC123",
+            "listing_id": Uuid::nil(),
+            "listing_name": "Villa",
+            "host_id": Uuid::nil(),
+            "host_name": "Host",
+            "check_in_date": null,
+            "check_out_date": null,
+            "currency": "USD",
+            "gross_amount": "1000.00",
+            "platform_fee_pct": "0.10",
+            "platform_fee_amount": "100.00",
+            "tax_withheld_amount": "0.00",
+            "exchange_rate": "1.00",
+            "net_payout_amount": "900.00",
+            "status": "pending",
+            "gateway_reference": null,
+            "failure_reason": null,
+            "payout_date": null,
+            "created_at": "2026-10-01T00:00:00Z",
+            "updated_at": "2026-10-01T00:00:00Z"
+        });
+        let entry: PayoutLedgerEntry = serde_json::from_value(legacy_json)?;
+        assert_eq!(entry.addons_subtotal, Decimal::ZERO);
+        assert_eq!(entry.cleaning_fee_amount, Decimal::ZERO);
+        assert_eq!(entry.promo_discount_amount, Decimal::ZERO);
+        Ok(())
     }
 }

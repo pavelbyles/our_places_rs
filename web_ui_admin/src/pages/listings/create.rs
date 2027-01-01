@@ -41,7 +41,7 @@ pub async fn clone_listing_page(cx: &Cx) -> Result<impl View> {
     let source = managed_listing(cx, &user, slug(cx)).await?;
     let owners = owner_options(cx, &user).await;
     let admin = user.role == AdminRole::Admin;
-    let mut fields = ListingFields::from_listing(&source);
+    let mut fields = ListingFields::for_clone(&source);
     fields.name = format!("Copy of {}", source.name);
     if !admin {
         fields.owner_id = user.user_id.to_string();
@@ -67,11 +67,12 @@ pub async fn clone_listing_page(cx: &Cx) -> Result<impl View> {
 pub async fn create_listing(
     cx: &Cx,
     /// The studio form.
-    Form(fields): Form<ListingFields>,
+    Form(mut fields): Form<ListingFields>,
 ) -> Result<impl View> {
     let user = host_or_admin(cx).await?;
     let admin = user.role == AdminRole::Admin;
     let forced_owner = (!admin).then_some(user.user_id);
+    fields.clear_suite_images();
     let errors = match fields.validate(forced_owner, admin) {
         Ok(valid) => match get_api_client(cx)
             .create_listing(&valid.into_new(), &service_token(cx, &user)?)

@@ -26,7 +26,7 @@ test.describe('Guest Portal - Static Pages', () => {
     await page.goto('/about');
     const footer = page.getByTestId('site-footer');
     for (const path of ['/terms', '/cancellation-policy', '/privacy-policy', '/house-rules']) {
-      await expect(footer.locator(`a[href="${path}"]`)).toBeVisible();
+      await expect(footer.locator(`a[href="/en${path}"]`)).toBeVisible();
     }
   });
 });

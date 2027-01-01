@@ -1,0 +1,174 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            u.id AS user_id,\n            u.email,\n            u.password_hash,\n            u.first_name,\n            u.last_name,\n            u.phone_number,\n            u.is_active,\n            u.is_verified,\n            u.verification_code,\n            u.verification_code_expires_at,\n            u.created_at AS user_created_at,\n            u.updated_at AS user_updated_at,\n            u.attributes,\n            u.roles AS \"roles: Vec<UserRole>\",\n            u.default_currency,\n            u.preferred_locale,\n            u.deleted_at,\n            u.slug,\n            ui.id AS identity_id,\n            ui.provider AS identity_provider,\n            ui.subject AS identity_subject,\n            ui.provider_email AS identity_provider_email,\n            ui.created_at AS identity_created_at\n        FROM user_identities ui\n        INNER JOIN \"user\" u ON u.id = ui.user_id\n        WHERE ui.provider = $1\n          AND ui.subject = $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "email",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "password_hash",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "first_name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 4,
+        "name": "last_name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 5,
+        "name": "phone_number",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 6,
+        "name": "is_active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "is_verified",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "verification_code",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 9,
+        "name": "verification_code_expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "user_created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 11,
+        "name": "user_updated_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 12,
+        "name": "attributes",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 13,
+        "name": "roles: Vec<UserRole>",
+        "type_info": {
+          "Custom": {
+            "name": "user_role[]",
+            "kind": {
+              "Array": {
+                "Custom": {
+                  "name": "user_role",
+                  "kind": {
+                    "Enum": [
+                      "booker",
+                      "host",
+                      "admin",
+                      "staff"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "default_currency",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 15,
+        "name": "preferred_locale",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
+        "name": "deleted_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 17,
+        "name": "slug",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 18,
+        "name": "identity_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 19,
+        "name": "identity_provider",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 20,
+        "name": "identity_subject",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 21,
+        "name": "identity_provider_email",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 22,
+        "name": "identity_created_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "d660d7a644e4122c7759746ba9e744f5a27c3c6c29a32b98658294fe1c89ee1b"
+}

@@ -39,6 +39,7 @@ This contract defines the explicit, machine-checkable quality bar for the `our_p
 | **SQLx Sync** | Offline metadata matches database queries | `cargo sqlx prepare --workspace --check` | Pre-merge & CI |
 | **Backend Tests** | 100% pass rate across API & DB test targets | `cargo test --verbose --workspace --exclude web_client --exclude web_ui_common --exclude web_ui_guest --exclude web_ui_admin` | Task completion (<60s) |
 | **Web UI Tests** | 100% pass rate across the Topcoat UI portals and their shared crates | `cargo test -p web_client -p web_ui_common -p web_ui_guest -p web_ui_admin --verbose` | Task completion (<60s) |
+| **Translations** | Every guest `t!` key exists in en, es and fr with matching arguments; no unprefixed guest URL outside `// l10n-allow` (spec 108) | `(cd web_ui_guest && topcoat l10n check) && (cd web_ui_admin && topcoat l10n check)`, and `cargo test -p web_ui_guest l10n_tests` | Task completion & CI |
 | **Dependency CVEs** | Zero unmitigated vulnerabilities | `cargo audit` (abiding by `.cargo/audit.toml`) | Pre-merge & CI |
 | **Static Hygiene** | DeepSource / SonarQube quality gate | DeepSource & SonarCloud CI scanners | CI |
 

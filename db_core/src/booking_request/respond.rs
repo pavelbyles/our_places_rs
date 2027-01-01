@@ -9,9 +9,10 @@ use super::history::{Actor, HistorySubject, record_history};
 use crate::error::{DbError, Result};
 use crate::models::{BookingMetadata, DbBookingRequest};
 use chrono::{DateTime, Utc};
+use common::addon::AddonValidationError;
 use common::booking_request::{
-    DeclineReason, RequestOrigin, RequestRefusal, RequestStatus, StayPriceSnapshot, check_decline,
-    offer_window,
+    DeclineReason, RequestOrigin, RequestRefusal, RequestStatus, RequestedAddonSnapshot,
+    StayPriceSnapshot, check_decline, offer_window,
 };
 use sqlx::PgConnection;
 use sqlx::types::Json;
@@ -52,6 +53,7 @@ pub(super) async fn lock_request(conn: &mut PgConnection, request_id: Uuid) -> R
             metadata AS "metadata: Json<BookingMetadata>",
             promo_code_id, current_quote_id, expires_at, first_response_at,
             decline_reason AS "decline_reason: DeclineReason", decline_note, booking_id,
+            requested_addons AS "requested_addons: Json<Vec<RequestedAddonSnapshot>>",
             created_at, updated_at
         FROM booking_request WHERE id = $1 FOR UPDATE
         "#,
@@ -101,6 +103,13 @@ pub async fn accept_request(
     let mut tx = pool.begin().await?;
     let locked = lock_request(&mut tx, request_id).await?;
     check_move(&locked, RequestStatus::Accepted)?;
+    if let Some(unquoted) = locked.request.requested_addons.0.iter().find(|a| {
+        a.pricing_unit.is_quote_on_request() && !a.declined && a.unit_price_listing.is_none()
+    }) {
+        return Err(DbError::AddonValidation(
+            AddonValidationError::QuoteRequired(unquoted.listing_addon_id),
+        ));
+    }
     if !locked.listing_active {
         return Err(DbError::ListingUnavailable);
     }
@@ -132,6 +141,7 @@ pub async fn accept_request(
             metadata AS "metadata: Json<BookingMetadata>",
             promo_code_id, current_quote_id, expires_at, first_response_at,
             decline_reason AS "decline_reason: DeclineReason", decline_note, booking_id,
+            requested_addons AS "requested_addons: Json<Vec<RequestedAddonSnapshot>>",
             created_at, updated_at
         "#,
         request_id,
@@ -184,6 +194,7 @@ pub async fn decline_request(
             metadata AS "metadata: Json<BookingMetadata>",
             promo_code_id, current_quote_id, expires_at, first_response_at,
             decline_reason AS "decline_reason: DeclineReason", decline_note, booking_id,
+            requested_addons AS "requested_addons: Json<Vec<RequestedAddonSnapshot>>",
             created_at, updated_at
         "#,
         request_id,
@@ -233,6 +244,7 @@ pub async fn withdraw_request(
             metadata AS "metadata: Json<BookingMetadata>",
             promo_code_id, current_quote_id, expires_at, first_response_at,
             decline_reason AS "decline_reason: DeclineReason", decline_note, booking_id,
+            requested_addons AS "requested_addons: Json<Vec<RequestedAddonSnapshot>>",
             created_at, updated_at
         "#,
         request_id,

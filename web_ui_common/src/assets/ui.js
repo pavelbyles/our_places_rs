@@ -4,11 +4,47 @@
 (function () {
   "use strict";
 
+  // Spec 108 FR-13: guest pages carry the strings this script shows in
+  // <script type="application/json" id="op-i18n">. Without the block (the
+  // admin portal) every string keeps its English fallback.
+  var I18N = (function () {
+    var block = document.getElementById("op-i18n");
+    if (!block) return {};
+    try {
+      var parsed = JSON.parse(block.textContent || "{}");
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  })();
+
+  // The translation for `key`, or `fallback`; "{name}" is replaced by
+  // vars.name.
+  function msg(key, fallback, vars) {
+    var text = typeof I18N[key] === "string" ? I18N[key] : fallback;
+    if (vars) {
+      Object.keys(vars).forEach(function (name) {
+        text = text.split("{" + name + "}").join(String(vars[name]));
+      });
+    }
+    return text;
+  }
+
+  // A list of `size` strings from the block, or `fallback`.
+  function msgList(key, fallback, size) {
+    var list = I18N[key];
+    if (!Array.isArray(list) || list.length !== size) return fallback;
+    for (var i = 0; i < size; i++) {
+      if (typeof list[i] !== "string") return fallback;
+    }
+    return list;
+  }
+
   var THEMES = ["light", "dim", "dark"];
   var THEME_LABELS = {
-    light: "Switch to light theme",
-    dim: "Switch to dim theme",
-    dark: "Switch to dark theme",
+    light: msg("theme_light", "Switch to light theme"),
+    dim: msg("theme_dim", "Switch to dim theme"),
+    dark: msg("theme_dark", "Switch to dark theme"),
   };
   var YEAR_SECONDS = 31536000;
 
@@ -122,23 +158,41 @@
   // --- Photo viewer: a [data-lightbox-index] inside a [data-lightbox-group]
   // opens the group's viewer <dialog data-lightbox> (its id is the group's
   // attribute value) on that photo. [data-lightbox-step] buttons and the
-  // left/right arrow keys move through the group, wrapping at the ends.
+  // left/right arrow keys move through the clicked group, wrapping at the ends.
+  var activeLightboxGroup = null;
+
   function viewerItems(viewer) {
-    var group = document.querySelector(
-      '[data-lightbox-group="' + viewer.id + '"]',
-    );
-    return group ? group.querySelectorAll("[data-lightbox-index]") : [];
+    if (
+      activeLightboxGroup &&
+      activeLightboxGroup.isConnected &&
+      activeLightboxGroup.getAttribute("data-lightbox-group") === viewer.id
+    ) {
+      return activeLightboxGroup.querySelectorAll("[data-lightbox-index]");
+    }
+    var groups = document.querySelectorAll("[data-lightbox-group]");
+    for (var i = 0; i < groups.length; i++) {
+      if (groups[i].getAttribute("data-lightbox-group") === viewer.id) {
+        return groups[i].querySelectorAll("[data-lightbox-index]");
+      }
+    }
+    return [];
   }
 
   function showPhoto(viewer, index) {
+    if (!Number.isFinite(index)) return;
     var items = viewerItems(viewer);
     if (!items.length) return;
     var i = ((index % items.length) + items.length) % items.length;
     var img = viewer.querySelector("[data-lightbox-img]");
     var counter = viewer.querySelector("[data-lightbox-counter]");
     var caption = viewer.querySelector("[data-lightbox-caption]");
+    var steppers = viewer.querySelectorAll("[data-lightbox-step]");
     viewer.setAttribute("data-index", String(i));
+    for (var s = 0; s < steppers.length; s++) {
+      steppers[s].hidden = items.length <= 1;
+    }
     if (img) {
+      img.removeAttribute("data-broken");
       // srcset first, so the browser picks a variant fitting the viewer
       // (its `sizes`) instead of fetching the full-size fallback.
       img.srcset = items[i].getAttribute("data-full-srcset") || "";
@@ -151,6 +205,7 @@
   }
 
   function stepPhoto(viewer, delta) {
+    if (viewerItems(viewer).length <= 1) return;
     showPhoto(viewer, Number(viewer.getAttribute("data-index") || 0) + delta);
   }
 
@@ -165,6 +220,7 @@
       document.getElementById(group.getAttribute("data-lightbox-group"));
     if (viewer) {
       event.preventDefault();
+      activeLightboxGroup = group;
       showPhoto(viewer, Number(thumb.getAttribute("data-lightbox-index")));
       if (typeof viewer.showModal === "function" && !viewer.open)
         viewer.showModal();
@@ -175,6 +231,25 @@
       var current = stepper.closest("dialog[data-lightbox]");
       if (current)
         stepPhoto(current, Number(stepper.getAttribute("data-lightbox-step")));
+      return;
+    }
+
+    var applySlug = target.closest(
+      "[data-apply-slug-target][data-apply-slug-value]"
+    );
+    if (applySlug) {
+      event.preventDefault();
+      var slugInput = document.getElementById(
+        applySlug.getAttribute("data-apply-slug-target")
+      );
+      if (slugInput instanceof HTMLInputElement) {
+        slugInput.value = applySlug.getAttribute("data-apply-slug-value") || "";
+        slugInput.focus();
+      }
+      var suggestionHost = document.getElementById("listing-slug-suggestion");
+      if (suggestionHost) {
+        suggestionHost.replaceChildren();
+      }
       return;
     }
 
@@ -354,7 +429,319 @@
     setTimeout(poll, 2000);
   }
 
-  // Clear a form after htmx submits it successfully (e.g. the message box).
+  // --- Listing photo reordering (admin): event-delegated HTML5 drag-and-drop
+  // and accessible Move earlier/later buttons on #listing-photos. Uses
+  // moveBefore (with appendChild fallback) so unsaved name inputs keep focus
+  // and text, and rolls back DOM order if the server request fails.
+  var draggedPhotoCard = null;
+  var draggedPhotoList = null;
+  var dropTargetCard = null;
+  var lastPhotoPointerTarget = null;
+
+  function photoCards(list) {
+    return Array.prototype.filter.call(list.children, function (el) {
+      return el.matches && el.matches("li[data-photo]");
+    });
+  }
+
+  function reorderPhotoNodes(list, orderedCards) {
+    var canMoveBefore = typeof list.moveBefore === "function";
+    for (var i = 0; i < orderedCards.length; i++) {
+      if (canMoveBefore) list.moveBefore(orderedCards[i], null);
+      else list.appendChild(orderedCards[i]);
+    }
+  }
+
+  function syncPhotoGridIndices(list) {
+    var cards = photoCards(list);
+    var total = cards.length;
+    for (var i = 0; i < total; i++) {
+      var card = cards[i];
+      var idxInput = card.querySelector('input[name="index"]');
+      if (idxInput) idxInput.value = String(i);
+      var nameInput = card.querySelector('input[name="name"]');
+      if (nameInput) nameInput.placeholder = "Photo " + (i + 1);
+      var nameLabel = card.querySelector("[data-photo-name-form] label");
+      if (nameLabel) nameLabel.textContent = "Name for Photo " + (i + 1);
+      var earlierBtn = card.querySelector('[data-photo-move="-1"]');
+      if (earlierBtn) {
+        earlierBtn.disabled = i === 0;
+        earlierBtn.setAttribute(
+          "aria-label",
+          "Move photo " + (i + 1) + " earlier",
+        );
+      }
+      var laterBtn = card.querySelector('[data-photo-move="1"]');
+      if (laterBtn) {
+        laterBtn.disabled = i + 1 === total;
+        laterBtn.setAttribute(
+          "aria-label",
+          "Move photo " + (i + 1) + " later",
+        );
+      }
+      var removeBtn = card.querySelector('button[aria-label^="Remove photo "]');
+      if (removeBtn) {
+        removeBtn.setAttribute("aria-label", "Remove photo " + (i + 1));
+      }
+      var primaryBtn = card.querySelector("[data-photo-set-primary]");
+      if (primaryBtn) {
+        primaryBtn.setAttribute(
+          "aria-label",
+          "Set photo " + (i + 1) + " as primary",
+        );
+      }
+    }
+  }
+
+  function announcePhotoOrder(list, text) {
+    var slot = list.closest("#listing-photos-slot");
+    var status = (slot || document).querySelector("#listing-photos-status");
+    if (!status) return;
+    status.textContent = "";
+    status.textContent = text;
+  }
+
+  function clearPhotoDragState() {
+    if (draggedPhotoCard) draggedPhotoCard.removeAttribute("data-dragging");
+    if (dropTargetCard) dropTargetCard.removeAttribute("data-drop-target");
+    if (draggedPhotoList) {
+      draggedPhotoList.removeAttribute("data-photo-dragging");
+      var stale = draggedPhotoList.querySelectorAll(
+        "[data-dragging], [data-drop-target]",
+      );
+      for (var i = 0; i < stale.length; i++) {
+        stale[i].removeAttribute("data-dragging");
+        stale[i].removeAttribute("data-drop-target");
+      }
+    }
+    draggedPhotoCard = null;
+    draggedPhotoList = null;
+    dropTargetCard = null;
+  }
+
+  function commitPhotoOrder(list, nextCards, movedCard, focusDir) {
+    var previousCards = photoCards(list);
+    if (!list._lastConfirmedPhotoOrder) {
+      list._lastConfirmedPhotoOrder = previousCards.slice();
+    }
+    reorderPhotoNodes(list, nextCards);
+    syncPhotoGridIndices(list);
+
+    if (focusDir === -1 || focusDir === 1) {
+      var preferred = movedCard.querySelector(
+        '[data-photo-move="' + focusDir + '"]',
+      );
+      var fallback = movedCard.querySelector(
+        '[data-photo-move="' + -focusDir + '"]',
+      );
+      var focusTarget =
+        preferred && !preferred.disabled ? preferred : fallback;
+      if (focusTarget && typeof focusTarget.focus === "function") {
+        focusTarget.focus({ preventScroll: true });
+      }
+    }
+
+    var newIndex = nextCards.indexOf(movedCard);
+    var nameInput = movedCard.querySelector('input[name="name"]');
+    var rawName = nameInput ? nameInput.value.trim() : "";
+    var label = rawName || "Photo " + (newIndex + 1);
+    announcePhotoOrder(
+      list,
+      "Moved " +
+        label +
+        " to position " +
+        (newIndex + 1) +
+        " of " +
+        nextCards.length +
+        ".",
+    );
+
+    var url = list.getAttribute("data-reorder-url");
+    if (!url) return;
+    var seq = (list._photoReorderSeq || 0) + 1;
+    list._photoReorderSeq = seq;
+    var ids = nextCards
+      .map(function (c) {
+        return c.getAttribute("data-photo");
+      })
+      .filter(Boolean);
+    var body = new URLSearchParams();
+    body.set("image_ids", ids.join(","));
+
+    fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "HX-Request": "true",
+      },
+      body: body.toString(),
+    })
+      .then(function (res) {
+        if (!res.ok) throw new Error("reorder failed");
+        list._lastConfirmedPhotoOrder = nextCards.slice();
+        if (seq === list._photoReorderSeq) {
+          showToast({ message: "Photo order saved", variant: "success" });
+        }
+      })
+      .catch(function () {
+        if (seq !== list._photoReorderSeq) return;
+        var rollback = (list._lastConfirmedPhotoOrder || previousCards).filter(
+          function (c) {
+            return c.isConnected;
+          },
+        );
+        reorderPhotoNodes(list, rollback);
+        syncPhotoGridIndices(list);
+        announcePhotoOrder(
+          list,
+          "Could not save photo order. Restored previous order.",
+        );
+        showToast({
+          message: "Could not save photo order. Try again.",
+          variant: "error",
+        });
+      });
+  }
+
+  document.addEventListener("pointerdown", function (event) {
+    lastPhotoPointerTarget = event.target instanceof Element ? event.target : null;
+  });
+
+  document.addEventListener("mousedown", function (event) {
+    lastPhotoPointerTarget = event.target instanceof Element ? event.target : null;
+  });
+
+  document.addEventListener("dragstart", function (event) {
+    var target = event.target instanceof Element ? event.target : null;
+    var card = target && target.closest("#listing-photos > li[data-photo]");
+    if (!card) return;
+    if (
+      lastPhotoPointerTarget &&
+      lastPhotoPointerTarget.closest("input, textarea, select, button")
+    ) {
+      event.preventDefault();
+      return;
+    }
+    var list = card.closest("#listing-photos");
+    if (!list || photoCards(list).length <= 1) {
+      event.preventDefault();
+      return;
+    }
+    draggedPhotoCard = card;
+    draggedPhotoList = list;
+    card.setAttribute("data-dragging", "");
+    list.setAttribute("data-photo-dragging", "");
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData(
+        "text/plain",
+        card.getAttribute("data-photo") || "",
+      );
+    }
+  });
+
+  function handlePhotoDragOver(event) {
+    if (!draggedPhotoCard || !draggedPhotoList) return;
+    var target = event.target instanceof Element ? event.target : null;
+    var overCard = target && target.closest("#listing-photos > li[data-photo]");
+    if (!overCard || overCard.closest("#listing-photos") !== draggedPhotoList) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    if (overCard === draggedPhotoCard) {
+      if (dropTargetCard) {
+        dropTargetCard.removeAttribute("data-drop-target");
+        dropTargetCard = null;
+      }
+      return;
+    }
+    if (dropTargetCard && dropTargetCard !== overCard) {
+      dropTargetCard.removeAttribute("data-drop-target");
+    }
+    var cards = photoCards(draggedPhotoList);
+    var dragIdx = cards.indexOf(draggedPhotoCard);
+    var overIdx = cards.indexOf(overCard);
+    dropTargetCard = overCard;
+    overCard.setAttribute(
+      "data-drop-target",
+      dragIdx < overIdx ? "after" : "before",
+    );
+  }
+
+  document.addEventListener("dragenter", handlePhotoDragOver);
+  document.addEventListener("dragover", handlePhotoDragOver);
+
+  document.addEventListener("dragleave", function (event) {
+    if (!dropTargetCard) return;
+    if (
+      event.relatedTarget instanceof Node &&
+      dropTargetCard.contains(event.relatedTarget)
+    ) {
+      return;
+    }
+    if (event.target === dropTargetCard || dropTargetCard.contains(event.target)) {
+      dropTargetCard.removeAttribute("data-drop-target");
+      dropTargetCard = null;
+    }
+  });
+
+  document.addEventListener("drop", function (event) {
+    if (!draggedPhotoCard || !draggedPhotoList) return;
+    var target = event.target instanceof Element ? event.target : null;
+    var targetCard =
+      (target && target.closest("#listing-photos > li[data-photo]")) ||
+      dropTargetCard;
+    var list = draggedPhotoList;
+    var moved = draggedPhotoCard;
+    if (!targetCard || targetCard.closest("#listing-photos") !== list) {
+      clearPhotoDragState();
+      return;
+    }
+    event.preventDefault();
+    clearPhotoDragState();
+    if (targetCard === moved) return;
+    var cards = photoCards(list);
+    var dragIdx = cards.indexOf(moved);
+    var targetIdx = cards.indexOf(targetCard);
+    if (dragIdx === -1 || targetIdx === -1 || dragIdx === targetIdx) return;
+    var nextCards = cards.filter(function (c) {
+      return c !== moved;
+    });
+    var insertAt =
+      nextCards.indexOf(targetCard) + (dragIdx < targetIdx ? 1 : 0);
+    nextCards.splice(insertAt, 0, moved);
+    commitPhotoOrder(list, nextCards, moved, null);
+  });
+
+  document.addEventListener("dragend", function () {
+    clearPhotoDragState();
+  });
+
+  document.addEventListener("click", function (event) {
+    var target = event.target instanceof Element ? event.target : null;
+    var moveBtn = target && target.closest("#listing-photos [data-photo-move]");
+    if (!moveBtn) return;
+    event.preventDefault();
+    if (moveBtn.disabled) return;
+    var list = moveBtn.closest("#listing-photos");
+    var card = moveBtn.closest("li[data-photo]");
+    var dir = Number(moveBtn.getAttribute("data-photo-move"));
+    if (!list || !card || (dir !== -1 && dir !== 1)) return;
+    var cards = photoCards(list);
+    var fromIdx = cards.indexOf(card);
+    var toIdx = fromIdx + dir;
+    if (fromIdx === -1 || toIdx < 0 || toIdx >= cards.length) return;
+    var nextCards = cards.slice();
+    var swapped = nextCards[toIdx];
+    nextCards[toIdx] = nextCards[fromIdx];
+    nextCards[fromIdx] = swapped;
+    commitPhotoOrder(list, nextCards, card, dir);
+  });
+
+  // Clear a form after htmx submits it successfully (e.g. the message box),
+  // unless the swapped response fragment is an inline validation alert.
   document.addEventListener("htmx:afterRequest", function (event) {
     var form = event.target instanceof HTMLFormElement ? event.target : null;
     if (
@@ -363,7 +750,91 @@
       event.detail &&
       event.detail.successful
     ) {
+      var body =
+        event.detail.xhr && typeof event.detail.xhr.responseText === "string"
+          ? event.detail.xhr.responseText
+          : "";
+      if (body.indexOf('role="alert"') !== -1) return;
       form.reset();
+      var counters = form.querySelectorAll("textarea[data-char-count-target]");
+      for (var c = 0; c < counters.length; c++) {
+        counters[c].dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+  });
+
+  // --- Pre-arrival message template picker & multi-line composer (#134). --
+  function syncCharCount(textarea) {
+    var targetId = textarea.getAttribute("data-char-count-target");
+    if (!targetId) return;
+    var counter = document.getElementById(targetId);
+    if (!counter) return;
+    var max = Number(
+      textarea.getAttribute("data-char-max") ||
+        textarea.getAttribute("maxlength") ||
+        2000,
+    );
+    var len = textarea.value.length;
+    counter.textContent = len + " / " + max;
+    counter.classList.toggle("text-destructive", len > max);
+  }
+
+  document.addEventListener("change", function (event) {
+    var picker =
+      event.target instanceof HTMLSelectElement &&
+      event.target.hasAttribute("data-template-picker")
+        ? event.target
+        : null;
+    if (!picker || !picker.value) return;
+    var targetId = picker.getAttribute("data-template-picker");
+    var textarea = targetId ? document.getElementById(targetId) : null;
+    var opt =
+      picker.options && picker.selectedIndex >= 0
+        ? picker.options[picker.selectedIndex]
+        : null;
+    var body = opt ? opt.getAttribute("data-template-body") : null;
+    if (!(textarea instanceof HTMLTextAreaElement) || body === null) {
+      picker.value = "";
+      return;
+    }
+    if (
+      textarea.value.trim().length > 0 &&
+      !window.confirm("Replace your current draft with this template?")
+    ) {
+      picker.value = "";
+      return;
+    }
+    textarea.value = body;
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    textarea.focus();
+    picker.value = "";
+  });
+
+  document.addEventListener("input", function (event) {
+    if (
+      event.target instanceof HTMLTextAreaElement &&
+      event.target.hasAttribute("data-char-count-target")
+    ) {
+      syncCharCount(event.target);
+    }
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (
+      event.target instanceof HTMLTextAreaElement &&
+      event.target.hasAttribute("data-submit-on-mod-enter") &&
+      (event.ctrlKey || event.metaKey) &&
+      event.key === "Enter"
+    ) {
+      event.preventDefault();
+      var form = event.target.form;
+      if (form) {
+        if (typeof form.requestSubmit === "function") {
+          form.requestSubmit();
+        } else {
+          form.submit();
+        }
+      }
     }
   });
 
@@ -497,20 +968,38 @@
       if (state === "past" || !rangeIsFree(root, start, iso)) {
         announce(
           root,
-          "Those dates include unavailable nights. Choose an earlier check-out.",
+          msg(
+            "cal_range_unavailable",
+            "Those dates include unavailable nights. Choose an earlier check-out.",
+          ),
         );
         return;
       }
       p.checkOut.value = iso;
-      announce(root, "Check-out " + iso + " selected.");
+      announce(
+        root,
+        msg("cal_check_out_selected", "Check-out {date} selected.", {
+          date: iso,
+        }),
+      );
     } else {
       if (state !== "available") {
-        announce(root, "That night is not available.");
+        announce(
+          root,
+          msg("cal_night_unavailable", "That night is not available."),
+        );
         return;
       }
       p.checkIn.value = iso;
       p.checkOut.value = "";
-      announce(root, "Check-in " + iso + " selected. Choose a check-out date.");
+      announce(
+        root,
+        msg(
+          "cal_check_in_selected",
+          "Check-in {date} selected. Choose a check-out date.",
+          { date: iso },
+        ),
+      );
     }
     root.setAttribute("data-check-in", p.checkIn.value);
     root.setAttribute("data-check-out", p.checkOut.value);
@@ -560,8 +1049,8 @@
       // Outside the shown months: ask the server for the next/previous page.
       var nav = root.querySelector(
         step > 0
-          ? '[aria-label="Next month"]'
-          : '[aria-label="Previous month"]',
+          ? '[data-calendar-nav="next"]'
+          : '[data-calendar-nav="prev"]',
       );
       if (nav && !nav.disabled) nav.click();
     }
@@ -657,6 +1146,7 @@
     return {
       track: root.querySelector("[data-carousel-track]"),
       arrows: root.querySelectorAll("[data-carousel-step]"),
+      counter: root.querySelector("[data-carousel-counter]"),
     };
   }
 
@@ -671,6 +1161,21 @@
       p.arrows[i].disabled = back
         ? p.track.scrollLeft <= 1
         : p.track.scrollLeft >= max - 1;
+    }
+    if (p.counter) {
+      var card = p.track.firstElementChild;
+      var gap = Number.parseFloat(window.getComputedStyle(p.track).columnGap) || 0;
+      var slideWidth = card
+        ? card.getBoundingClientRect().width + gap
+        : p.track.clientWidth;
+      var total = p.track.children.length;
+      if (total > 0 && slideWidth > 0) {
+        var current = Math.min(
+          total,
+          Math.max(1, Math.round(p.track.scrollLeft / slideWidth) + 1),
+        );
+        p.counter.textContent = current + " / " + total;
+      }
     }
   }
 
@@ -687,10 +1192,31 @@
     var distance = card
       ? card.getBoundingClientRect().width + gap
       : track.clientWidth;
-    track.scrollBy({
-      left: dir * distance,
-      behavior: reduceMotion && reduceMotion.matches ? "auto" : "smooth",
+    if (distance <= 0) return;
+    var total = track.children.length;
+    var max = Math.max(0, track.scrollWidth - track.clientWidth);
+    var maxIndex = total > 0
+      ? Math.max(0, Math.min(total - 1, Math.ceil(max / distance)))
+      : Math.max(0, Math.ceil(max / distance));
+    var now = Date.now();
+    var baseIndex =
+      typeof root._carouselTarget === "number" &&
+      typeof root._carouselTargetAt === "number" &&
+      now - root._carouselTargetAt < 500
+        ? root._carouselTarget
+        : Math.round(track.scrollLeft / distance);
+    var targetIndex = Math.max(0, Math.min(maxIndex, baseIndex + dir));
+    root._carouselTarget = targetIndex;
+    root._carouselTargetAt = now;
+    var targetLeft = Math.min(max, targetIndex * distance);
+    var instant = Boolean(reduceMotion && reduceMotion.matches);
+    track.scrollTo({
+      left: targetLeft,
+      behavior: instant ? "instant" : "smooth",
     });
+    if (instant) {
+      updateCarousel(root);
+    }
   }
 
   document.addEventListener("click", function (event) {
@@ -720,6 +1246,19 @@
         pendingCarousels = [];
         for (var i = 0; i < roots.length; i++) updateCarousel(roots[i]);
       });
+    },
+    true,
+  );
+  // Expanding <details> (e.g. "Show all N suites") gives inner carousels
+  // non-zero dimensions so overflow arrows and counters can initialize.
+  document.addEventListener(
+    "toggle",
+    function (event) {
+      var details =
+        event.target instanceof HTMLDetailsElement ? event.target : null;
+      if (!details || !details.open) return;
+      var roots = details.querySelectorAll("[data-carousel]");
+      for (var i = 0; i < roots.length; i++) updateCarousel(roots[i]);
     },
     true,
   );
@@ -754,21 +1293,29 @@
   var dpViewYear = 0;
   var dpViewMonth = 0; // 0-11
 
-  var MONTH_NAMES = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-  ];
-  var DAY_NAMES = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+  var MONTH_NAMES = msgList(
+    "month_names",
+    [
+      "January",
+      "February",
+      "March",
+      "April",
+      "May",
+      "June",
+      "July",
+      "August",
+      "September",
+      "October",
+      "November",
+      "December",
+    ],
+    12,
+  );
+  var DAY_NAMES = msgList(
+    "day_names",
+    ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
+    7,
+  );
 
   function padZero(n) {
     return (n < 10 ? "0" : "") + n;
@@ -797,7 +1344,7 @@
     dpPopup = document.createElement("div");
     dpPopup.className = "op-datepicker-popup";
     dpPopup.setAttribute("role", "dialog");
-    dpPopup.setAttribute("aria-label", "Date picker");
+    dpPopup.setAttribute("aria-label", msg("date_picker", "Date picker"));
     document.body.appendChild(dpPopup);
     return dpPopup;
   }
@@ -831,7 +1378,7 @@
     var prevBtn = document.createElement("button");
     prevBtn.type = "button";
     prevBtn.className = "op-dp-nav";
-    prevBtn.setAttribute("aria-label", "Previous month");
+    prevBtn.setAttribute("aria-label", msg("previous_month", "Previous month"));
     prevBtn.textContent = "‹";
     prevBtn.addEventListener("click", function (e) {
       e.preventDefault();
@@ -846,12 +1393,15 @@
 
     var title = document.createElement("span");
     title.className = "op-dp-title";
-    title.textContent = MONTH_NAMES[dpViewMonth] + " " + dpViewYear;
+    title.textContent = msg("month_caption", "{month} {year}", {
+      month: MONTH_NAMES[dpViewMonth],
+      year: dpViewYear,
+    });
 
     var nextBtn = document.createElement("button");
     nextBtn.type = "button";
     nextBtn.className = "op-dp-nav";
-    nextBtn.setAttribute("aria-label", "Next month");
+    nextBtn.setAttribute("aria-label", msg("next_month", "Next month"));
     nextBtn.textContent = "›";
     nextBtn.addEventListener("click", function (e) {
       e.preventDefault();
@@ -1152,6 +1702,232 @@
     if (amenities) addReorderButtons(amenities, "[data-amenity-slot]");
   }
 
+  // ----- Listing studio: multi-photo suite picker. Stores ordered UUIDs in
+  // the hidden [data-suite-images-input] CSV field and keeps the selected strip,
+  // option aria-pressed states, and max-photo cap in sync without innerHTML.
+  function isSafeThumbUrl(url) {
+    return (
+      typeof url === "string" &&
+      (/^https?:\/\//.test(url) || (url.startsWith("/") && !url.startsWith("//")))
+    );
+  }
+
+  function suitePickerOptions(picker) {
+    var byId = Object.create(null);
+    var buttons = picker.querySelectorAll("[data-suite-photo-option]");
+    for (var i = 0; i < buttons.length; i++) {
+      var id = buttons[i].getAttribute("data-suite-photo-option");
+      if (!id) continue;
+      byId[id] = {
+        button: buttons[i],
+        id: id,
+        label: buttons[i].getAttribute("data-photo-label") || id,
+        thumb: buttons[i].getAttribute("data-photo-thumb") || "",
+      };
+    }
+    return byId;
+  }
+
+  function suitePickerSelectedIds(picker, optionsById) {
+    var input = picker.querySelector("[data-suite-images-input]");
+    if (!input || !input.value) return [];
+    var seen = Object.create(null);
+    var ids = [];
+    input.value.split(",").forEach(function (raw) {
+      var id = raw.trim();
+      if (!id || seen[id] || !optionsById[id]) return;
+      seen[id] = true;
+      ids.push(id);
+    });
+    return ids;
+  }
+
+  function renderSuitePicker(picker, ids, optionsById, focusSpec) {
+    var max = Math.max(1, Number(picker.getAttribute("data-max-photos")) || 10);
+    var cleanIds = ids.slice(0, max);
+    var selectedSet = Object.create(null);
+    cleanIds.forEach(function (id) { selectedSet[id] = true; });
+
+    var input = picker.querySelector("[data-suite-images-input]");
+    if (input) input.value = cleanIds.join(",");
+
+    var count = picker.querySelector("[data-suite-photo-count]");
+    if (count) count.textContent = cleanIds.length + " / " + max;
+
+    var empty = picker.querySelector("[data-suite-selected-empty]");
+    if (empty) empty.hidden = cleanIds.length > 0;
+
+    var optionButtons = picker.querySelectorAll("[data-suite-photo-option]");
+    for (var i = 0; i < optionButtons.length; i++) {
+      var optId = optionButtons[i].getAttribute("data-suite-photo-option");
+      var pressed = Boolean(optId && selectedSet[optId]);
+      optionButtons[i].setAttribute("aria-pressed", pressed ? "true" : "false");
+      optionButtons[i].disabled = !pressed && cleanIds.length >= max;
+    }
+
+    var list = picker.querySelector("[data-suite-selected-list]");
+    if (!list) return;
+    var nodes = [];
+    var focusTarget = null;
+
+    cleanIds.forEach(function (id, index) {
+      var meta = optionsById[id];
+      if (!meta) return;
+
+      var li = document.createElement("li");
+      li.setAttribute("data-suite-selected-item", "");
+      li.setAttribute("data-photo-id", id);
+      li.className = "flex items-center gap-2 rounded-md border border-border bg-card p-1.5";
+
+      if (isSafeThumbUrl(meta.thumb)) {
+        var img = document.createElement("img");
+        img.src = meta.thumb;
+        img.alt = meta.label;
+        img.loading = "lazy";
+        img.className = "size-10 shrink-0 rounded object-cover bg-photo-placeholder";
+        li.appendChild(img);
+      }
+
+      var labelSpan = document.createElement("span");
+      labelSpan.className = "min-w-0 flex-1 truncate text-xs";
+      labelSpan.textContent = meta.label;
+      li.appendChild(labelSpan);
+
+      if (index === 0) {
+        var cover = document.createElement("span");
+        cover.setAttribute("data-suite-cover-badge", "");
+        cover.className = "shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary";
+        cover.textContent = "Cover";
+        li.appendChild(cover);
+      }
+
+      var moveLeft = document.createElement("button");
+      moveLeft.type = "button";
+      moveLeft.setAttribute("data-suite-photo-move", "-1");
+      moveLeft.setAttribute("data-photo-id", id);
+      moveLeft.setAttribute("aria-label", "Move " + meta.label + " earlier");
+      moveLeft.className = "size-7 shrink-0 rounded border border-border text-xs disabled:opacity-40";
+      moveLeft.textContent = "\u2190";
+      moveLeft.disabled = index === 0;
+      li.appendChild(moveLeft);
+
+      var moveRight = document.createElement("button");
+      moveRight.type = "button";
+      moveRight.setAttribute("data-suite-photo-move", "1");
+      moveRight.setAttribute("data-photo-id", id);
+      moveRight.setAttribute("aria-label", "Move " + meta.label + " later");
+      moveRight.className = "size-7 shrink-0 rounded border border-border text-xs disabled:opacity-40";
+      moveRight.textContent = "\u2192";
+      moveRight.disabled = index + 1 === cleanIds.length;
+      li.appendChild(moveRight);
+
+      var removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.setAttribute("data-suite-photo-remove", "");
+      removeBtn.setAttribute("data-photo-id", id);
+      removeBtn.setAttribute("aria-label", "Remove " + meta.label);
+      removeBtn.className = "size-7 shrink-0 rounded border border-border text-xs text-destructive";
+      removeBtn.textContent = "\u00d7";
+      li.appendChild(removeBtn);
+
+      if (focusSpec) {
+        if (focusSpec.kind === "move" && focusSpec.id === id) {
+          var preferred = focusSpec.dir < 0 ? moveLeft : moveRight;
+          var fallback = focusSpec.dir < 0 ? moveRight : moveLeft;
+          focusTarget = !preferred.disabled
+            ? preferred
+            : !fallback.disabled
+              ? fallback
+              : removeBtn;
+        } else if (focusSpec.kind === "remove" && focusSpec.index === index) {
+          focusTarget = removeBtn;
+        }
+      }
+
+      nodes.push(li);
+    });
+
+    list.replaceChildren.apply(list, nodes);
+
+    if (focusSpec) {
+      if (!focusTarget && focusSpec.kind === "remove" && nodes.length > 0) {
+        focusTarget = nodes[nodes.length - 1].querySelector("[data-suite-photo-remove]");
+      }
+      if (!focusTarget && focusSpec.kind === "remove") {
+        focusTarget = picker.querySelector("summary");
+      }
+      if (focusTarget && typeof focusTarget.focus === "function") {
+        focusTarget.focus();
+      }
+    }
+  }
+
+  document.addEventListener("click", function (event) {
+    var target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+
+    var optionBtn = target.closest("[data-suite-photo-option]");
+    if (optionBtn) {
+      var picker = optionBtn.closest("[data-suite-photo-picker]");
+      if (!picker) return;
+      var id = optionBtn.getAttribute("data-suite-photo-option");
+      if (!id) return;
+      var optionsById = suitePickerOptions(picker);
+      if (!optionsById[id]) return;
+      var max = Math.max(1, Number(picker.getAttribute("data-max-photos")) || 10);
+      var ids = suitePickerSelectedIds(picker, optionsById);
+      var existing = ids.indexOf(id);
+      if (existing !== -1) {
+        ids.splice(existing, 1);
+      } else if (ids.length < max) {
+        ids.push(id);
+      }
+      renderSuitePicker(picker, ids, optionsById, null);
+      return;
+    }
+
+    var moveBtn = target.closest("[data-suite-photo-move]");
+    if (moveBtn) {
+      var movePicker = moveBtn.closest("[data-suite-photo-picker]");
+      if (!movePicker) return;
+      var moveId = moveBtn.getAttribute("data-photo-id");
+      var dir = Number(moveBtn.getAttribute("data-suite-photo-move"));
+      if (!moveId || !Number.isFinite(dir)) return;
+      var moveOptions = suitePickerOptions(movePicker);
+      var moveIds = suitePickerSelectedIds(movePicker, moveOptions);
+      var fromIndex = moveIds.indexOf(moveId);
+      if (fromIndex === -1) return;
+      var toIndex = fromIndex + dir;
+      if (toIndex < 0 || toIndex >= moveIds.length) return;
+      var swapped = moveIds[toIndex];
+      moveIds[toIndex] = moveIds[fromIndex];
+      moveIds[fromIndex] = swapped;
+      renderSuitePicker(movePicker, moveIds, moveOptions, {
+        kind: "move",
+        id: moveId,
+        dir: dir,
+      });
+      return;
+    }
+
+    var removeBtn = target.closest("[data-suite-photo-remove]");
+    if (removeBtn) {
+      var removePicker = removeBtn.closest("[data-suite-photo-picker]");
+      if (!removePicker) return;
+      var removeId = removeBtn.getAttribute("data-photo-id");
+      if (!removeId) return;
+      var removeOptions = suitePickerOptions(removePicker);
+      var removeIds = suitePickerSelectedIds(removePicker, removeOptions);
+      var idx = removeIds.indexOf(removeId);
+      if (idx === -1) return;
+      removeIds.splice(idx, 1);
+      renderSuitePicker(removePicker, removeIds, removeOptions, {
+        kind: "remove",
+        index: idx,
+      });
+    }
+  });
+
   // --- Maps (spec 103 §1.11): nothing map-related is requested until a
   // [data-map] container is within 200px of the viewport. Then the
   // stylesheet, pmtiles.js and map.js load once per page, and map.js builds
@@ -1240,8 +2016,37 @@
     }
   }
 
+  function syncAddonUnitPrice(select) {
+    var form = select.closest("form");
+    if (!form) return;
+    var priceInput = form.querySelector("[data-addon-unit-price]");
+    if (!priceInput) return;
+    var isQuote = select.value === "quote_on_request";
+    priceInput.disabled = isQuote;
+    if (isQuote) {
+      priceInput.value = "";
+      priceInput.placeholder = "Quote on request (cleared)";
+    } else {
+      priceInput.placeholder = "0.00";
+    }
+  }
+
+  function syncAddonPriceFields(scope) {
+    if (!scope) return;
+    if (scope.matches?.("[data-addon-pricing-unit]")) {
+      syncAddonUnitPrice(scope);
+    }
+    scope.querySelectorAll?.("[data-addon-pricing-unit]").forEach(syncAddonUnitPrice);
+  }
+
+  document.addEventListener("change", function (e) {
+    var select = e.target?.closest?.("[data-addon-pricing-unit]");
+    if (select) syncAddonUnitPrice(select);
+  });
+
   document.addEventListener("htmx:load", function (e) {
     watchMaps(e.target);
+    syncAddonPriceFields(e.target);
   });
 
   // /listings List/Map toggle (phones): the links work without JavaScript;
@@ -1284,6 +2089,7 @@
     storeTimezoneOffset();
     watchSectionNav();
     enhanceListingStudio();
+    syncAddonPriceFields(document);
   }
 
   if (document.readyState === "loading") {

@@ -11,10 +11,13 @@ use chrono::{NaiveDate, Utc};
 use common::availability::{StayInputError, validate_stay_dates};
 use common::booking_request::RequestRefusal;
 use common::currency::CurrencyCode;
-use common::models::{StayQuotePromo, StayQuoteRefusal, StayQuoteRequest, StayQuoteResponse};
+use common::early_bird::EarlyBirdStay;
+use common::models::{
+    StayQuoteEarlyBird, StayQuotePromo, StayQuoteRefusal, StayQuoteRequest, StayQuoteResponse,
+};
 use common::pricing::{
-    BookingCalculator, Discounted, StayPricingInput, Taxed, custom_stay_total,
-    fits_booking_columns, price_before_promo,
+    BookingCalculator, EarlyBirdApplied, EarlyBirdInput, PricedBeforePromo, PricingError,
+    StayPricingInput, Taxed, custom_stay_total, fits_booking_columns, price_before_promo_detailed,
 };
 use common::promo::{
     PromoRefusal, PromoStay, PromoTerms, check_status, check_stay_rules, check_usage,
@@ -51,6 +54,15 @@ pub(super) struct PromoRequest<'a> {
     pub(super) on_refusal: OnRefusal,
 }
 
+/// How a stay's early-bird discount is decided (#146).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EarlyBirdRequest {
+    /// No early bird: paths that don't store one yet.
+    None,
+    /// Match the listing's offered rules for a stay booked `today`.
+    Match,
+}
+
 /// The stay to price.
 pub(super) struct StayRequest<'a> {
     /// The listing being booked.
@@ -75,6 +87,10 @@ pub(super) struct StayRequest<'a> {
     /// A host's custom stay price in the listing's base currency. It replaces
     /// the accommodation subtotal, and drops any promo code.
     pub(super) stay_override: Option<Decimal>,
+    /// Selected add-on services to validate and price into the stay breakdown.
+    pub(super) addons: &'a [common::addon::SelectedAddonInput],
+    /// How the early-bird discount is decided.
+    pub(super) early_bird: EarlyBirdRequest,
 }
 
 /// Today's date for a stay being priced now.
@@ -94,6 +110,9 @@ pub(super) struct PricedStay {
     pub(super) promo: Option<NewBookingPromo>,
     /// Why the code couldn't be used, when asked to report it.
     pub(super) promo_refusal: Option<PromoRefusal>,
+    /// The stay the early-bird step matched on, so a hold can re-run the match
+    /// under the listing lock (spec D11).
+    pub(super) early_bird_stay: EarlyBirdStay,
 }
 
 fn bad_request(message: String) -> ApiError {
@@ -178,15 +197,94 @@ fn check_amounts_fit(calculator: &BookingCalculator<Taxed>) -> Result<(), ApiErr
 /// above zero with at most 2 decimal places, and still above zero once
 /// converted; anything else is [`RequestRefusal::InvalidQuotePrice`].
 pub(super) fn apply_stay_override(
-    discounted: BookingCalculator<Discounted>,
+    discounted: BookingCalculator<EarlyBirdApplied>,
     base_price: Decimal,
     rate: Decimal,
-) -> Result<BookingCalculator<Discounted>, RequestRefusal> {
+) -> Result<BookingCalculator<EarlyBirdApplied>, RequestRefusal> {
     let valid_input = base_price > Decimal::ZERO && base_price.normalize().scale() <= 2;
     let stay_total = custom_stay_total(base_price, rate);
     (valid_input && stay_total > Decimal::ZERO)
         .then(|| discounted.with_custom_stay_price(stay_total))
         .ok_or(RequestRefusal::InvalidQuotePrice)
+}
+
+async fn resolve_stay_promo(
+    pool: &PgPool,
+    request: &StayRequest<'_>,
+    currency: &str,
+    stay_and_cleaning: (Decimal, Decimal),
+) -> Result<(Option<(PromoCode, PromoTerms)>, Option<PromoRefusal>), ApiError> {
+    // A custom quote sets the final price, so a promo code never applies to it.
+    let Some(promo) = request.promo.filter(|_| request.stay_override.is_none()) else {
+        return Ok((None, None));
+    };
+    let outcome = match normalize_code(promo.raw_code) {
+        Ok(Some(code)) => {
+            resolve_promo(
+                pool,
+                &code,
+                request.listing.id,
+                promo,
+                currency,
+                PromoStay {
+                    check_in: request.check_in,
+                    check_out: request.check_out,
+                },
+                stay_and_cleaning,
+            )
+            .await?
+        }
+        Ok(None) => return Ok((None, None)),
+        Err(refusal) => Err(refusal),
+    };
+    match outcome {
+        Ok(found) => Ok((Some(found), None)),
+        Err(refusal) => {
+            log_promo_refusal(promo.guest_id, refusal, promo.raw_code);
+            if promo.on_refusal == OnRefusal::Fail {
+                return Err(ApiError::Database(DbError::PromoRefused(refusal)));
+            }
+            Ok((None, Some(refusal)))
+        }
+    }
+}
+
+async fn price_stay_addons(
+    pool: &PgPool,
+    request: &StayRequest<'_>,
+    nights: i32,
+    conversion_rate: Decimal,
+    tax_rate: Decimal,
+) -> Result<Vec<common::addon::AddonLineCalculation>, ApiError> {
+    if request.addons.is_empty() {
+        return Ok(Vec::new());
+    }
+    let available_addons = db_core::addon::list_listing_addons(pool, request.listing.id, false)
+        .await
+        .map_err(ApiError::Database)?;
+    let validated = common::addon::validate_selected_addons(
+        request.addons,
+        &available_addons,
+        request.check_in,
+        request.check_out,
+        false,
+    )
+    .map_err(ApiError::AddonValidation)?;
+    let mut lines = Vec::with_capacity(validated.len());
+    for sel in &validated {
+        let line =
+            common::addon::calculate_addon_line(&common::addon::AddonLineInput::from_validated(
+                sel,
+                nights,
+                request.number_of_persons,
+                conversion_rate,
+                tax_rate,
+                None,
+            ))
+            .map_err(ApiError::AddonValidation)?;
+        lines.push(line);
+    }
+    Ok(lines)
 }
 
 /// Prices a stay in the requested currency, with any promo code.
@@ -206,11 +304,12 @@ pub(super) async fn price_stay(
         ApiError::Database(DbError::StayInput(refused))
     })?;
     // `max_stay_nights` has no upper bound, and the calculator counts in `i32`.
-    i32::try_from((request.check_out - request.check_in).num_days()).map_err(|_| {
-        ApiError::Database(DbError::StayInput(StayInputError::TooLong {
-            max_nights: request.max_stay_nights,
-        }))
-    })?;
+    let nights =
+        i32::try_from((request.check_out - request.check_in).num_days()).map_err(|_| {
+            ApiError::Database(DbError::StayInput(StayInputError::TooLong {
+                max_nights: request.max_stay_nights,
+            }))
+        })?;
 
     let currency = request.currency.trim().to_ascii_uppercase();
     CurrencyCode::try_from(currency.as_str()).map_err(|e| {
@@ -253,7 +352,18 @@ pub(super) async fn price_stay(
         tracing::error!(listing_id = %listing.id, error = %e, "failed to load price overrides for checkout");
         ApiError::Database(e)
     })?;
-    let discounted = price_before_promo(StayPricingInput {
+    let rules = early_bird_rules(pool, &request).await?;
+    let early_bird = match request.early_bird {
+        EarlyBirdRequest::None => EarlyBirdInput::NotApplicable,
+        EarlyBirdRequest::Match => EarlyBirdInput::Match {
+            rules: &rules,
+            booked_on: request.today,
+        },
+    };
+    let PricedBeforePromo {
+        calculator: discounted,
+        early_bird_stay,
+    } = price_before_promo_detailed(StayPricingInput {
         base_nightly_rate: nightly_price(listing)?,
         minimum_stay: listing.minimum_stay,
         overrides: &raw_overrides,
@@ -267,8 +377,14 @@ pub(super) async fn price_stay(
         damage_deposit: listing.damage_deposit,
         weekly_discount_percentage: listing.weekly_discount_percentage,
         monthly_discount_percentage: listing.monthly_discount_percentage,
+        early_bird,
     })
-    .map_err(map_pricing_error)?;
+    .map_err(|e| {
+        if let PricingError::EarlyBird(err) = &e {
+            tracing::error!(listing_id = %listing.id, error = %err, "early-bird pricing failed");
+        }
+        map_pricing_error(e)
+    })?;
     let discounted = match request.stay_override {
         Some(base_price) => apply_stay_override(discounted, base_price, conversion_rate)
             .map_err(|refused| {
@@ -278,54 +394,21 @@ pub(super) async fn price_stay(
         None => discounted,
     };
 
-    let mut resolved = None;
-    let mut promo_refusal = None;
-    // A custom quote sets the final price, so a promo code never applies to it.
-    let promo_request = request.promo.filter(|_| request.stay_override.is_none());
-    let requested = match promo_request {
-        Some(promo) => match normalize_code(promo.raw_code) {
-            Ok(Some(code)) => Some((promo, Ok(code))),
-            Ok(None) => None,
-            Err(refusal) => Some((promo, Err(refusal))),
-        },
-        None => None,
-    };
-    if let Some((promo, code)) = requested {
-        let outcome = match code {
-            Ok(code) => {
-                resolve_promo(
-                    pool,
-                    &code,
-                    listing.id,
-                    promo,
-                    &currency,
-                    PromoStay {
-                        check_in: request.check_in,
-                        check_out: request.check_out,
-                    },
-                    (discounted.discounted_subtotal, discounted.cleaning_fee),
-                )
-                .await?
-            }
-            Err(refusal) => Err(refusal),
-        };
-        match outcome {
-            Ok(found) => resolved = Some(found),
-            Err(refusal) => {
-                log_promo_refusal(promo.guest_id, refusal, promo.raw_code);
-                if promo.on_refusal == OnRefusal::Fail {
-                    return Err(ApiError::Database(DbError::PromoRefused(refusal)));
-                }
-                promo_refusal = Some(refusal);
-            }
-        }
-    }
+    let (resolved, promo_refusal) = resolve_stay_promo(
+        pool,
+        &request,
+        &currency,
+        (discounted.discounted_subtotal, discounted.cleaning_fee),
+    )
+    .await?;
+
+    let tax_rate = common::reference::SupportedCountry::tax_rate_for(&listing.country);
+    let calculated_addons =
+        price_stay_addons(pool, &request, nights, conversion_rate, tax_rate).await?;
 
     let calculator = discounted
         .apply_promo(resolved.as_ref().map(|(_, terms)| terms))
-        .apply_taxes(common::reference::SupportedCountry::tax_rate_for(
-            &listing.country,
-        ))
+        .apply_taxes_with_addons(tax_rate, calculated_addons)
         .finalize();
     if request.stay_override.is_some() && !fits_booking_columns(&calculator) {
         return Err(ApiError::Database(DbError::RequestRefused(
@@ -347,7 +430,26 @@ pub(super) async fn price_stay(
         currency,
         promo,
         promo_refusal,
+        early_bird_stay,
     })
+}
+
+/// The rules to match, loaded only when matching. A custom stay price replaces
+/// the early bird, so it needs none. A failed load is a 5xx, never a quote
+/// without the discount.
+async fn early_bird_rules(
+    pool: &PgPool,
+    request: &StayRequest<'_>,
+) -> Result<Vec<common::early_bird::EarlyBirdRule>, ApiError> {
+    if request.early_bird != EarlyBirdRequest::Match || request.stay_override.is_some() {
+        return Ok(Vec::new());
+    }
+    db_core::early_bird::offered_for_listing(pool, request.listing.id, request.today)
+        .await
+        .map_err(|e| {
+            tracing::error!(listing_id = %request.listing.id, error = %e, "failed to load early-bird rules");
+            ApiError::Database(e)
+        })
 }
 
 /// Checks the guest count a stay is priced for.
@@ -390,6 +492,10 @@ fn quote_response(priced: PricedStay) -> StayQuoteResponse {
         effective_nightly_rate: c.actual_daily_rate,
         subtotal: c.sub_total_price,
         stay_discount: c.discount_value.unwrap_or(Decimal::ZERO),
+        early_bird: c.early_bird.as_ref().map(|terms| StayQuoteEarlyBird {
+            percent: terms.percent,
+            amount: c.early_bird_discount,
+        }),
         promo: priced.promo.as_ref().map(|promo| StayQuotePromo {
             code: promo.terms.code.clone(),
             discount: promo.stay_discount + promo.cleaning_discount,
@@ -399,6 +505,8 @@ fn quote_response(priced: PricedStay) -> StayQuoteResponse {
             message: refusal.message(),
         }),
         cleaning_fee: c.cleaning_fee,
+        addons_subtotal: c.addons_subtotal,
+        addons: c.addons.clone(),
         tax_amount: c.tax_value.unwrap_or(Decimal::ZERO),
         platform_fee: c.platform_fee,
         damage_deposit: c.damage_deposit,
@@ -444,6 +552,8 @@ async fn quote_stay_for_listing(
             today: stay_today(),
             locked_rate: None,
             stay_override: None,
+            addons: &[],
+            early_bird: EarlyBirdRequest::Match,
         },
     )
     .await?;
@@ -577,6 +687,8 @@ pub(super) async fn signed_in_quote(
             today: stay_today(),
             locked_rate: None,
             stay_override: None,
+            addons: &body.addons,
+            early_bird: EarlyBirdRequest::Match,
         },
     )
     .await?;

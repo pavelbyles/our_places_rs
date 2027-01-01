@@ -23,6 +23,7 @@
 *.tfstate
 *.tfstate.backup
 *.tfvars
+!infra/envs/*.tfvars
 
 # Logs
 *.log

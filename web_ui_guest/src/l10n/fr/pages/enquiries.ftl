@@ -1,0 +1,17 @@
+enq_error_check_stay = Vérifiez les dates et le nombre de voyageurs.
+enq_messages = Messages
+enq_placeholder = Écrivez à votre hôte…
+enq_topic_message = J'aimerais organiser : { $topic }.
+enq_intro = { $listing }. Poser une question ne bloque aucune date et ne vous facture rien.
+enq_back_listing = ← Retour au logement
+enq_heading = Poser une question à l'hôte
+enq_check_in = Arrivée
+enq_check_out = Départ
+enq_guests = Voyageurs
+enq_question = Votre question
+enq_send = Envoyer la question
+enq_your_question = Votre question sur { $listing }
+enq_back_requests = ← Mes demandes
+enq_status_open = Ouverte
+enq_status_closed = Fermée
+enq_request_cta = Envoyer une demande de réservation

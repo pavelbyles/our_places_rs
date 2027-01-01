@@ -30,7 +30,7 @@ jobs:
         name: "Authenticate to Google Cloud"
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
-          credentials_json: "${{ secrets.GCP_CREDENTIALS }}"
+          credentials_json: ${{ secrets.GCP_CREDENTIALS_DEV }}
 
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
@@ -51,13 +51,17 @@ jobs:
           # Same sanitization logic as CI/CD
           SAFE_BRANCH_slug=$(echo "$REF_NAME" | tr '/' '-' | tr '_' '-' | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]//g' | cut -c 1-35 | sed 's/-$//')
           SAFE_SCHEMA_name=$(echo "$REF_NAME" | tr '/' '_' | tr '-' '_' | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_]//g')
-           if [[ $SAFE_SCHEMA_name =~ ^[0-9] ]]; then
+          if [[ $SAFE_SCHEMA_name =~ ^[0-9] ]]; then
             SAFE_SCHEMA_name="_$SAFE_SCHEMA_name"
           fi
+          SAFE_SCHEMA_name=$(echo "$SAFE_SCHEMA_name" | cut -c 1-63)
 
+          SAFE_BUCKET_slug=$("$GITHUB_WORKSPACE/scripts/gcs_bucket_suffix.sh" "$SAFE_BRANCH_slug")
           echo "SERVICE_SUFFIX=$SAFE_BRANCH_slug" >> $GITHUB_OUTPUT
+          echo "BUCKET_SUFFIX=$SAFE_BUCKET_slug" >> $GITHUB_OUTPUT
           echo "SCHEMA_NAME=$SAFE_SCHEMA_name" >> $GITHUB_OUTPUT
           echo "Target Suffix: $SAFE_BRANCH_slug"
+          echo "Target Bucket Suffix: $SAFE_BUCKET_slug"
           echo "Target Schema: $SAFE_SCHEMA_name"
 
       - name: Delete Cloud Run Services
@@ -85,18 +89,19 @@ jobs:
             gcloud run services delete "$SERVICE" --region "$REGION" --quiet || echo "Service $SERVICE not found or already deleted."
           done
 
-      - name: Delete Calendar Sync Job
+      - name: Delete Cloud Run Jobs
         env:
           SERVICE_SUFFIX: ${{ steps.target.outputs.SERVICE_SUFFIX }}
           REGION: ${{ env.REGION }}
         run: |
           gcloud run jobs delete "calendar-sync-$SERVICE_SUFFIX" --region "$REGION" --quiet || echo "Job calendar-sync-$SERVICE_SUFFIX not found or already deleted."
+          gcloud run jobs delete "db-migrate-$SERVICE_SUFFIX" --region "$REGION" --quiet || echo "Job db-migrate-$SERVICE_SUFFIX not found or already deleted."
 
       - name: Delete GCS Buckets
         env:
-          SERVICE_SUFFIX: ${{ steps.target.outputs.SERVICE_SUFFIX }}
+          BUCKET_SUFFIX: ${{ steps.target.outputs.BUCKET_SUFFIX }}
         run: |
-          SUFFIX="$SERVICE_SUFFIX"
+          SUFFIX="$BUCKET_SUFFIX"
 
           echo "Attempting to delete raw image bucket..."
           gcloud storage rm --recursive "gs://our-places-gcs-img-raw-$SUFFIX" || echo "Bucket not found."
@@ -119,25 +124,16 @@ jobs:
 
       - name: Delete Database Schema
         env:
-          DB_INSTANCE: ${{ env.PROJECT_ID }}:${{ env.REGION }}:our-places-db-dev
-          DB_USER: ${{ vars.DB_USER_DEV }}
-          DB_PASS: ${{ secrets.DB_PASSWORD_DEV }}
-          DB_NAME: ${{ vars.DB_NAME_DEV }}
           SCHEMA_NAME: ${{ steps.target.outputs.SCHEMA_NAME }}
+          REGION: ${{ env.REGION }}
         run: |
-          # Install pg_isready and psql
-          sudo apt-get update && sudo apt-get install -y postgresql-client
-
-          # Start Cloud SQL Proxy to connect to the DB
-          wget https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.14.0/cloud-sql-proxy.linux.amd64 -O cloud-sql-proxy
-          chmod +x cloud-sql-proxy
-          ./cloud-sql-proxy --port 5432 $DB_INSTANCE &
-          PID=$!
-          sleep 5
-
-          echo "Dropping schema $SCHEMA_NAME..."
-          export PGPASSWORD=$DB_PASS
-          # DROP SCHEMA ... CASCADE to remove all tables
-          psql -h "127.0.0.1" -U "$DB_USER" -d "$DB_NAME" -c "DROP SCHEMA IF EXISTS \"$SCHEMA_NAME\" CASCADE;"
-
-          kill $PID
+          if [[ -z "$SCHEMA_NAME" || "$SCHEMA_NAME" == "public" || "$SCHEMA_NAME" == "dev" || "$SCHEMA_NAME" == "main" ]]; then
+            echo "::error::Refusing to drop protected or empty schema: '$SCHEMA_NAME'"
+            exit 1
+          fi
+          echo "Dropping schema $SCHEMA_NAME via db-migrate-dev Cloud Run Job..."
+          gcloud run jobs execute "db-migrate-dev" \
+            --region "$REGION" \
+            --args=drop-schema \
+            --update-env-vars="EA__DATABASE__SCHEMA=$SCHEMA_NAME" \
+            --wait

@@ -236,6 +236,7 @@ pub async fn forgot_password_submit(
     } else {
         let payload = PasswordResetRequest {
             email: raw_email.clone(),
+            portal: Some(common::oauth::PortalTarget::Admin),
         };
         match get_api_client(cx).request_password_reset(&payload).await {
             Ok(()) => (String::new(), true, None),

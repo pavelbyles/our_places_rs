@@ -1,120 +1,177 @@
-# Implementation Plan: Admin Preview Listing (#128)
+# Implementation Plan: Standardize PostgreSQL Connection Config, Harden Credentials, and Tune Pool Lifecycle (#151)
 
-**Spec Reference:** [`docs/specs/spec-128-feat-admin-preview-listing.md`](../specs/spec-128-feat-admin-preview-listing.md)
-**Baseline Commit:** `4a1250ad`
-**Branch:** `feat/128-admin-preview-listing`
+**Spec Reference:** [`docs/specs/spec-151-standardize-postgres-connection-config-harden-credent.md`](../docs/specs/spec-151-standardize-postgres-connection-config-harden-credent.md) (LOCKED 2026-12-21, 9.0/10)
+**Intent Reference:** [`docs/intent/intent-151-standardize-postgres-connection-config-harden-credent.md`](../docs/intent/intent-151-standardize-postgres-connection-config-harden-credent.md)
+**Baseline Commit:** `091d9bd5`
+**Branch:** `feat/151-standardize-postgres-connection-config-harden-credent` (base: `dev`)
+
+---
 
 ## Cross-Cutting Rules (Apply to Every Task)
-- **Task Gates (`CONSTRAINTS.md`):** After each task run `cargo fmt --check`, `SQLX_OFFLINE=true cargo clippy -p <touched crates> --all-targets --all-features -- -D warnings`, and `SQLX_OFFLINE=true cargo clippy -p <touched crates> --all-features -- -D missing_docs`. Every new public struct, enum, variant, field, and function requires a `///` doc comment.
-- **Panic Hygiene:** Zero `.unwrap()` or `.expect()` in production crates (`app_api/`, `common/`, `db_core/`, `web_client/src`, `web_ui_*/src`).
+- **Local database**: PostgreSQL runs via `devenv` or local Postgres on `localhost:5432`. Database integration tests run in isolated schemas (`sqlx_db_tester::TestPg` or UUID-suffixed schemas with guaranteed `DROP SCHEMA ... CASCADE` teardown) and use runtime `sqlx::query(...)` in test setup so `SQLX_OFFLINE=true` stays clean.
+- **Task gates (`CONSTRAINTS.md` §2)**: After each task run:
+  - `cargo fmt --check`
+  - `SQLX_OFFLINE=true cargo check --workspace --all-features --tests`
+  - `SQLX_OFFLINE=true cargo clippy -p <touched crates> --all-targets --all-features -- -D warnings -D missing_docs`
+- **Zero panic & env hygiene**: Zero `.unwrap()` or `.expect()` anywhere in `app_api/`, `common/`, `db_core/`, `web_client/src`, `web_ui_common/src`, `web_ui_guest/src`, or `web_ui_admin/src` (including inline `#[cfg(test)]` modules — use `Result` test returns or `match`/`panic!`); zero raw `env::var("LITERAL")` (`RS-W1015`); zero new `#[allow(...)]`; 100% `///` doc comments on new public structs, enums, variants, fields, and functions (`RS-D1001`).
+- **TDD**: Write failing tests first (RED), implement minimal code (GREEN), verify targeted tests report `> 0 passed`, then commit atomically.
+- **Immutable migrations**: Never alter existing migrations in `db_core/migrations/`.
+
+---
+
+## Dependency DAG
+
+```text
+Phase A: Core Connection, Cloud Detection & Settings
+Task 1 (db_core::connection unified PgConnectOptions, redaction, validation & pools + run_migrations Result)
+    ├──► Task 2 (db_core/src/bin/db_migrate.rs + Dockerfile.db_migrate)
+    ├──► Task 3 (common::app_client::is_cloud_env — remove EA__DATABASE__CLOUD)
+    └──► Task 4 (api_core::settings DatabaseSettings simplification, Default.toml & actuator readiness tests)
+
+Phase B: Service & Job Cutover
+Task 1 + Task 4 ──► Task 5 (5 HTTP services + calendar_sync_job + 6 test fixture files)
+
+Phase C: Infrastructure, CI/CD & Local Dev
+Task 2 + Task 5 ──► Task 6 (Terraform: VPC /20 + PSA, Cloud SQL Private IP/SSL/ignore_changes, Secret Manager shells & IAM)
+Task 2 + Task 5 + Task 6 ──► Task 7 (CI/CD: cicd_full_stack.yml upstream migrate-db, Secret Manager, Direct VPC Egress, probes, 63-char truncation + cleanup_feature.yml)
+Task 2 + Task 5 ──► Task 8 (Local dev: docker-compose.yml, devenv.nix, 6 run_local.sh scripts & docs/ENVIRONMENT.md)
+```
+
+---
 
 ## Tasks
 
-- [x] **Task 1: Authenticated Draft Quote Endpoint (`booking_api`)**
-  - **Scope:** S
-  - **Description:** Reuse existing `pub(super) struct PublicQuoteQuery` (`stay_pricing.rs:411`). Add `preview_listing_quote` accepting `Claims` and `PublicQuoteQuery`: enforce `require_host_or_admin(pool.get_ref(), &claims, "preview listing quote").await?` (`apis/mod.rs:260`, `403` for `Staff` / `Guest`), load the listing via `db_listing::get_listing_by_id` without checking `is_active` (mapping `RowNotFound` and non-owning `Host` via `not_found(...)` in `apis/mod.rs:199`), and delegate to `check_guest_count` + `price_stay`. Register `GET /api/v1/bookings/listing/{id}/preview-quote` inside the `require_user`-wrapped `/api/v1/bookings` scope in `routes.rs` and add it to `ApiDoc`. Add integration/unit tests covering `Admin`, owning `Host`, non-owning `Host` (`404`), `Staff` (`403`), and `is_active = false`.
+- [x] **Task 1: Implement Unified `db_core::connection` Builder, Redaction, Pool Tuning & Fallible `run_migrations`**
+  - **Scope:** M
+  - **Description:** Refactor `db_core/src/connection.rs` to provide `DbConnectionError`, `DbConnectConfig` (with redacted `Debug`), `DbPoolConfig` (with strict `validate()`), `redact_database_url` (userinfo + `?password=` + parse-failure fallback), `validate_schema_name`, `ensure_droppable_schema`, `build_connect_options`, `create_connection_pool_lazy`, and `create_connection_pool_eager` (removing `std::thread::sleep` and `std::process::exit(1)`). Update `db_core::run_migrations` to return `Result<(), sqlx::migrate::MigrateError>` (removing `.expect()`). Keep temporary compatibility wrappers only if needed until Task 5, or update directly in Task 1/5 cleanly.
   - **Files Touched:**
-    - `app_api/booking_api/src/apis/stay_pricing.rs`
-    - `app_api/booking_api/src/apis/routes.rs`
+    - `db_core/src/connection.rs`
+    - `db_core/src/lib.rs`
   - **Acceptance Criteria:**
-    - [ ] `GET /api/v1/bookings/listing/{id}/preview-quote` returns `200` with `StayQuoteResponse` for `Admin` and owning `Host` on both active and inactive (`is_active = false`) listings.
-    - [ ] `Staff` and `Guest` receive `403 Forbidden`; non-owning `Host` and missing listing IDs receive `404 Not Found`.
-    - [ ] `public_listing_quote` continues rejecting `is_active = false` listings.
-  - **Verification Command:** `SQLX_OFFLINE=true cargo test -p booking_api && SQLX_OFFLINE=true cargo clippy -p booking_api --all-targets -- -D warnings`
+    - [ ] `DbPoolConfig::validate()` rejects `max_connections == 0`, any timeout `== 0`, and `max_lifetime_secs < idle_timeout_secs` (no `.max(1)` clamping).
+    - [ ] `build_connect_options` supports TCP URL, Unix socket `?host=/cloudsql/...`, and fallback TCP fields; non-empty `password` overrides verbatim; trimmed `schema` sets `options = [("search_path", schema)]`.
+    - [ ] `redact_database_url` redacts `userinfo` passwords, case-insensitive `?password=`/`&password=` query params, and returns `"[REDACTED_URL]"` on parse failure; `Debug` and `InvalidUrl` never leak passwords.
+    - [ ] `validate_schema_name` enforces `^[a-z_][a-z0-9_]{0,62}$`; `ensure_droppable_schema` rejects `public`, `information_schema`, and `pg_*`.
+    - [ ] `create_connection_pool_lazy` and `create_connection_pool_eager` configure `min_connections(0)`, `idle_timeout`, `max_lifetime`, and `acquire_timeout`.
+    - [ ] Unit tests (P0/P1) and DB integration tests (lazy connect + `SHOW search_path`, P1 pool cap timeout) pass.
+  - **Verification Command:** `cargo test -p db_core --lib connection && SQLX_OFFLINE=true cargo clippy -p db_core --all-targets --all-features -- -D warnings -D missing_docs`
   - **Dependencies:** None
 
-- [x] **Task 2: Preview Quote Client Method (`web_client`)**
-  - **Scope:** XS
-  - **Description:** Add `preview_listing_quote(listing_id: Uuid, check_in: NaiveDate, check_out: NaiveDate, guests: u32, jwt: &str)` to `web_client/src/client.rs` calling `GET /api/v1/bookings/listing/{listing_id}/preview-quote` with bearer auth (currency fixed to `listing.base_currency`) and preserving `ApiCallError` for `NoQuote::from_error`.
+- [x] **Task 2: Build `db_migrate` Binary (`migrate` + `drop-schema`) and `Dockerfile.db_migrate`**
+  - **Scope:** M
+  - **Description:** Add `tracing-subscriber` and `[[bin]] name = "db-migrate"` to `db_core/Cargo.toml`. Implement `db_core/src/bin/db_migrate.rs` with pure testable CLI/env parsing (`migrate`, `drop-schema`, `--help`), dedicated `PoolConnection`-pinned `pg_advisory_lock(hashtext('db_migrate:' || $1))`, `CREATE SCHEMA IF NOT EXISTS` (tolerating `23505`), explicit `search_path` (`public` when unset), `db_core::run_migrations`, `initialize_system_admin`, and guarded `DROP SCHEMA IF EXISTS ... CASCADE`. Add `Dockerfile.db_migrate` matching `Dockerfile.calendar_sync_job`.
   - **Files Touched:**
-    - `web_client/src/client.rs`
+    - `db_core/Cargo.toml`
+    - `db_core/src/bin/db_migrate.rs`
+    - `Dockerfile.db_migrate`
   - **Acceptance Criteria:**
-    - [ ] `preview_listing_quote` compiles cleanly with doc comments and propagates structured API errors.
-  - **Verification Command:** `cargo test -p web_client && cargo clippy -p web_client --all-targets -- -D warnings`
+    - [ ] `parse_args` and env loader are unit-tested for `migrate`, `drop-schema`, `--help`, missing/unknown subcommands, missing DB URL, missing schema on `drop-schema`, and reserved schemas (`public`, `information_schema`, `pg_*`).
+    - [ ] `migrate` holds `pg_advisory_lock` on a single dedicated `PoolConnection` across `CREATE SCHEMA`, `run_migrations`, and `initialize_system_admin`, then unlocks on that same connection.
+    - [ ] Integration test verifies `migrate` (including concurrent invocation / idempotency and missing `SYSTEM_ADMIN_PASSWORD` fail-fast) and `drop-schema` against UUID-isolated schemas.
+    - [ ] Zero `.unwrap()`/`.expect()`, zero raw `env::var("...")`, 100% `///` docs.
+  - **Verification Command:** `cargo test -p db_core --bin db-migrate && SQLX_OFFLINE=true cargo clippy -p db_core --all-targets --all-features -- -D warnings -D missing_docs`
   - **Dependencies:** Task 1
 
-- [x] **Task 3: Guest Preview Stylesheet & `AdminChrome::StandalonePreview` (`web_ui_common` + `web_ui_admin`)**
-  - **Scope:** S
-  - **Description:** Add `web_ui_admin/src/style/preview.css` importing `../../../web_ui_common/src/style/guest.css` so preview loads the guest palette (`--background: #EEF3F4`, `--border: #D3DEE2`, `--radius-*` tokens, `.page-grid`, `.page-columns`, `.page-flow`, `.full-bleed`, `.bleed-inner`, `body:has([data-mobile-book-bar])`) rather than `admin.css`'s neutral oklch colours. Add `AdminChrome` (`Standard` vs `StandalonePreview { stylesheet: Asset, include_newsreader: bool }`) to `shell_admin.rs` so `StandalonePreview` reuses `<!DOCTYPE html>`, `<head>`, `HTMX_CONFIG`, `INTER`, `HTMX_JS`, `UI_JS`, `theme_for_request`, `toast_region`, and `hx_request && !hx_boosted` partial unwrapping while omitting the admin sidebar/topbar and loading `NEWSREADER` plus the guest preview stylesheet.
+- [x] **Task 3: Replace `EA__DATABASE__CLOUD` Detection in `common` with Injectable `is_cloud_env`**
+  - **Scope:** XS
+  - **Description:** Extract `pub(crate) fn is_cloud_env(env: impl Fn(&str) -> Option<String>) -> bool` in `common/src/app_client/mod.rs` using `const K_SERVICE_ENV` and `const CLOUD_RUN_JOB_ENV` (removing `EA__DATABASE__CLOUD` and raw string literals), update `common/src/http_client.rs` doc comments, and add deterministic unit tests for all 4 env states.
   - **Files Touched:**
-    - `web_ui_admin/src/style/preview.css`
-    - `web_ui_common/src/shell_admin.rs`
+    - `common/src/app_client/mod.rs`
+    - `common/src/http_client.rs`
   - **Acceptance Criteria:**
-    - [ ] Preview stylesheet compiles with guest colours, radius tokens, and `.page-grid` / `.full-bleed` / `.page-columns` / `.bleed-inner` classes.
-    - [ ] `AdminChrome::StandalonePreview` renders a full-width document without admin sidebar/topbar and unwraps HTMX partials.
-  - **Verification Command:** `cargo test -p web_ui_common && cargo check -p web_ui_admin && cargo clippy -p web_ui_common -p web_ui_admin --all-targets -- -D warnings`
+    - [ ] `is_cloud_env` returns `true` for `K_SERVICE` or `CLOUD_RUN_JOB`, `false` when unset, and `false` when only `EA__DATABASE__CLOUD` is set.
+    - [ ] Zero raw `env::var("...")` literals in touched code.
+    - [ ] Unit tests in `common` and Web UI crate tests pass.
+  - **Verification Command:** `cargo test -p common && cargo test -p web_client -p web_ui_common -p web_ui_guest -p web_ui_admin --verbose`
   - **Dependencies:** None
 
-- [x] **Task 4: Configurable `CalendarProps` URL Prefix & Shared `NoQuote` / `breakdown` (`web_ui_common` + `web_ui_guest`)**
-  - **Scope:** S
-  - **Description:** Replace `listing_slug: String` with `pub calendar_url_prefix: String` in `CalendarProps` (`date_range_calendar.rs:149-150`) and update `calendar_url` (plus existing callers in `web_ui_guest/src/pages/listing_detail.rs` and unit tests). Move `breakdown(&StayQuoteResponse) -> PriceBreakdown` and `NoQuote` from `web_ui_guest/src/quote.rs` into the existing `web_ui_common/src/components/domain/price_breakdown.rs` (re-exporting in `web_ui_guest/src/quote.rs`). Note: do not use `NoQuote::from_error` for `price_per_night: None` (since `nightly_price` returns `DbError::ValidationError`, which falls through to `NoQuote::Failed`); handlers will skip the quote call and show `"Rate not set"` directly when `price_per_night` is `None`.
-  - **Files Touched:**
-    - `web_ui_common/src/components/date_range_calendar.rs`
-    - `web_ui_common/src/components/domain/price_breakdown.rs`
-    - `web_ui_guest/src/quote.rs`
-    - `web_ui_guest/src/pages/listing_detail.rs`
-  - **Acceptance Criteria:**
-    - [ ] `calendar_url` formats month links using `calendar_url_prefix` instead of hardcoding `/listings/{slug}/calendar`.
-    - [ ] `NoQuote` and `breakdown` live in `web_ui_common` with unit tests for stay-rule refusals.
-  - **Verification Command:** `cargo test -p web_ui_common -p web_ui_guest && cargo clippy -p web_ui_common -p web_ui_guest --all-targets -- -D warnings`
-  - **Dependencies:** None
-
-- [x] **Task 5a: Move Listing Section Helpers & Map Tests to `web_ui_common`**
-  - **Scope:** S
-  - **Description:** Extract the pure section rendering helpers (hero gallery, highlights ribbon, suites, amenities, house policies, guestbook, map, availability calendar, reviews, sticky section nav) and location-map unit tests from `web_ui_guest/src/pages/listing_detail.rs` into `web_ui_common/src/components/domain/listing_detail.rs` (exporting from `web_ui_common/src/components/domain/mod.rs`), parameterized by `CtaMode` (`Live { enquire_href }` vs `Preview`) for `#listing-enquire-cta`, concierge add-on enquiry buttons, **Ask us to arrange**, and `#plan-your-stay` enquiry CTA, plus safe draft fallbacks (0 photos, missing coordinates, empty suites/reviews, and `"Rate not set"` when `price_per_night` is `None`).
-  - **Files Touched:**
-    - `web_ui_common/src/components/domain/listing_detail.rs`
-    - `web_ui_common/src/components/domain/mod.rs`
-  - **Acceptance Criteria:**
-    - [ ] Section helpers and location-map tests compile and pass in `web_ui_common`.
-    - [ ] Draft fallbacks handle 0 photos, unmapped coordinates, `price_per_night: None` (`"Rate not set"`), and empty suites/reviews without panicking.
-  - **Verification Command:** `cargo test -p web_ui_common && cargo clippy -p web_ui_common --all-targets -- -D warnings`
-  - **Dependencies:** Task 3, Task 4
-
-- [x] **Task 5b: Move `quote_panel` to `web_ui_common` with Live/Preview CTA Switch**
-  - **Scope:** S
-  - **Description:** Move `quote_panel` (rendering `#quote`) and `booking_cta` into `web_ui_common/src/components/domain/listing_detail.rs` parameterized by `quote_url`, `CtaMode` (`Live { checkout_href, enquire_href }` vs `Preview`), and `rate_unset: bool` (`"Rate not set"` when `price_per_night` is `None`). In `CtaMode::Preview`, render `#listing-book-cta` (**Reserve** / **Request to book**) and `#listing-enquire-cta` as `<button type="button" disabled aria-disabled="true">` with `data-testid="preview-disabled-notice"`.
-  - **Files Touched:**
-    - `web_ui_common/src/components/domain/listing_detail.rs`
-  - **Acceptance Criteria:**
-    - [ ] `#quote` renders live price breakdowns or `"Rate not set"` cleanly.
-    - [ ] `CtaMode::Preview` renders `#listing-book-cta` and all enquiry CTAs as disabled `<button>` elements.
-  - **Verification Command:** `cargo test -p web_ui_common && cargo clippy -p web_ui_common --all-targets -- -D warnings`
-  - **Dependencies:** Task 5a
-
-- [x] **Task 5c: Point `web_ui_guest` at Shared `listing_detail` & Verify Unchanged Guest HTML**
-  - **Scope:** S
-  - **Description:** Update `web_ui_guest/src/pages/listing_detail.rs` to delegate section and `#quote` rendering to `web_ui_common::components::domain::listing_detail` using `CtaMode::Live`, while retaining `Metadata`, `json_ld`, canonical URLs, context loading (`display_currency`, `map_config`, `tokio::join!` reviews), and `is_active` gating in `web_ui_guest`. Confirm guest listing tests pass with unchanged HTML structure and IDs (`#quote`, `#listing-book-cta`, `#listing-enquire-cta`).
-  - **Files Touched:**
-    - `web_ui_guest/src/pages/listing_detail.rs`
-  - **Acceptance Criteria:**
-    - [ ] `web_ui_guest` listing detail pages render identically using `CtaMode::Live` with SEO `Metadata` and `json_ld` intact.
-    - [ ] All `web_ui_guest` tests (including `listing_detail_seo_tests`) pass.
-  - **Verification Command:** `cargo test -p web_ui_guest && cargo clippy -p web_ui_guest --all-targets -- -D warnings`
-  - **Dependencies:** Task 5b
-
-- [x] **Task 6: Admin Preview Route, Fragments, Layout Bypass, & Entry Links (`web_ui_admin`)**
+- [x] **Task 4: Simplify `api_core::settings::DatabaseSettings`, Update `Default.toml` Files & Add Readiness Probe Tests**
   - **Scope:** M
-  - **Description:** Extract `managed_listing_details` in `web_ui_admin/src/pages/listings/mod.rs` (have `managed_listing` delegate to it). Create `web_ui_admin/src/pages/listings/preview.rs` with `GET /admin/listings/{id}/preview`, `GET /admin/listings/{id}/preview/quote`, and `GET /admin/listings/{id}/preview/calendar` gated by `host_or_admin` + ownership check (`403` for `Staff`, `404` for non-owners). Obtain the bearer JWT via `service_token(cx, &user)` (matching `listings/calendar.rs:83`) for `preview_listing_quote`, and skip calling `preview_listing_quote` (rendering `"Rate not set"` in `#quote`) when `listing.price_per_night.is_none()`. Render the in-flow `"Back to Admin"` bar (`data-testid="preview-back-bar"` linking to `/admin/listings/{id}`), fixed top-right `"Preview · Active|Draft"` pill (`data-testid="preview-pill"`), and shared `listing_detail` with `CtaMode::Preview`. Update `web_ui_admin/src/layout.rs` to detect normalized `/admin/listings/{id}/preview` and `/preview/{quote,calendar}` paths via `topcoat::router::uri(cx)`, skip `nav_user(cx)`, and pass `AdminChrome::StandalonePreview` with the guest preview stylesheet. Add same-tab `"Preview"` links on `/admin/listings`, `/admin/listings/{id}`, and `/admin/listings/{id}/edit`.
+  - **Description:** Refactor `DatabaseSettings` in `app_api/api_core/src/settings.rs` to remove `cloud` and `instance_name`, make `password: Option<String>`, add `schema: Option<String>` and pool config fields (`max_connections`, `idle_timeout_secs`, `max_lifetime_secs`, `acquire_timeout_secs`), implement `Default` and redacted `fmt::Debug`, and add `connect_options()`, `pool_config()`, and `safe_target_summary()`. Remove `cloud`, `instance_name`, and `password` from all 6 `app_api/*/config/Default.toml` files. Add offline-capable `/health/readiness` `503` lazy-pool test in `app_api/api_core/src/actuator/actuator_test.rs`.
   - **Files Touched:**
-    - `web_ui_admin/src/pages/listings/preview.rs`
-    - `web_ui_admin/src/pages/listings/mod.rs`
-    - `web_ui_admin/src/pages/listings/edit.rs`
-    - `web_ui_admin/src/layout.rs`
+    - `app_api/api_core/src/settings.rs`
+    - `app_api/api_core/src/actuator/actuator_test.rs`
+    - `app_api/booking_api/config/Default.toml`
+    - `app_api/listing_api/config/Default.toml`
+    - `app_api/user_api/config/Default.toml`
+    - `app_api/image_worker/config/Default.toml`
+    - `app_api/email_worker/config/Default.toml`
+    - `app_api/calendar_sync_job/config/Default.toml`
   - **Acceptance Criteria:**
-    - [ ] `/admin/listings/{id}/preview` renders active and draft listings in standalone full-width guest-styled layout with `"Back to Admin"` and `"Preview · Active|Draft"` pill, without admin sidebar/topbar.
-    - [ ] `/preview/quote` and `/preview/calendar` return bare HTMX fragments and update `#quote` and `#booking-dates` cleanly (showing `"Rate not set"` when `price_per_night` is `None`).
-    - [ ] `"Preview"` links appear only on `/admin/listings`, `/admin/listings/{id}`, and `/admin/listings/{id}/edit`.
-  - **Verification Command:** `cargo test -p web_ui_admin && cargo clippy -p web_ui_admin --all-targets -- -D warnings && cargo clippy -p web_ui_admin --all-features -- -D missing_docs`
-  - **Dependencies:** Task 2, Task 5c
+    - [ ] Unit tests cover `DatabaseSettings` deserialization via `HashMap` env source (`DATABASE_URL`, `PASSWORD`, `SCHEMA`, `MAX_CONNECTIONS`), rejection of `0`/negative/non-numeric `MAX_CONNECTIONS`, `safe_target_summary()` redaction across all 3 input shapes, and deserialization of all 6 `Default.toml` files.
+    - [ ] `/health/readiness` returns `503` within `<2s` for a lazy pool pointed at a closed ephemeral loopback port (`acquire_timeout_secs = 1`).
+  - **Verification Command:** `cargo test -p api_core && SQLX_OFFLINE=true cargo clippy -p api_core --all-targets --all-features -- -D warnings -D missing_docs`
+  - **Dependencies:** Task 1
 
-- [x] **Task 7: Playwright E2E Coverage & Full Workspace Gate**
-  - **Scope:** S
-  - **Description:** Add Playwright E2E tests in `playwright/e2e/admin-portal/listings-admin.spec.ts` verifying `"Preview"` links on `/admin/listings`, `/admin/listings/{id}`, and `/admin/listings/{id}/edit`; standalone full-width guest-styled layout (`preview-back-bar`, `preview-pill`) for both active and draft listings; live date selection, calendar navigation, and quote calculation updating `#quote` (plus `"Rate not set"` when `price_per_night` is `None`); disabled `<button>` controls (`#listing-book-cta`, `#listing-enquire-cta`, `preview-disabled-notice`); and `Staff` `403` denial. Run full workspace formatting, clippy, and test gates.
+- [x] **Task 5: Migrate All 5 HTTP Services, `calendar_sync_job`, and All 6 Affected Test Fixture Files**
+  - **Scope:** M
+  - **Description:** Update `booking_api`, `listing_api`, `user_api`, `image_worker`, and `email_worker` `main.rs` to use `config.database.connect_options()` + `create_connection_pool_lazy` with proper error propagation (flushing `shutdown_telemetry().await`), remove startup `run_migrations` from all 5 services, remove `initialize_system_admin` + `SYSTEM_ADMIN_PASSWORD` from `user_api`, and replace cleartext `connection_string()` logging in `image_worker` and `email_worker` with `safe_target_summary()`. Update `calendar_sync_job` (`main.rs`, `run.rs`, `run_tests.rs`) to pass `PgConnectOptions` into `create_connection_pool_eager` with `concurrency + 2`. Update all 6 existing test files (`user_api/src/apis/tests.rs`, `listing_api/src/apis_test.rs`, `booking_api/src/apis/tests.rs`, `rate_tests.rs`, `authz_tests.rs`, `calendar_sync_job/src/run_tests.rs`) and remove deprecated `connection.rs` wrappers if any remain.
   - **Files Touched:**
-    - `playwright/e2e/admin-portal/listings-admin.spec.ts`
+    - `app_api/booking_api/src/main.rs`
+    - `app_api/listing_api/src/main.rs`
+    - `app_api/user_api/src/main.rs`
+    - `app_api/image_worker/src/main.rs`
+    - `app_api/email_worker/src/main.rs`
+    - `app_api/calendar_sync_job/src/main.rs`
+    - `app_api/calendar_sync_job/src/run.rs`
+    - `app_api/calendar_sync_job/src/run_tests.rs`
+    - `app_api/user_api/src/apis/tests.rs`
+    - `app_api/listing_api/src/apis_test.rs`
+    - `app_api/booking_api/src/apis/tests.rs`
+    - `app_api/booking_api/src/apis/rate_tests.rs`
+    - `app_api/booking_api/src/apis/authz_tests.rs`
   - **Acceptance Criteria:**
-    - [ ] All new Playwright admin preview tests pass.
-    - [ ] `cargo fmt --check`, `cargo clippy --workspace`, and `cargo test --workspace` pass with zero warnings.
-  - **Verification Command:** `cargo fmt --check && SQLX_OFFLINE=true cargo clippy --workspace --all-targets -- -D warnings && npx playwright test playwright/e2e/admin-portal/listings-admin.spec.ts`
-  - **Dependencies:** Task 6
+    - [ ] Zero calls to `connection_string()` or startup `run_migrations` remain in any HTTP service.
+    - [ ] `calendar_sync_job` unit test verifies `max_connections = u32::from(concurrency.max(1)) + 2`.
+    - [ ] Full workspace compiles and all backend tests pass.
+  - **Verification Command:** `SQLX_OFFLINE=true cargo check --workspace --all-features --tests && cargo test --verbose --workspace --exclude web_client --exclude web_ui_common --exclude web_ui_guest --exclude web_ui_admin`
+  - **Dependencies:** Task 1, Task 4
+
+- [x] **Task 6: Provision Terraform VPC (`/20` + PSA), Cloud SQL Private IP/SSL/`ignore_changes`, Secret Manager Shells & IAM**
+  - **Scope:** M
+  - **Description:** Repair `infra/modules/network/main.tf` (custom VPC, `/20` subnet `10.0.0.0/20`, `VPC_PEERING` `/16` at `10.10.0.0`, `google_service_networking_connection`, outputs). Update `infra/modules/db/main.tf` (`ip_configuration` with `db_ipv4_enabled` default `false`, `private_network`, `ssl_mode = "ENCRYPTED_ONLY"`, optional `db_max_connections` flag, `lifecycle { ignore_changes }` on `root_password` and `password`, `db-password-${var.env_prefix}` and `system-admin-password-${var.env_prefix}` secret shells + outputs). Update `infra/modules/accounts/main.tf` (`sa-db-migrate-${var.env_prefix}`, `data "google_service_account"` for the 6 existing runtime SAs, secret-scoped `roles/secretmanager.secretAccessor` bindings). Wire modules in `infra/main.tf` and `infra/variables.tf`.
+  - **Files Touched:**
+    - `infra/main.tf`
+    - `infra/variables.tf`
+    - `infra/modules/network/main.tf`
+    - `infra/modules/db/main.tf`
+    - `infra/modules/accounts/main.tf`
+  - **Acceptance Criteria:**
+    - [ ] `terraform fmt -check -recursive infra/` passes.
+    - [ ] `terraform init -backend=false && terraform validate` on `infra/` passes cleanly.
+    - [ ] `system-admin-password-${var.env_prefix}` accessor IAM is granted exclusively to `sa-db-migrate-${var.env_prefix}`.
+  - **Verification Command:** `terraform fmt -check -recursive infra/ && (cd infra && terraform init -backend=false && terraform validate)`
+  - **Dependencies:** Task 2, Task 5
+
+- [x] **Task 7: Harden CI/CD Workflows (`cicd_full_stack.yml` & `cleanup_feature.yml`)**
+  - **Scope:** M
+  - **Description:** Update `.github/workflows/cicd_full_stack.yml` to: truncate `SAFE_SCHEMA_name` via `cut -c 1-63` after leading `_` in every Sanitize step; add upstream `migrate-db` job (union `if:` covering APIs and workers) building `Dockerfile.db_migrate`, deploying `db-migrate-<suffix>` with Direct VPC Egress + Secret Manager (`db-password-<env>` + `system-admin-password-<env>`), and executing `migrate`; add `migrate-db` to `needs:` for `deploy-api`, `deploy-image-worker`, and `deploy-email-worker`; remove `cloud-sql-proxy` + `sqlx-cli` from `deploy-api`; update all 5 HTTP services (`--remove-env-vars=...` + `--set-secrets` + Direct VPC Egress + `EA__DATABASE__MAX_CONNECTIONS` `3`/`2`) with OIDC `/health/readiness` smoke checks on APIs and beta HTTP startup probes (`timeoutSeconds=3`) on workers; update `calendar_sync_job` (`--set-env-vars` without `--remove-env-vars` + `--set-secrets` + Direct VPC Egress). Update `.github/workflows/cleanup_feature.yml` to truncate `SAFE_SCHEMA_name` to 63 chars, execute `db-migrate-dev --args=drop-schema`, and delete `db-migrate-<suffix>` with `|| echo`.
+  - **Files Touched:**
+    - `.github/workflows/cicd_full_stack.yml`
+    - `.github/workflows/cleanup_feature.yml`
+  - **Acceptance Criteria:**
+    - [ ] Zero occurrences of `EA__DATABASE__CLOUD`, `EA__DATABASE__INSTANCE_NAME`, `cloud-sql-proxy`, or plain `EA__DATABASE__PASSWORD=` remain in `.github/workflows/`.
+    - [ ] Valid YAML syntax across both workflow files.
+    - [ ] No `--remove-env-vars` paired with `--set-env-vars` on `gcloud run jobs deploy`.
+  - **Verification Command:** `python3 -c "import yaml; yaml.safe_load(open('.github/workflows/cicd_full_stack.yml')); yaml.safe_load(open('.github/workflows/cleanup_feature.yml'))" && ! rg -n 'EA__DATABASE__CLOUD|EA__DATABASE__INSTANCE_NAME|cloud-sql-proxy|EA__DATABASE__PASSWORD=' .github/workflows/`
+  - **Dependencies:** Task 2, Task 5, Task 6
+
+- [x] **Task 8: Update Local Dev (`docker-compose.yml`, `devenv.nix`, `run_local.sh`) and `docs/ENVIRONMENT.md`**
+  - **Scope:** M
+  - **Description:** Update `docker-compose.yml` to add a `db_migrate` init service (`condition: service_completed_successfully`) and remove `EA__DATABASE__CLOUD`. Update `devenv.nix` (`apis`, `apis-start`, `fullstack`) to run `db-migrate migrate`. Update all 6 `app_api/*/run_local.sh` scripts for the standardized `EA__DATABASE__*` config (including local password since `Default.toml` omits `password`). Update `docs/ENVIRONMENT.md` with the standardized DB variables, `db_migrate` job, Direct VPC Egress, Cloud SQL tier `max_connections` sizing, two-phase Private IP rollout + Step B Private IP check, Terraform `ignore_changes`/import guidance, and Secret Manager rotation runbook (`printf '%s'`).
+  - **Files Touched:**
+    - `docker-compose.yml`
+    - `devenv.nix`
+    - `app_api/booking_api/run_local.sh`
+    - `app_api/listing_api/run_local.sh`
+    - `app_api/user_api/run_local.sh`
+    - `app_api/image_worker/run_local.sh`
+    - `app_api/email_worker/run_local.sh`
+    - `app_api/calendar_sync_job/run_local.sh`
+    - `docs/ENVIRONMENT.md`
+  - **Acceptance Criteria:**
+    - [ ] Zero occurrences of `EA__DATABASE__CLOUD` in `docker-compose.yml` or `run_local.sh`.
+    - [ ] `bash -n` passes on all 6 `run_local.sh` scripts and `docker-compose.yml` is valid YAML.
+    - [ ] `docs/ENVIRONMENT.md` documents `EA__DATABASE__DATABASE_URL`, `EA__DATABASE__PASSWORD`, `EA__DATABASE__SCHEMA`, `EA__DATABASE__MAX_CONNECTIONS`, `db_migrate`, `printf '%s'` Secret Manager rotation, `terraform import`, and two-phase Private IP rollout.
+  - **Verification Command:** `bash -n app_api/*/run_local.sh && python3 -c "import yaml; yaml.safe_load(open('docker-compose.yml'))" && ! rg -n 'EA__DATABASE__CLOUD' docker-compose.yml app_api/*/run_local.sh`
+  - **Dependencies:** Task 2, Task 5
