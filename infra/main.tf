@@ -7,9 +7,17 @@ terraform {
   }
 }
 
+locals {
+  common_labels = {
+    environment = var.env_prefix == "prod" ? "prod" : "non-prod"
+    tier        = var.env_prefix
+  }
+}
+
 provider "google" {
-  project = var.base_project_id
-  region  = var.region
+  project        = var.base_project_id
+  region         = var.region
+  default_labels = local.common_labels
 }
 
 module "network" {
@@ -22,6 +30,7 @@ module "db" {
   source                 = "./modules/db"
   env_prefix             = var.env_prefix
   region                 = var.region
+  labels                 = local.common_labels
   db_instance_name       = var.db_instance_name
   db_name                = var.db_name
   db_app_user            = var.db_app_user

@@ -18,6 +18,7 @@ resource "google_sql_database_instance" "ourplaces_db_instance" {
     disk_size                   = var.db_disk_size
     disk_autoresize             = var.db_disk_autoresize
     deletion_protection_enabled = var.db_deletion_protection
+    user_labels                 = var.labels
 
     backup_configuration {
       enabled                        = var.db_backup_enabled
@@ -63,6 +64,7 @@ resource "google_sql_user" "users" {
 # (never stored in Terraform state or Git).
 resource "google_secret_manager_secret" "db_password" {
   secret_id = "db-password-${var.env_prefix}"
+  labels    = var.labels
 
   replication {
     auto {}
@@ -71,6 +73,7 @@ resource "google_secret_manager_secret" "db_password" {
 
 resource "google_secret_manager_secret" "system_admin_password" {
   secret_id = "system-admin-password-${var.env_prefix}"
+  labels    = var.labels
 
   replication {
     auto {}
