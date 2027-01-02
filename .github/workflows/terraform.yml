@@ -201,12 +201,12 @@ jobs:
           terraform apply -input=false -auto-approve -var-file="envs/dev.tfvars"
 
   # =========================================================
-  # APPLY PROD (gated by GitHub 'prod' Environment approval)
+  # APPLY PROD (gated by GitHub 'Production' Environment approval)
   # =========================================================
   apply-prod:
     name: Terraform Apply (prod)
     needs: [plan]
-    environment: prod
+    environment: Production
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
       || (github.event_name == 'workflow_dispatch' && inputs.environment == 'prod' && inputs.action == 'apply')

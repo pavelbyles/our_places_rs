@@ -1,59 +1,29 @@
-variable "env_prefix" {
-  type = string
-}
-
-variable "region" {
-  type = string
-}
-
-variable "project_name" {
-  type = string
-}
-
-variable "private_network" {
-  type        = string
-  description = "VPC network ID for Cloud SQL Private IP"
-}
-
-variable "service_networking_connection_id" {
-  type        = string
-  description = "Private Services Access peering connection ID (ensures peering exists before DB Private IP)"
-}
-
-variable "db_ipv4_enabled" {
-  type        = bool
-  default     = false
-  description = "Whether Cloud SQL exposes a public IPv4 address. Set true only during Step A/B Private IP cutover, then false."
-}
-
-variable "db_max_connections" {
-  type        = string
-  default     = null
-  description = "Optional explicit PostgreSQL max_connections database flag override"
-}
-
 resource "google_sql_database" "ourplaces_db" {
-  name     = "${var.project_name}-db-${var.env_prefix}"
+  name     = var.db_name
   instance = google_sql_database_instance.ourplaces_db_instance.name
 }
 
 resource "google_sql_database_instance" "ourplaces_db_instance" {
-  name             = "${var.project_name}-${var.env_prefix}"
-  database_version = "POSTGRES_17"
-  region           = var.region
-  root_password    = var.db_password
+  name                = var.db_instance_name
+  database_version    = var.db_version
+  region              = var.region
+  root_password       = var.db_password
+  deletion_protection = var.db_deletion_protection
 
   settings {
-    tier              = var.db_tier
-    edition           = var.db_edition
-    availability_type = var.db_availability_type
-    disk_type         = var.db_disk_type
-    disk_size         = var.db_disk_size
-    disk_autoresize   = var.db_disk_autoresize
+    tier                        = var.db_tier
+    edition                     = var.db_edition
+    availability_type           = var.db_availability_type
+    disk_type                   = var.db_disk_type
+    disk_size                   = var.db_disk_size
+    disk_autoresize             = var.db_disk_autoresize
+    deletion_protection_enabled = var.db_deletion_protection
 
     backup_configuration {
-      start_time = var.db_backup_time
-      location   = var.db_backup_location
+      enabled                        = var.db_backup_enabled
+      start_time                     = var.db_backup_time
+      location                       = var.db_backup_location
+      point_in_time_recovery_enabled = var.db_pitr_enabled
     }
 
     ip_configuration {
@@ -63,25 +33,24 @@ resource "google_sql_database_instance" "ourplaces_db_instance" {
     }
 
     dynamic "database_flags" {
-      for_each = var.db_max_connections != null ? [var.db_max_connections] : []
+      for_each = var.db_flags
       content {
-        name  = "max_connections"
+        name  = database_flags.key
         value = database_flags.value
       }
     }
   }
 
   lifecycle {
-    ignore_changes = [root_password]
-    precondition {
-      condition     = length(var.service_networking_connection_id) > 0
-      error_message = "Private Services Access peering must be established before enabling Cloud SQL Private IP."
-    }
+    ignore_changes = [
+      root_password,
+      settings[0].ip_configuration[0].authorized_networks,
+    ]
   }
 }
 
 resource "google_sql_user" "users" {
-  name     = "api_usr"
+  name     = var.db_app_user
   instance = google_sql_database_instance.ourplaces_db_instance.name
   password = var.db_app_api_password
 

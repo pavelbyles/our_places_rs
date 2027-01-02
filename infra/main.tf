@@ -19,24 +19,29 @@ module "network" {
 }
 
 module "db" {
-  source                           = "./modules/db"
-  env_prefix                       = var.env_prefix
-  region                           = var.region
-  project_name                     = var.project_name
-  db_edition                       = var.db_edition
-  db_tier                          = var.db_tier
-  db_availability_type             = var.db_availability_type
-  db_disk_type                     = var.db_disk_type
-  db_disk_size                     = var.db_disk_size
-  db_backup_time                   = var.db_backup_time
-  db_backup_location               = var.db_backup_location
-  db_disk_autoresize               = var.db_disk_autoresize
-  db_password                      = var.db_password
-  db_app_api_password              = var.db_app_api_password
-  private_network                  = module.network.network_id
-  service_networking_connection_id = module.network.service_networking_connection_id
-  db_ipv4_enabled                  = var.db_ipv4_enabled
-  db_max_connections               = var.db_max_connections
+  source                 = "./modules/db"
+  env_prefix             = var.env_prefix
+  region                 = var.region
+  db_instance_name       = var.db_instance_name
+  db_name                = var.db_name
+  db_app_user            = var.db_app_user
+  db_version             = var.db_version
+  db_edition             = var.db_edition
+  db_tier                = var.db_tier
+  db_availability_type   = var.db_availability_type
+  db_disk_type           = var.db_disk_type
+  db_disk_size           = var.db_disk_size
+  db_disk_autoresize     = var.db_disk_autoresize
+  db_deletion_protection = var.db_deletion_protection
+  db_backup_enabled      = var.db_backup_enabled
+  db_backup_time         = var.db_backup_time
+  db_backup_location     = var.db_backup_location
+  db_pitr_enabled        = var.db_pitr_enabled
+  db_password            = var.db_password
+  db_app_api_password    = var.db_app_api_password
+  private_network        = var.db_private_network_name != null ? "projects/${var.base_project_id}/global/networks/${var.db_private_network_name}" : null
+  db_ipv4_enabled        = var.db_ipv4_enabled
+  db_flags               = var.db_flags
 }
 
 module "accounts" {
