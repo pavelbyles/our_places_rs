@@ -435,7 +435,10 @@ async fn test_update_booking_confirmed_issues_payment_receipt() {
     assert_eq!(doc.jmd_total_amount, dec!(172400.00)); // 1077.50 * 160
     assert_eq!(doc.recipient_company_name.as_deref(), Some("Global Corp"));
     assert_eq!(doc.recipient_trn.as_deref(), Some("999-888-777"));
-    assert_eq!(doc.document_number, format!("REC-2026-{}", code));
+    assert_eq!(
+        doc.document_number,
+        format!("REC-{}-{}", doc.issue_date.format("%Y"), code)
+    );
 
     // Transition from Confirmed to Cancelled
     let cancel_update = UpdatedBooking {
@@ -456,7 +459,10 @@ async fn test_update_booking_confirmed_issues_payment_receipt() {
         .iter()
         .find(|d| d.document_type == crate::models::TaxDocumentType::RefundReceipt)
         .expect("Refund receipt document not found");
-    assert_eq!(ref_doc.document_number, format!("REF-2026-{}", code));
+    assert_eq!(
+        ref_doc.document_number,
+        format!("REF-{}-{}", ref_doc.issue_date.format("%Y"), code)
+    );
     assert!(ref_doc.refund_pct.is_some());
     assert!(ref_doc.retained_amount.is_some());
     assert_eq!(
@@ -664,7 +670,7 @@ async fn test_update_booking_date_change_and_revised_receipt() {
     assert_eq!(initial_docs[0].revision, 1);
     assert_eq!(
         initial_docs[0].document_number,
-        format!("REC-2026-{}", code)
+        format!("REC-{}-{}", initial_docs[0].issue_date.format("%Y"), code)
     );
     assert_eq!(
         initial_docs[0].status,
@@ -711,7 +717,10 @@ async fn test_update_booking_date_change_and_revised_receipt() {
 
     let r2 = docs.iter().find(|d| d.revision == 2).unwrap();
     assert_eq!(r2.status, crate::models::TaxDocumentStatus::Issued);
-    assert_eq!(r2.document_number, format!("REC-2026-{}-R2", code));
+    assert_eq!(
+        r2.document_number,
+        format!("REC-{}-{}-R2", r2.issue_date.format("%Y"), code)
+    );
     assert_eq!(r2.amount_previously_paid, Some(dec!(1077.50)));
     assert_eq!(r2.balance_due, Some(dec!(460.00))); // 1537.50 - 1077.50
     assert_eq!(r2.supersedes_id, Some(r1.id));
