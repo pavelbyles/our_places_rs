@@ -3,6 +3,8 @@ name: Full Stack CI/CD
 env:
   ENV_SUFFIX: ${{ github.ref == 'refs/heads/main' && 'PROD' || 'DEV' }}
   ENV_PREFIX: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
+  COST_ENV: ${{ github.ref == 'refs/heads/main' && 'prod' || 'non-prod' }}
+  COST_TIER: ${{ github.ref == 'refs/heads/main' && 'prod' || (github.ref == 'refs/heads/dev' && 'dev' || 'preview') }}
   PROJECT_ID: ${{ secrets.GCP_PROJECT }}
   GAR_REPO: ${{ vars.GAR_REPO}}
   REGION: us-central1
@@ -404,7 +406,9 @@ jobs:
           else
             echo "Raw bucket already exists."
           fi
-            
+          gcloud storage buckets update "$RAW_BUCKET" \
+            --update-labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}"
+
           PUBLIC_BUCKET="gs://${{ env.GCS_PUBLIC_BUCKET_PREFIX }}-$SUFFIX"
           echo "Checking if public bucket $PUBLIC_BUCKET exists..."
           if ! gcloud storage buckets describe $PUBLIC_BUCKET >/dev/null 2>&1; then
@@ -417,6 +421,8 @@ jobs:
           else
             echo "Public bucket already exists."
           fi
+          gcloud storage buckets update "$PUBLIC_BUCKET" \
+            --update-labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}"
 
           echo "Making public image bucket accessible to allUsers..."
           gcloud storage buckets update gs://${{ env.GCS_PUBLIC_BUCKET_PREFIX }}-$SUFFIX \
@@ -485,6 +491,8 @@ jobs:
           else
             echo "Map tiles bucket already exists."
           fi
+          gcloud storage buckets update "$TILES_BUCKET" \
+            --update-labels="environment=${{ env.COST_ENV }},tier=${TILES_ENV}"
 
           echo "Making map tiles bucket readable by allUsers..."
           gcloud storage buckets update "$TILES_BUCKET" --no-public-access-prevention
@@ -528,9 +536,12 @@ jobs:
           echo "Checking if topic $TOPIC_NAME exists..."
           if ! gcloud pubsub topics describe $TOPIC_NAME >/dev/null 2>&1; then
             echo "Creating PubSub topic $TOPIC_NAME..."
-            gcloud pubsub topics create $TOPIC_NAME
+            gcloud pubsub topics create $TOPIC_NAME \
+              --labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}"
           else
             echo "Topic already exists."
+            gcloud pubsub topics update $TOPIC_NAME \
+              --update-labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}"
           fi
 
       - name: Grant Pub/Sub Subscription Permission to SA
@@ -668,6 +679,7 @@ jobs:
             --vpc-egress private-ranges-only \
             --set-env-vars "$ENV_ARG" \
             --set-secrets "EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest,SYSTEM_ADMIN_PASSWORD=system-admin-password-${{ env.ENV_PREFIX }}:latest" \
+            --labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}" \
             --task-timeout=300s --max-retries=0 --memory=512Mi --cpu=1 --quiet
           gcloud run jobs execute "db-migrate-$SUFFIX" \
             --region "${{ env.REGION }}" \
@@ -755,7 +767,7 @@ jobs:
             EA__DATABASE__MAX_CONNECTIONS=2
             GCS_RAW_BUCKET=${{ env.GCS_BUCKET_RAW_PREFIX }}-${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
             GCS_PUBLIC_BUCKET=${{ env.GCS_PUBLIC_BUCKET_PREFIX }}-${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_IMAGE_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --concurrency=2 --memory=1Gi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --startup-probe=httpGet.path=/health/readiness,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=3 --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_IMAGE_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --concurrency=2 --memory=1Gi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --startup-probe=httpGet.path=/health/readiness,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=3 --quiet"
 
       - name: Grant Pub/Sub Service Account Invoker Permission
         run: |
@@ -779,13 +791,15 @@ jobs:
             gcloud pubsub subscriptions update our-places-image-worker-sub-$SUFFIX \
               --push-endpoint=$WORKER_URL/api/v1/internal/image/process_image \
               --push-auth-service-account=${{ env.SA_IMAGE_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com \
-              --ack-deadline=120
+              --ack-deadline=120 \
+              --update-labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}"
           else
             gcloud pubsub subscriptions create our-places-image-worker-sub-$SUFFIX \
               --topic=our-places-image-uploads-raw-$SUFFIX \
               --push-endpoint=$WORKER_URL/api/v1/internal/image/process_image \
               --push-auth-service-account=${{ env.SA_IMAGE_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com \
-              --ack-deadline=120
+              --ack-deadline=120 \
+              --labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}"
           fi
 
   # =========================================================
@@ -851,9 +865,12 @@ jobs:
 
           if ! gcloud pubsub topics describe $TOPIC_NAME >/dev/null 2>&1; then
             echo "Creating PubSub topic $TOPIC_NAME..."
-            gcloud pubsub topics create $TOPIC_NAME
+            gcloud pubsub topics create $TOPIC_NAME \
+              --labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}"
           else
             echo "PubSub topic $TOPIC_NAME already exists."
+            gcloud pubsub topics update $TOPIC_NAME \
+              --update-labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}"
           fi
 
           echo "Granting pubsub.subscriber role to $SA_EMAIL on topic $TOPIC_NAME..."
@@ -908,7 +925,7 @@ jobs:
             SMTP_PASS=${{ env.SMTP_PASS }}
             SMTP_FROM=${{ env.SMTP_FROM }}
             USE_MOCK_EMAIL_PROVIDER=false
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_EMAIL_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --startup-probe=httpGet.path=/health/readiness,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=3 --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_EMAIL_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --startup-probe=httpGet.path=/health/readiness,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=3 --quiet"
 
       - name: Grant Pub/Sub Service Account Invoker Permission
         run: |
@@ -932,13 +949,15 @@ jobs:
             gcloud pubsub subscriptions update our-places-email-worker-sub-$SUFFIX \
               --push-endpoint=$WORKER_URL/pubsub/email-events \
               --push-auth-service-account=${{ env.SA_EMAIL_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com \
-              --ack-deadline=60
+              --ack-deadline=60 \
+              --update-labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}"
           else
             gcloud pubsub subscriptions create our-places-email-worker-sub-$SUFFIX \
               --topic=our-places-email-notifications-$SUFFIX \
               --push-endpoint=$WORKER_URL/pubsub/email-events \
               --push-auth-service-account=${{ env.SA_EMAIL_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com \
-              --ack-deadline=60
+              --ack-deadline=60 \
+              --labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}"
           fi
 
   # =========================================================
@@ -1047,7 +1066,7 @@ jobs:
           TOPIC_NAME="our-places-email-notifications-$SUFFIX"
           if ! gcloud pubsub topics describe "$TOPIC_NAME" >/dev/null 2>&1; then
             echo "Creating PubSub topic $TOPIC_NAME..."
-            gcloud pubsub topics create "$TOPIC_NAME" || true
+            gcloud pubsub topics create "$TOPIC_NAME" --labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}" || true
           fi
           gcloud pubsub topics add-iam-policy-binding "$TOPIC_NAME" \
             --member="serviceAccount:${{ env.SA_BOOKING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com" \
@@ -1092,7 +1111,7 @@ jobs:
             TAJ_SUPPLIER_ADDRESS=${{ env.TAJ_SUPPLIER_ADDRESS_ESCAPED }}
             CRON_SECRET=${{ env.CRON_SECRET }}
             JWT_SECRET=${{ env.JWT_SECRET }}
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_BOOKING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_BOOKING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --quiet"
 
       - name: Verify Booking API Readiness
         env:
@@ -1249,7 +1268,7 @@ jobs:
           TOPIC_NAME="our-places-email-notifications-$SUFFIX"
           if ! gcloud pubsub topics describe "$TOPIC_NAME" >/dev/null 2>&1; then
             echo "Creating PubSub topic $TOPIC_NAME..."
-            gcloud pubsub topics create "$TOPIC_NAME" || true
+            gcloud pubsub topics create "$TOPIC_NAME" --labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}" || true
           fi
           gcloud pubsub topics add-iam-policy-binding "$TOPIC_NAME" \
             --member="serviceAccount:${{ env.SA_LISTING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com" \
@@ -1293,7 +1312,7 @@ jobs:
             EMAIL_PUBSUB_TOPIC_ID=our-places-email-notifications-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
             GCP_PROJECT_ID=${{ env.PROJECT_ID }}
             EA__CALENDAR_SYNC__ALLOW_PRIVATE_HOSTS=false
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_LISTING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_LISTING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --quiet"
 
       - name: Verify Listing API Readiness
         env:
@@ -1391,7 +1410,7 @@ jobs:
           TOPIC_NAME="our-places-email-notifications-$SUFFIX"
           if ! gcloud pubsub topics describe "$TOPIC_NAME" >/dev/null 2>&1; then
             echo "Creating PubSub topic $TOPIC_NAME..."
-            gcloud pubsub topics create "$TOPIC_NAME" || true
+            gcloud pubsub topics create "$TOPIC_NAME" --labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}" || true
           fi
           gcloud pubsub topics add-iam-policy-binding "$TOPIC_NAME" \
             --member="serviceAccount:${{ env.SA_CALENDAR_JOB }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com" \
@@ -1446,6 +1465,7 @@ jobs:
             --vpc-egress private-ranges-only \
             --set-env-vars "$ENV_ARG" \
             --set-secrets "EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest" \
+            --labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}" \
             --task-timeout=600s --max-retries=0 --memory=512Mi --cpu=1 --quiet
 
       # Cloud Scheduler free tier: sweeps (dev and main) plus calendar sync (main) = 3.
@@ -1577,7 +1597,7 @@ jobs:
           TOPIC_NAME="our-places-email-notifications-$SUFFIX"
           if ! gcloud pubsub topics describe "$TOPIC_NAME" >/dev/null 2>&1; then
             echo "Creating PubSub topic $TOPIC_NAME..."
-            gcloud pubsub topics create "$TOPIC_NAME" || true
+            gcloud pubsub topics create "$TOPIC_NAME" --labels="environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}" || true
           fi
           gcloud pubsub topics add-iam-policy-binding "$TOPIC_NAME" \
             --member="serviceAccount:${{ env.SA_USER_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com" \
@@ -1619,7 +1639,7 @@ jobs:
             JWT_SECRET=${{ env.JWT_SECRET }}
             GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
             GOOGLE_CLIENT_SECRET=${{ env.GOOGLE_CLIENT_SECRET }}
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_USER_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD,SYSTEM_ADMIN_PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_USER_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD,SYSTEM_ADMIN_PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --quiet"
 
       - name: Verify User API Readiness
         env:
@@ -1828,7 +1848,7 @@ jobs:
             GUEST_PORTAL_URL=${{ steps.public_url.outputs.url }}
             SEO_INDEXABLE=${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}
             GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
-          flags: "--allow-unauthenticated --service-account ${{ env.SA_WEB_APP }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --max-instances=4 --memory=512Mi --quiet"
+          flags: "--allow-unauthenticated --service-account ${{ env.SA_WEB_APP }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --max-instances=4 --memory=512Mi --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --quiet"
 
       # Long branch names exceed the 63-character DNS label, so Cloud Run
       # issues no deterministic URL; then point GUEST_PORTAL_URL at the URL
@@ -2031,7 +2051,7 @@ jobs:
             USER_API_AUDIENCE=${{ needs.deploy-user-api.outputs.user_url }}
             MAP_TILES_BASE_URL=${{ steps.map_tiles.outputs.url }}
             GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
-          flags: "--allow-unauthenticated --service-account ${{ env.SA_WEB_APP }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --max-instances=4 --memory=512Mi --quiet"
+          flags: "--allow-unauthenticated --service-account ${{ env.SA_WEB_APP }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --max-instances=4 --memory=512Mi --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --quiet"
 
       # The admin portal uploads listing photos from the browser straight to
       # the raw bucket with signed URLs, so the bucket must allow its origin.

@@ -106,3 +106,9 @@ variable "db_flags" {
   default     = {}
   description = "PostgreSQL database flags (e.g., cloudsql.iam_authentication, max_connections)"
 }
+
+variable "labels" {
+  type        = map(string)
+  default     = {}
+  description = "GCP resource labels applied for cost attribution (e.g., environment, tier)"
+}
