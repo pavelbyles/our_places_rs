@@ -767,7 +767,8 @@ jobs:
             EA__DATABASE__MAX_CONNECTIONS=2
             GCS_RAW_BUCKET=${{ env.GCS_BUCKET_RAW_PREFIX }}-${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
             GCS_PUBLIC_BUCKET=${{ env.GCS_PUBLIC_BUCKET_PREFIX }}-${{ steps.branch_name.outputs.BUCKET_SUFFIX }}
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_IMAGE_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --concurrency=2 --memory=1Gi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --startup-probe=httpGet.path=/health/readiness,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=3 --quiet"
+          labels: environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_IMAGE_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --concurrency=2 --memory=1Gi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --startup-probe=httpGet.path=/health/readiness,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=3 --quiet"
 
       - name: Grant Pub/Sub Service Account Invoker Permission
         run: |
@@ -925,7 +926,8 @@ jobs:
             SMTP_PASS=${{ env.SMTP_PASS }}
             SMTP_FROM=${{ env.SMTP_FROM }}
             USE_MOCK_EMAIL_PROVIDER=false
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_EMAIL_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --startup-probe=httpGet.path=/health/readiness,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=3 --quiet"
+          labels: environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_EMAIL_WORKER }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=internal --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --startup-probe=httpGet.path=/health/readiness,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=3 --quiet"
 
       - name: Grant Pub/Sub Service Account Invoker Permission
         run: |
@@ -1111,7 +1113,8 @@ jobs:
             TAJ_SUPPLIER_ADDRESS=${{ env.TAJ_SUPPLIER_ADDRESS_ESCAPED }}
             CRON_SECRET=${{ env.CRON_SECRET }}
             JWT_SECRET=${{ env.JWT_SECRET }}
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_BOOKING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --quiet"
+          labels: environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_BOOKING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
 
       - name: Verify Booking API Readiness
         env:
@@ -1312,7 +1315,8 @@ jobs:
             EMAIL_PUBSUB_TOPIC_ID=our-places-email-notifications-${{ steps.branch_name.outputs.SERVICE_SUFFIX }}
             GCP_PROJECT_ID=${{ env.PROJECT_ID }}
             EA__CALENDAR_SYNC__ALLOW_PRIVATE_HOSTS=false
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_LISTING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --quiet"
+          labels: environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_LISTING_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
 
       - name: Verify Listing API Readiness
         env:
@@ -1639,7 +1643,8 @@ jobs:
             JWT_SECRET=${{ env.JWT_SECRET }}
             GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
             GOOGLE_CLIENT_SECRET=${{ env.GOOGLE_CLIENT_SECRET }}
-          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_USER_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD,SYSTEM_ADMIN_PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --quiet"
+          labels: environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}
+          flags: "--no-allow-unauthenticated --service-account ${{ env.SA_USER_API }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --min-instances=0 --max-instances=4 --memory=512Mi --add-cloudsql-instances=${{ env.PROJECT_ID }}:${{ env.REGION }}:${{ env.DB_INSTANCE_NAME }} --network=vpc-${{ env.ENV_PREFIX }} --subnet=${{ env.ENV_PREFIX }}-subnet-a --vpc-egress=private-ranges-only --remove-env-vars=EA__DATABASE__CLOUD,EA__DATABASE__INSTANCE_NAME,EA__DATABASE__USERNAME,EA__DATABASE__DATABASE_NAME,EA__DATABASE__PASSWORD,SYSTEM_ADMIN_PASSWORD --set-secrets=EA__DATABASE__PASSWORD=db-password-${{ env.ENV_PREFIX }}:latest --quiet"
 
       - name: Verify User API Readiness
         env:
@@ -1848,7 +1853,8 @@ jobs:
             GUEST_PORTAL_URL=${{ steps.public_url.outputs.url }}
             SEO_INDEXABLE=${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}
             GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
-          flags: "--allow-unauthenticated --service-account ${{ env.SA_WEB_APP }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --max-instances=4 --memory=512Mi --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --quiet"
+          labels: environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}
+          flags: "--allow-unauthenticated --service-account ${{ env.SA_WEB_APP }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --max-instances=4 --memory=512Mi --quiet"
 
       # Long branch names exceed the 63-character DNS label, so Cloud Run
       # issues no deterministic URL; then point GUEST_PORTAL_URL at the URL
@@ -2051,7 +2057,8 @@ jobs:
             USER_API_AUDIENCE=${{ needs.deploy-user-api.outputs.user_url }}
             MAP_TILES_BASE_URL=${{ steps.map_tiles.outputs.url }}
             GOOGLE_CLIENT_ID=${{ env.GOOGLE_CLIENT_ID }}
-          flags: "--allow-unauthenticated --service-account ${{ env.SA_WEB_APP }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --max-instances=4 --memory=512Mi --labels=environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }} --quiet"
+          labels: environment=${{ env.COST_ENV }},tier=${{ env.COST_TIER }}
+          flags: "--allow-unauthenticated --service-account ${{ env.SA_WEB_APP }}@${{ env.PROJECT_ID }}.iam.gserviceaccount.com --ingress=all --max-instances=4 --memory=512Mi --quiet"
 
       # The admin portal uploads listing photos from the browser straight to
       # the raw bucket with signed URLs, so the bucket must allow its origin.
