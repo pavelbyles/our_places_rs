@@ -1612,7 +1612,10 @@ async fn test_complete_stays_cron() {
         .find(|d| d.document_type == db_core::models::TaxDocumentType::TaxInvoice)
         .expect("Tax invoice must be issued on completion");
     assert_eq!(invoice.status, db_core::models::TaxDocumentStatus::Issued);
-    assert_eq!(invoice.document_number, format!("INV-2026-{}", code));
+    assert_eq!(
+        invoice.document_number,
+        format!("INV-{}-{}", invoice.issue_date.format("%Y"), code)
+    );
     // Security deposit strictly excluded from invoice total:
     assert_eq!(invoice.damage_deposit, Decimal::ZERO);
     // Total = 800 (subtotal) + 50 (cleaning) + 127.50 (tax) + 40 (platform) = 1017.50
