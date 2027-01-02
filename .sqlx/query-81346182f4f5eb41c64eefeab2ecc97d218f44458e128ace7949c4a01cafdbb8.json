@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM user_identities\n        WHERE user_id = $1\n          AND provider = $2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "81346182f4f5eb41c64eefeab2ecc97d218f44458e128ace7949c4a01cafdbb8"
+}

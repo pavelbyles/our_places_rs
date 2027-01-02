@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO currency_exchange_rates (base_currency, target_currency, rate, effective_at)\n             VALUES ('USD', 'JMD', 160.000000, NOW())\n             ON CONFLICT (base_currency, target_currency, effective_at) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "e314aeb27330926094a9636352497c9e7499060d4893fdc444a956e8e577f965"
+}

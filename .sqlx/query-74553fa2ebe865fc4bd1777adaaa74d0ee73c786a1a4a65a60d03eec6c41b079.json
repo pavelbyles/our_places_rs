@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id\n        FROM listing_image\n        WHERE listing_id = $1 AND parent_id IS NULL AND status = 'Processed'\n        ORDER BY display_order ASC, created_at ASC\n        FOR UPDATE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "74553fa2ebe865fc4bd1777adaaa74d0ee73c786a1a4a65a60d03eec6c41b079"
+}

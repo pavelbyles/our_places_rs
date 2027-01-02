@@ -20,32 +20,35 @@ async fn setup_test_db() -> TestPg {
 }
 
 #[tokio::test]
-async fn test_render_email_body_templates() {
-    let otp_payload = serde_json::json!({ "code": "123456" });
-    let otp_html = render_email_body("user_verification_otp", &otp_payload);
-    assert!(otp_html.contains("123456"));
-    assert!(otp_html.contains("Welcome to Our Places!"));
-
-    let reset_payload = serde_json::json!({ "token": "rst_999" });
-    let reset_html = render_email_body("password_reset_otp", &reset_payload);
-    assert!(reset_html.contains("rst_999"));
-
-    let booking_payload = serde_json::json!({
-        "confirmation_code": "CONF123",
-        "dates": "Oct 1 - Oct 5",
-        "total_price": "$1,200.00"
+async fn test_render_booking_confirmation_guest_itemized_gct_and_receipt_link() {
+    let payload = serde_json::json!({
+        "confirmation_code": "BK-100",
+        "listing_name": "Seaside Sanctuary Villa",
+        "guest_name": "John Doe",
+        "date_from": "2026-11-01",
+        "date_to": "2026-11-06",
+        "total_price": "1725.00",
+        "currency": "USD",
+        "accommodation_net": "1000.00",
+        "cleaning_fee": "150.00",
+        "tax_rate": "0.1500",
+        "tax_amount": "172.50",
+        "platform_fee": "102.50",
+        "damage_deposit": "300.00",
+        "receipt_url": "http://localhost:8080/bookings/00000000-0000-0000-0000-000000000001/documents/REC-2026-BK-100"
     });
-    let booking_html = render_email_body("booking_confirmation", &booking_payload);
-    assert!(booking_html.contains("CONF123"));
-    assert!(booking_html.contains("$1,200.00"));
-
-    let message_payload = serde_json::json!({
-        "sender_name": "Alice",
-        "message_text": "What is the check-in time?"
-    });
-    let message_html = render_email_body("guest_host_message_notification", &message_payload);
-    assert!(message_html.contains("Alice"));
-    assert!(message_html.contains("What is the check-in time?"));
+    let html = render_email_body("booking_confirmation_guest", &payload);
+    assert!(html.contains("BK-100"));
+    assert!(html.contains("Seaside Sanctuary Villa"));
+    assert!(html.contains("USD $1,000.00"));
+    assert!(html.contains("USD $150.00"));
+    assert!(html.contains("15%"));
+    assert!(html.contains("USD $172.50"));
+    assert!(html.contains("USD $102.50"));
+    assert!(html.contains("USD $300.00"));
+    assert!(html.contains("USD $1,725.00"));
+    assert!(html.contains("http://localhost:8080/bookings/00000000-0000-0000-0000-000000000001/documents/REC-2026-BK-100"));
+    assert!(html.contains("View Payment Receipt"));
 }
 
 #[tokio::test]
@@ -216,6 +219,7 @@ async fn test_pubsub_endpoint_authentication_and_dispatch() {
     let push_payload = PubSubPushEnvelope {
         message: PubSubMessage {
             data: b64_data,
+            attributes: Default::default(),
             _message_id: Some("msg-123".into()),
             _publish_time: None,
         },
@@ -244,4 +248,248 @@ async fn test_pubsub_endpoint_authentication_and_dispatch() {
         .expect("Query failed")
         .expect("Not found");
     assert_eq!(updated.status, DbEmailStatus::Sent);
+}
+
+#[tokio::test]
+async fn promo_line_shows_on_guest_emails_with_a_code() {
+    let payload = serde_json::json!({
+        "confirmation_code": "CONF123",
+        "currency": "USD",
+        "total_price": "1275.50",
+        "accommodation_net": "810.00",
+        "cleaning_fee": "90.00",
+        "promo_code": "SUMMER",
+        "promo_discount": "100.00",
+    });
+    let html = render_email_body("booking_confirmation_guest", &payload);
+    assert!(html.contains("Includes promo discount (SUMMER)"), "{html}");
+    assert!(html.contains("-USD $100.00"), "{html}");
+    assert!(!html.contains("{{promo_line}}"), "{html}");
+
+    let hold = serde_json::json!({
+        "confirmation_code": "CONF123",
+        "dates": "2030-06-01 to 2030-06-08",
+        "total_price": "1275.50 USD",
+        "currency": "USD",
+        "promo_code": "SUMMER",
+        "promo_discount": "100.00",
+    });
+    let html = render_email_body("booking_confirmation", &hold);
+    assert!(
+        html.contains("Includes promo discount (SUMMER): -USD $100.00"),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn promo_line_leaves_nothing_behind_without_a_code_including_queued_emails() {
+    // Emails queued before this release have no promo fields at all.
+    let queued = serde_json::json!({
+        "confirmation_code": "CONF123",
+        "currency": "USD",
+        "total_price": "1395.00",
+    });
+    for template in ["booking_confirmation_guest", "booking_confirmation"] {
+        let html = render_email_body(template, &queued);
+        assert!(!html.contains("promo"), "{template}: {html}");
+        assert!(!html.contains("{{promo_line}}"), "{template}: {html}");
+    }
+}
+
+#[tokio::test]
+async fn host_payout_shows_the_ledger_figure_and_promo() {
+    let payload = serde_json::json!({
+        "confirmation_code": "CONF123",
+        "currency": "JMD",
+        "total_payout": "129600.00",
+        "promo_code": "SUMMER",
+        "promo_discount": "16000.00",
+    });
+    for (template, label) in [
+        ("booking_confirmation_host", "Host Payout"),
+        ("booking_updated_host", "Adjusted Host Payout"),
+    ] {
+        let html = render_email_body(template, &payload);
+        assert!(
+            html.contains(&format!("<strong>{label}:</strong> JMD $129,600.00")),
+            "{template}: {html}"
+        );
+        assert!(
+            html.contains("Includes promo discount (SUMMER): -JMD $16,000.00"),
+            "{template}: {html}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn host_payout_shows_no_blank_amount_without_a_figure() {
+    let payload = serde_json::json!({
+        "confirmation_code": "CONF123",
+        "currency": "USD",
+        "total_payout": null,
+        "payout_impact": null,
+    });
+    for template in [
+        "booking_confirmation_host",
+        "booking_updated_host",
+        "booking_cancelled_host",
+    ] {
+        let html = render_email_body(template, &payload);
+        assert!(!html.contains("Payout"), "{template}: {html}");
+        assert!(!html.contains("{{"), "{template}: {html}");
+    }
+}
+
+#[tokio::test]
+async fn host_payout_on_a_cancellation_shows_the_retained_figure() {
+    let payload = serde_json::json!({
+        "confirmation_code": "CONF123",
+        "currency": "USD",
+        "payout_impact": "180.00",
+    });
+    let html = render_email_body("booking_cancelled_host", &payload);
+    assert!(
+        html.contains("<strong>Net Payout Impact:</strong> USD $180.00"),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn turnover_and_staff_templates_render_escape_html_and_strip_bad_urls() {
+    let invite_html = render_email_body(
+        "staff_invite",
+        &serde_json::json!({
+            "first_name": "<b>Maya</b>",
+            "host_name": "Devon <script>alert(1)</script>",
+            "listing_names": ["Villa Coral", "Beach <img src=x onerror=alert(2)>"],
+            "setup_url": "https://admin.example/reset-password?token=abc123",
+            "expires_hours": 72
+        }),
+    );
+    assert!(
+        invite_html.contains("&lt;b&gt;Maya&lt;/b&gt;"),
+        "{invite_html}"
+    );
+    assert!(invite_html.contains("Devon &lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(invite_html.contains("Villa Coral"));
+    assert!(invite_html.contains("https://admin.example/reset-password?token=abc123"));
+    assert!(!invite_html.contains("<script>"));
+    assert!(!invite_html.contains("<img"));
+    assert!(!invite_html.contains("{{"));
+
+    let reset_bad_url = render_email_body(
+        "password_reset_link",
+        &serde_json::json!({
+            "first_name": "Maya",
+            "reset_url": "javascript:alert(1)",
+            "expires_minutes": 30
+        }),
+    );
+    assert!(!reset_bad_url.contains("javascript:"), "{reset_bad_url}");
+    assert!(!reset_bad_url.contains("{{"));
+
+    let assigned_html = render_email_body(
+        "staff_listing_assigned",
+        &serde_json::json!({
+            "first_name": "Maya",
+            "host_name": "Devon",
+            "listing_names": ["Villa Palms"],
+            "dispatch_url": "http://localhost:3012/admin/turnovers"
+        }),
+    );
+    assert!(assigned_html.contains("Villa Palms"), "{assigned_html}");
+    assert!(assigned_html.contains("http://localhost:3012/admin/turnovers"));
+    assert!(!assigned_html.contains("{{"));
+
+    let comment_html = render_email_body(
+        "turnover_comment_notification",
+        &serde_json::json!({
+            "listing_name": "Villa Sunset",
+            "checkout_date": "2030-11-18",
+            "author_name": "<script>xss</script>",
+            "author_role": "staff",
+            "comment_body": "AC leak\n<img>need HVAC",
+            "turnover_url": "data:text/html,<script>bad</script>"
+        }),
+    );
+    assert!(comment_html.contains("Villa Sunset"), "{comment_html}");
+    assert!(comment_html.contains("2030-11-18"));
+    assert!(comment_html.contains("&lt;script&gt;xss&lt;/script&gt;"));
+    assert!(comment_html.contains("AC leak<br>&lt;img&gt;need HVAC"));
+    assert!(!comment_html.contains("data:text/html"));
+    assert!(!comment_html.contains("{{"));
+
+    let created_html = render_email_body(
+        "turnover_created",
+        &serde_json::json!({
+            "listing_name": "Villa Sunset",
+            "checkout_date": "2030-11-18",
+            "source_label": "Manual / Maintenance",
+            "title": "Deep clean & <script>alert(1)</script>",
+            "turnover_url": "https://admin.example/admin/turnovers/018f3a5e-6b9c-7000-8000-000000000001"
+        }),
+    );
+    assert!(created_html.contains("Villa Sunset"), "{created_html}");
+    assert!(created_html.contains("2030-11-18"));
+    assert!(created_html.contains("Manual / Maintenance"));
+    assert!(created_html.contains("Deep clean &amp; &lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(created_html.contains("https://admin.example/admin/turnovers/"));
+    assert!(!created_html.contains("<script>"));
+    assert!(!created_html.contains("{{"));
+
+    let created_no_title_bad_url = render_email_body(
+        "turnover_created",
+        &serde_json::json!({
+            "listing_name": "Villa Palms",
+            "checkout_date": "2030-11-19",
+            "source_label": "Confirmed Booking",
+            "title": null,
+            "turnover_url": "javascript:alert(1)"
+        }),
+    );
+    assert!(created_no_title_bad_url.contains("Confirmed Booking"));
+    assert!(!created_no_title_bad_url.contains("Task:"));
+    assert!(!created_no_title_bad_url.contains("javascript:"));
+    assert!(!created_no_title_bad_url.contains("{{"));
+}
+
+/// The booking emails that state the early bird, by template id (#146).
+const EARLY_BIRD_TEMPLATES: [&str; 5] = [
+    "booking_confirmation_guest",
+    "booking_confirmation_host",
+    "booking_updated_guest",
+    "booking_updated_host",
+    "booking_cancelled_guest",
+];
+
+#[tokio::test]
+async fn booking_emails_show_the_early_bird_line_only_with_a_discount() {
+    let with = serde_json::json!({
+        "confirmation_code": "EB1234",
+        "currency": "USD",
+        "total_price": "1287.00",
+        "total_payout": "1100.00",
+        "early_bird_percent": "10",
+        "early_bird_discount": "90.00",
+    });
+    let without = serde_json::json!({
+        "confirmation_code": "EB1234",
+        "currency": "USD",
+        "total_price": "1395.00",
+        "total_payout": "1200.00",
+    });
+    for template in EARLY_BIRD_TEMPLATES {
+        let html = render_email_body(template, &with);
+        assert!(
+            html.contains("Includes early-bird discount (10%)"),
+            "{template}: {html}"
+        );
+        assert!(html.contains("-USD $90.00"), "{template}: {html}");
+        assert!(!html.contains("{{early_bird_line}}"), "{template}");
+
+        // Also a payload queued before early birds existed.
+        let html = render_email_body(template, &without);
+        assert!(!html.contains("early-bird"), "{template}: {html}");
+        assert!(!html.contains("{{early_bird_line}}"), "{template}");
+    }
 }

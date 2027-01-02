@@ -74,6 +74,45 @@
 
 - **Monadic Error Mapping**: Use `.map_err(MyError::from)` or `thiserror` `#[from]` for seamless monadic error propagation across layer boundaries.
 
+### Function Signatures & Borrowed Types (Avoid `&String` / `&Vec`)
+
+- **Take Slices over Borrowed Containers**: Prefer `&str` over `&String`, and `&[T]` over `&Vec<T>`. Accepting `&String` or `&Vec<T>` restricts callers to heap-allocated types and forces unnecessary allocations.
+  - _Bad_:
+    ```rust
+    fn greet(name: &String) { println!("Hello, {name}"); }
+    fn sum(items: &Vec<i32>) -> i32 { items.iter().sum() }
+    ```
+  - _Good_:
+    ```rust
+    fn greet(name: &str) { println!("Hello, {name}"); }
+    fn sum(items: &[i32]) -> i32 { items.iter().sum() }
+    ```
+- **Deref Coercion**: Types like `String`, `Vec<T>`, `PathBuf`, and `OsString` coerce via `Deref` to `&str`, `&[T]`, `&Path`, and `&OsStr`.
+- **Flexible Generic Parameters**: For struct setters and builders, accept `impl Into<String>` or `impl AsRef<str>` to minimize caller allocation friction:
+  ```rust
+  pub fn with_name(mut self, name: impl Into<String>) -> Self {
+      self.name = name.into();
+      self
+  }
+  ```
+- **Clippy Detection**: Rely on `clippy::ptr_arg` (`warn` / `deny`) to automatically catch `&String`, `&Vec`, and `&PathBuf` argument anti-patterns.
+
+### Static Analysis & DeepSource Idioms
+
+- **Empty `String` Initializers (`RS-W1079`)**: Use `String::default()` instead of `String::new()` in all non-`const` code (`description: String::default()`).
+- **Shallow Cyclomatic Complexity (`RS-R1000`)**: Keep `match` blocks, status mappers, and service orchestrators ≤ 12 branches by extracting cohesive domain helpers instead of monolithic handlers.
+- **Range Wildcard Destructuring (`RS-W1213`)**: Prefer `let (id, host, ..) = row;` over repeated trailing `_` placeholders (`let (id, host, _, _, _) = row;`).
+- **Boolean Assertions (`RS-W1024`)**: Replace `assert_eq!(flag, true|false)` with `assert!(flag)` / `assert!(!flag)`, or `assert_eq!(val.as_bool(), Some(true|false))` for `serde_json::Value`.
+- **Combined `Option` Mapping + Fallback (`RS-W1072`)**: Collapse `.map(f).unwrap_or(g)` into `.map_or(g, f)` and `.map(f).unwrap_or_else(g)` into `.map_or_else(g, f)`.
+  - _Bad_: `opt.map(|s| s.trim()).unwrap_or("")` / `opt.map(|a| a.name.clone()).unwrap_or_else(|| "None".to_string())`
+  - _Good_: `opt.map_or("", |s| s.trim())` / `opt.map_or_else(|| "None".to_string(), |a| a.name.clone())`
+- **No `match` on `bool` (`RS-C1011`)**: Use `if`/`else` rather than matching on `true`/`false`.
+  - _Bad_: `match is_admin(&user) { true => Ok(user), false => Err(forbidden) }`
+  - _Good_: `if is_admin(&user) { Ok(user) } else { Err(forbidden) }`
+- **Bounded Clamping (`RS-W1069`)**: Use `.clamp(min, max)` instead of chained `.max(min).min(max)`, guarding `max <= min` when runtime upper bounds may fall below `min`.
+  - _Bad_: `delta.max(Decimal::ZERO).min(cap)`
+  - _Good_: `if cap <= Decimal::ZERO { Decimal::ZERO } else { delta.clamp(Decimal::ZERO, cap) }`
+
 ## Project Strictness
 
 - **Async/Await**: Use `tokio` as the default runtime.

@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO listing_early_bird_rule\n            (listing_id, kind, percent, lead_days, book_by, window_start, window_end)\n        VALUES ($1, $2, $3, $4, $5, $6, $7)\n        RETURNING id, listing_id, kind, percent, lead_days, book_by, window_start, window_end,\n            is_active, created_at, updated_at\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "listing_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "percent",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 4,
+        "name": "lead_days",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "book_by",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 6,
+        "name": "window_start",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 7,
+        "name": "window_end",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 8,
+        "name": "is_active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Numeric",
+        "Int4",
+        "Date",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b4ad744cb3fb5f0ebd12d4ac494ace03b490bd6bd31b184da9a05604713e61ed"
+}

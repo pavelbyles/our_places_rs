@@ -1,0 +1,132 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            id,\n            booking_id,\n            listing_addon_id,\n            catalogue_id,\n            name,\n            pricing_unit AS \"pricing_unit: AddonPricingUnit\",\n            unit_price_listing,\n            unit_price_payment,\n            quantity,\n            nights,\n            guests,\n            service_date,\n            guest_note,\n            is_taxable,\n            line_subtotal,\n            line_tax,\n            created_at\n        FROM booking_addon\n        WHERE booking_id = $1\n        ORDER BY created_at ASC, id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "booking_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "listing_addon_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "catalogue_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "pricing_unit: AddonPricingUnit",
+        "type_info": {
+          "Custom": {
+            "name": "addon_pricing_unit",
+            "kind": {
+              "Enum": [
+                "per_stay",
+                "per_night",
+                "per_person",
+                "per_person_per_night",
+                "per_trip",
+                "quote_on_request"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "unit_price_listing",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 7,
+        "name": "unit_price_payment",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 8,
+        "name": "quantity",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "nights",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "guests",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "service_date",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 12,
+        "name": "guest_note",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "is_taxable",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 14,
+        "name": "line_subtotal",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 15,
+        "name": "line_tax",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 16,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "cfc1abc13d1c87bbe01f52d313efc66980d32683f1f224024fa5bbe14e812728"
+}

@@ -12,6 +12,8 @@ import re
 import subprocess
 import sys
 
+GCS_RESTRICTED_RE = re.compile(r"g[o0]{2,}g(?:[l1][e3]?)?", re.IGNORECASE)
+
 
 def run_cmd(cmd, cwd=None, check=True):
     """Execute shell command and return stdout."""
@@ -37,6 +39,30 @@ def get_issue_title(issue_num):
         return None
 
 
+def clean_title_tags(title):
+    """Strip commit tags, issue numbers, and brackets from title."""
+    text = title.strip()
+    # Strip [#123] or #123: or #123 -
+    text = re.sub(r"^(?:#\d+|\[#?\d+\])\s*[:\-]?\s*", "", text, flags=re.IGNORECASE)
+    # Strip [tag]
+    text = re.sub(r"^\[[a-zA-Z0-9_\-]+\]\s*", "", text)
+    # Strip conventional commit tags like feat:, feat(scope):, feat/123:, feat -
+    text = re.sub(
+        r"^(?:feat|fix|chore|docs|style|refactor|perf|test|build|ci|task|bug)(?:\([^)]*\))?(?:/\d+)?\s*[:\-]\s*",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text.strip()
+
+
+def sanitize_gcs_restricted(text):
+    """Replace GCS-restricted 'google'/'goog' substrings (and leetspeak variants) with 'gl'."""
+    sanitized = GCS_RESTRICTED_RE.sub("gl", text)
+    sanitized = re.sub(r"-+", "-", sanitized)
+    return sanitized.strip("-")
+
+
 def slugify(text):
     """Convert text to lowercase hyphenated slug."""
     text = text.lower()
@@ -44,28 +70,42 @@ def slugify(text):
     text = re.sub(r"[^a-z0-9]+", "-", text)
     # Collapse multiple hyphens into single hyphen
     text = re.sub(r"-+", "-", text)
-    return text.strip("-")
+    return sanitize_gcs_restricted(text.strip("-"))
 
 
 def format_branch_name(issue_num, title, prefix="feat", max_length=62):
     """
     Format branch name: <prefix>/<issue_num>-<slug> (or <issue_num>-<slug> if prefix is empty).
-    Ensures branch name is strictly less than 63 characters (< 63).
+    Ensures branch name is strictly less than 63 characters (< 63) and avoids GCS-restricted terms.
     """
-    slug = slugify(title)
+    cleaned_title = clean_title_tags(title)
+    slug = slugify(cleaned_title)
     if prefix:
-        base = f"{prefix}/{issue_num}-"
+        clean_prefix = prefix.strip("/")
+        if GCS_RESTRICTED_RE.search(clean_prefix):
+            raise ValueError(
+                f"Branch prefix '{prefix}' cannot contain GCS-restricted 'google'/'goog' substrings."
+            )
+        if slug == clean_prefix or slug.startswith(f"{clean_prefix}-"):
+            slug = slug[len(clean_prefix) + 1 :]
+        base = f"{clean_prefix}/{issue_num}-"
     else:
         base = f"{issue_num}-"
 
     max_slug_len = max_length - len(base)
-    if max_slug_len <= 0:
-        return base.rstrip("-/")
+    if not slug or max_slug_len <= 0:
+        branch_name = base.rstrip("-/")
+    else:
+        if len(slug) > max_slug_len:
+            slug = slug[:max_slug_len].rstrip("-")
+        branch_name = f"{base}{slug}"
 
-    if len(slug) > max_slug_len:
-        slug = slug[:max_slug_len].rstrip("-")
+    if GCS_RESTRICTED_RE.search(branch_name):
+        raise ValueError(
+            f"Branch name '{branch_name}' contains a GCS-restricted 'google'/'goog' substring."
+        )
 
-    return f"{base}{slug}"
+    return branch_name
 
 
 def get_repo_info():
@@ -106,7 +146,11 @@ def main():
 
     # 2. Generate branch name
     prefix = args.prefix.strip("/") if args.prefix else ""
-    branch_name = format_branch_name(args.issue, title, prefix=prefix, max_length=62)
+    try:
+        branch_name = format_branch_name(args.issue, title, prefix=prefix, max_length=62)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
     print(f"Target Branch Name: {branch_name} (Length: {len(branch_name)} chars)")
 
     # 3. Pull latest from source branch
@@ -140,8 +184,16 @@ def main():
     if not has_remote_ref:
         base_ref = args.source_branch
 
-    print(f"Creating worktree based on '{base_ref}'...")
-    run_cmd(["git", "worktree", "add", worktree_path, "-b", branch_name, base_ref])
+    branch_exists_locally = subprocess.run(
+        ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch_name}"]
+    ).returncode == 0
+
+    if branch_exists_locally:
+        print(f"Local branch '{branch_name}' already exists. Checking out existing branch into worktree...")
+        run_cmd(["git", "worktree", "add", worktree_path, branch_name])
+    else:
+        print(f"Creating worktree based on '{base_ref}'...")
+        run_cmd(["git", "worktree", "add", worktree_path, "-b", branch_name, base_ref])
 
     # 6. Copy .env if present in current workspace
     env_src = os.path.join(toplevel, ".env")

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from '../fixtures/base.fixture.js';
 import { execSync } from 'node:child_process';
 
 const DB_URL =
@@ -40,7 +40,7 @@ function getLatestOutboxForEmail(email: string): OutboxRecord | null {
       subject,
       template_id,
       status,
-      attempts: parseInt(attempts, 10),
+      attempts: Number.parseInt(attempts, 10),
       payload: JSON.parse(payloadStr || '{}'),
     };
   } catch (err) {
@@ -59,7 +59,7 @@ function countOutboxForEmail(email: string): number {
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'ignore'],
     });
-    return parseInt(raw.trim(), 10) || 0;
+    return Number.parseInt(raw.trim(), 10) || 0;
   } catch {
     return 0;
   }
@@ -153,7 +153,7 @@ test.describe('Guest Portal - Email Pub/Sub & Verification Flow', () => {
     await page.locator('#btn-verify').click();
 
     // 8. Assert account activation and redirect to home page
-    await expect(page).toHaveURL('/', { timeout: 10000 });
+    await expect(page).toHaveURL('/en', { timeout: 10000 });
 
     // 9. Verify in database that is_verified transitions to true
     await expect
@@ -163,12 +163,9 @@ test.describe('Guest Portal - Email Pub/Sub & Verification Flow', () => {
       })
       .toBe(true);
 
-    // 10. Verify authenticated guest session in localStorage
-    const authUserJson = await page.evaluate(() => localStorage.getItem('op_auth_user'));
-    expect(authUserJson).not.toBeNull();
-    const authUser = JSON.parse(authUserJson!);
-    expect(authUser.email).toBe(testEmail);
-    expect(authUser.role).toBe('booker');
+    // 10. The navbar shows the signed-in guest menu
+    await expect(page.locator('#nav-user-dropdown')).toBeVisible();
+
   });
 
   test('should reject invalid 6-digit verification code', async ({ page }) => {

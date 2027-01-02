@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT l.user_id, l.is_active, u.is_active AS owner_is_active, u.deleted_at AS owner_deleted_at\n        FROM listing l\n        INNER JOIN \"user\" u ON l.user_id = u.id\n        WHERE l.id = $1 AND l.deleted_at IS NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "is_active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_is_active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "owner_deleted_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "22ddde991806606795efb6ea432db282d30afea6a08075add48d86b99462b0f6"
+}

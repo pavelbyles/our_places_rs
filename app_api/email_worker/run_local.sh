@@ -22,7 +22,7 @@ ensure_db_running() {
   ) 200>"$lockfile"
 
   local retries=5
-  until is_db_ready || [ $retries -eq 0 ]; do
+  until is_db_ready || [[ $retries -eq 0 ]]; do
     echo "Waiting for database to accept connections... (${retries}s remaining)"
     sleep 1
     retries=$((retries - 1))
@@ -34,4 +34,5 @@ ensure_db_running
 # Run Email Worker service
 EA__SERVER__PORT="${EA__SERVER__PORT:-8080}" \
 EA__DATABASE__HOST="${EA__DATABASE__HOST:-localhost}" \
+EA__DATABASE__PASSWORD="${EA__DATABASE__PASSWORD:-password}" \
 exec cargo run

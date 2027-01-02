@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE listing_early_bird_rule\n        SET percent = $3, lead_days = $4, book_by = $5, window_start = $6, window_end = $7\n        WHERE id = $1 AND listing_id = $2 AND deleted_at IS NULL\n        RETURNING id, listing_id, kind, percent, lead_days, book_by, window_start, window_end,\n            is_active, created_at, updated_at\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "listing_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "percent",
+        "type_info": "Numeric"
+      },
+      {
+        "ordinal": 4,
+        "name": "lead_days",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "book_by",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 6,
+        "name": "window_start",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 7,
+        "name": "window_end",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 8,
+        "name": "is_active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Numeric",
+        "Int4",
+        "Date",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d9e1d1afbdf541571901be4770875d28c319260898c4ddb9794339907c2c5390"
+}

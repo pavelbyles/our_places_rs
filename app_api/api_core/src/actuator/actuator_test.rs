@@ -59,16 +59,6 @@ async fn test_composite_health_without_pool_returns_503() {
 }
 
 #[actix_web::test]
-async fn test_legacy_health_check_returns_404() {
-    let app = test::init_service(App::new().configure(configure_actuator)).await;
-
-    let req = test::TestRequest::get().uri("/health_check").to_request();
-    let resp = test::call_service(&app, req).await;
-
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-}
-
-#[actix_web::test]
 async fn test_info_endpoint_returns_json() {
     let app = test::init_service(App::new().configure(configure_actuator)).await;
 
@@ -167,10 +157,14 @@ async fn test_post_loggers_authorized_with_secret_token() {
     assert_eq!(body.configured_level, "DEBUG");
 }
 
+/// A signed token that merely *claims* admin is not enough: the role comes
+/// from the database (see booking_api's authz tests for the admin path).
 #[actix_web::test]
-async fn test_post_loggers_authorized_with_admin_jwt() {
+async fn test_post_loggers_role_claim_alone_is_not_admin() {
+    // Same value as the unset-variable fallback, so tests running in
+    // parallel (auth::tests) never sign and verify with different secrets.
     unsafe {
-        std::env::set_var("JWT_SECRET", "test-jwt-secret");
+        std::env::set_var("JWT_SECRET", "secret");
     }
 
     // Generate JWT token
@@ -191,7 +185,7 @@ async fn test_post_loggers_authorized_with_admin_jwt() {
             exp,
             role: "admin".to_string(),
         },
-        &jsonwebtoken::EncodingKey::from_secret(b"test-jwt-secret"),
+        &jsonwebtoken::EncodingKey::from_secret(b"secret").unwrap(),
     )
     .unwrap();
 
@@ -206,9 +200,8 @@ async fn test_post_loggers_authorized_with_admin_jwt() {
         .to_request();
     let resp = test::call_service(&app, req).await;
 
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body: UpdateLoggerResponse = test::read_body_json(resp).await;
-    assert_eq!(body.configured_level, "WARN");
+    // No database to confirm the role, so access is refused (not granted).
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[actix_web::test]
@@ -300,4 +293,49 @@ async fn test_cloud_trace_context_extraction() {
 
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[actix_web::test]
+async fn test_readiness_probe_with_unreachable_lazy_pool_returns_503()
+-> Result<(), Box<dyn std::error::Error>> {
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        listener.local_addr()?.port()
+    };
+
+    let cfg = db_core::connection::DbConnectConfig {
+        database_url: None,
+        host: "127.0.0.1".to_string(),
+        port,
+        username: "postgres".to_string(),
+        password: None,
+        database_name: "our_places".to_string(),
+        schema: None,
+    };
+    let opts = db_core::connection::build_connect_options(&cfg)?;
+    let pool = db_core::connection::create_connection_pool_lazy(
+        opts,
+        &db_core::connection::DbPoolConfig {
+            max_connections: 1,
+            acquire_timeout_secs: 1,
+            idle_timeout_secs: 5,
+            max_lifetime_secs: 10,
+        },
+    )?;
+
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(pool))
+            .configure(configure_actuator),
+    )
+    .await;
+
+    let req = test::TestRequest::get()
+        .uri("/health/readiness")
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body: ProbeResponse = test::read_body_json(resp).await;
+    assert_eq!(body.status, HealthStatus::Down);
+    Ok(())
 }

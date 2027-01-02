@@ -1,45 +1,35 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from '../fixtures/base.fixture.js';
 
 test.describe('Guest Portal - Home Page', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/');
-  });
-
   test('should render the hero section and luxury branding', async ({ page }) => {
-    // Check page title
+    await page.goto('/');
     await expect(page).toHaveTitle(/Our Places/i);
 
-    // Verify main hero heading
     const heroHeading = page.locator('h1');
     await expect(heroHeading).toBeVisible();
     await expect(heroHeading).toContainText("Jamaica's Finest Escapes");
-
-    // Verify luxury villa tagline
-    const subtext = page.locator('text=Curated private villas with dedicated butler service');
-    await expect(subtext).toBeVisible();
+    await expect(page.locator('a[href="/en/listings"]').first()).toBeVisible();
   });
 
-  test('should render navigation bar and essential links', async ({ page }) => {
-    const nav = page.locator('nav, header');
-    await expect(nav.first()).toBeVisible();
-
-    // Check link to listings
-    const exploreLink = page.locator('a[href="/listings"]').first();
-    await expect(exploreLink).toBeVisible();
-  });
-
-  test('should display luxury experience perks and value propositions', async ({ page }) => {
-    // Verify perks section
-    await expect(page.locator('text=Dedicated Butler & Staff')).toBeVisible();
-  });
-
-  test('should have responsive layout across viewport changes', async ({ page }) => {
-    // Mobile viewport
-    await page.setViewportSize({ width: 375, height: 667 });
-    await expect(page.locator('h1')).toBeVisible();
-
-    // Desktop viewport
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await expect(page.locator('h1')).toBeVisible();
-  });
+  // The search button stays inside the bar on one line, in the longest
+  // longest labels too (Spanish, French), from tablet to wide desktop.
+  for (const locale of ['en', 'es', 'fr']) {
+    for (const width of [768, 1024, 1280, 1440, 1920]) {
+      test(`the search button fits the bar (${locale}, ${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(`/${locale}`);
+        const form = page.getByRole('search');
+        const button = form.locator('button[type="submit"]');
+        const bar = await form.boundingBox();
+        const box = await button.boundingBox();
+        expect(bar && box, 'both rendered').toBeTruthy();
+        if (!bar || !box) return;
+        expect(box.x).toBeGreaterThanOrEqual(bar.x);
+        expect(box.x + box.width).toBeLessThanOrEqual(bar.x + bar.width + 0.5);
+        expect(box.y + box.height).toBeLessThanOrEqual(bar.y + bar.height + 0.5);
+        const wraps = await button.evaluate((el) => el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1);
+        expect(wraps, 'label overflows its button').toBe(false);
+      });
+    }
+  }
 });

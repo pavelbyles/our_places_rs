@@ -1,9 +1,11 @@
 /**
  * Shared test data and constants across E2E test suites.
  */
+import bcrypt from 'bcryptjs';
+
 export const TEST_CONFIG = {
-  guestPortalUrl: process.env.GUEST_PORTAL_URL || 'http://localhost:3000',
-  adminPortalUrl: process.env.ADMIN_PORTAL_URL || 'http://localhost:3002',
+  guestPortalUrl: process.env.GUEST_PORTAL_URL || 'http://localhost:3010',
+  adminPortalUrl: process.env.ADMIN_PORTAL_URL || 'http://localhost:3012',
 };
 
 export const TEST_USERS = {
@@ -23,6 +25,22 @@ export const TEST_USERS = {
   },
 };
 
+const passwordHashes = new Map<string, string>();
+
+/**
+ * bcrypt hash of a test password, for inserting users straight into the
+ * database. Hashed at runtime so no hash is committed; cached because each
+ * worker would otherwise pay the bcrypt cost for every user it creates.
+ */
+export function passwordHash(password: string): string {
+  let hash = passwordHashes.get(password);
+  if (hash === undefined) {
+    hash = bcrypt.hashSync(password, 10);
+    passwordHashes.set(password, hash);
+  }
+  return hash;
+}
+
 export const KNOWN_LISTINGS = {
   courtyardStudio: {
     id: '018f3a5e-6b9c-7000-8000-000000000001',
@@ -38,3 +56,13 @@ export const KNOWN_LISTINGS = {
     city: 'Kingston',
   },
 };
+
+/**
+ * The seeded listing's stored point (spec 103): New Kingston, kept
+ * approximate, so public pages must never show it. Copies made with
+ * `createListingCopy` start from it too.
+ */
+export const KNOWN_LOCATION = { latitude: 18.012345, longitude: -76.790123 };
+
+/** An exact point for listing copies that test the Exact setting. */
+export const EXACT_LOCATION = { latitude: 18.407412, longitude: -77.103134 };

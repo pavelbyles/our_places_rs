@@ -1,0 +1,47 @@
+req_time_now = maintenant
+req_time_minutes = dans { $minutes } min
+req_time_hours = dans { $hours } h { $minutes } min
+req_time_days = { $days ->
+    [one] dans 1 jour
+   *[other] dans { $days } jours
+}
+req_notice_withdrawn = Votre demande a été retirée et les dates ont été libérées.
+req_status_open = En attente de l'hôte
+req_status_accepted = Acceptée
+req_status_quoted = Devis reçu
+req_status_declined = Refusée
+req_status_expired = Expirée
+req_status_withdrawn = Retirée
+req_status_cancelled = Annulée
+req_status_converted = Réservée
+req_decline_dates = Les dates ne sont pas disponibles
+req_decline_group = La taille du groupe ne convient pas
+req_decline_length = La durée du séjour ne convient pas
+req_decline_event = Les événements ne sont pas autorisés
+req_decline_other = Autre raison
+req_addon_declined = Refusé / omis
+req_addon_omitted = Omis par l'hôte
+req_addon_quoted = Chiffré
+req_addon_included = Inclus
+req_addon_requested = Demandé
+req_addon_pending = En attente de l'avis de l'hôte
+req_addons_heading = Services supplémentaires demandés
+req_expires = Expire { $when }
+req_view = Voir la demande
+req_question_card = Question : { $listing }
+req_view_conversation = Voir la conversation
+req_a_property = Un logement
+req_none = Vous n'avez encore envoyé aucune demande ni question.
+req_heading = Mes demandes
+req_host_declined = L'hôte a refusé : { $reason }
+req_expiry_open = L'hôte a jusqu'au { $at } ({ $left }).
+req_expiry_offer = Cette offre vous est réservée jusqu'au { $at } ({ $left }).
+req_quote_heading = Le devis de l'hôte
+req_promo_dropped = Votre code promo ne s'applique pas à un devis personnalisé. Le prix du devis est définitif.
+req_proceed = Passer au paiement
+req_accept_quote = Accepter le devis et payer
+req_view_booking = Voir votre réservation
+req_withdraw_title = Retirer cette demande ?
+req_withdraw_body = Les dates sont libérées immédiatement et l'hôte est prévenu.
+req_withdraw_keep = Conserver la demande
+req_withdraw_confirm = Oui, retirer

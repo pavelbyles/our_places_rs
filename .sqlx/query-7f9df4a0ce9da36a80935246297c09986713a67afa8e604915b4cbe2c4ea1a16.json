@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM \"user\"\n        WHERE id <> $1\n          AND 'admin'::user_role = ANY(roles)\n          AND is_active = TRUE\n          AND is_verified = TRUE\n          AND deleted_at IS NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7f9df4a0ce9da36a80935246297c09986713a67afa8e604915b4cbe2c4ea1a16"
+}

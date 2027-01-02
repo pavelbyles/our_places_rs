@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE listing_image\n        SET is_primary = (id = $2), updated_at = NOW()\n        WHERE listing_id = $1 AND parent_id IS NULL\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aae3fe26c94894769f861dcc226c9755e57f170d99c266a5cdebbffa83146551"
+}

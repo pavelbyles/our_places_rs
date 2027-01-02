@@ -2,7 +2,7 @@
 # scripts/services_status.sh — Inspect and report health and port status of Our Places development services
 set -uo pipefail
 
-# Default flags
+# Default configuration
 WATCH_MODE=false
 WATCH_INTERVAL=2
 JSON_OUTPUT=false
@@ -109,7 +109,7 @@ collect_pids() {
         LISTEN_PIDS["$port"]="$pid"
         LISTEN_CMDS["$port"]="$cmd"
       fi
-    done < <(lsof -iTCP:3000,3002,5432,8080,8081,8082,8083,8084,8085 -sTCP:LISTEN -n -P 2>/dev/null | tail -n +2 || true)
+    done < <(lsof -iTCP:3010,3012,4443,5432,8080,8081,8082,8083,8084,8085 -sTCP:LISTEN -n -P 2>/dev/null | tail -n +2 || true)
   fi
 }
 
@@ -144,25 +144,31 @@ is_port_open() {
   return 1
 }
 
+get_http_code() {
+  local url="$1"
+  local raw_code
+  raw_code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 2 --max-time 3 "$url" 2>/dev/null || true)
+  local clean_code
+  clean_code=$(echo "$raw_code" | tr -dc '0-9' | tail -c 3)
+  echo "${clean_code:-000}"
+}
+
 run_check() {
   collect_pids
 
-  # Define services: Category | Service Name | Port | Type (db, pubsub, api, frontend)
+  # Define core services: Category | Service Name | Port | Type (db, pubsub, gcs, api, frontend)
   local services=(
     "Database|PostgreSQL|5432|db"
     "Pub/Sub|Pub/Sub Emulator|8085|pubsub"
+    "Storage|GCS Emulator (fake-gcs)|4443|gcs"
     "API|Email Worker|8080|api"
     "API|Booking API|8081|api"
     "API|Listing API|8082|api"
     "API|User API|8083|api"
-    "Frontend|Guest Portal (web_app_tc)|3000|frontend"
-    "Frontend|Admin Portal (web_app_admin_tc)|3002|frontend"
+    "API|Image Worker|8084|api"
+    "Frontend|Guest Portal (web_ui_guest)|3010|frontend"
+    "Frontend|Admin Portal (web_ui_admin)|3012|frontend"
   )
-
-  # Include Image Worker if active or --all requested
-  if [[ "$SHOW_ALL" == true ]] || is_port_open 8084; then
-    services+=("API|Image Worker|8084|api")
-  fi
 
   local count_total=${#services[@]}
   local count_up=0
@@ -192,7 +198,7 @@ run_check() {
 
       case "$svc_type" in
         db)
-          if pg_isready -h 127.0.0.1 -p "$port" -q 2>/dev/null; then
+          if pg_isready -h 127.0.0.1 -p "$port" -U postgres -d postgres -q 2>/dev/null; then
             status="UP"
             details="Accepting connections"
             count_up=$((count_up + 1))
@@ -205,16 +211,36 @@ run_check() {
 
         pubsub)
           local code
-          code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 1 --max-time 2 "http://127.0.0.1:${port}/" 2>/dev/null || echo "000")
+          code=$(get_http_code "http://127.0.0.1:${port}/")
           if [[ "$code" == "200" ]]; then
             status="UP"
             local topics
-            topics=$(curl -s --connect-timeout 1 --max-time 2 "http://127.0.0.1:${port}/v1/projects/our-places-dev/topics" 2>/dev/null | grep -o 'projects/our-places-dev/topics/[^"]*' | wc -l || echo "0")
+            topics=$(curl -s --connect-timeout 2 --max-time 3 "http://127.0.0.1:${port}/v1/projects/our-places-dev/topics" 2>/dev/null | grep -o 'projects/our-places-dev/topics/[^"]*' | wc -l || echo "0")
             if [[ "$topics" -gt 0 ]]; then
               details="Emulator active ($topics topic$([[ $topics -ne 1 ]] && echo "s"))"
             else
               details="Emulator active (HTTP 200 OK)"
             fi
+            count_up=$((count_up + 1))
+          elif [[ "$code" == "000" ]]; then
+            status="DEGRADED"
+            details="Port open, no HTTP response"
+            count_degraded=$((count_degraded + 1))
+          else
+            status="DEGRADED"
+            details="HTTP $code"
+            count_degraded=$((count_degraded + 1))
+          fi
+          ;;
+
+        gcs)
+          local code
+          code=$(get_http_code "http://localhost:${port}/storage/v1/b")
+          if [[ "$code" == "200" ]]; then
+            status="UP"
+            local buckets
+            buckets=$(curl -s --connect-timeout 2 --max-time 3 "http://localhost:${port}/storage/v1/b" 2>/dev/null | jq -r '.items // [] | length' 2>/dev/null || echo "0")
+            details="Emulator active ($buckets bucket$([[ $buckets -ne 1 ]] && echo "s"))"
             count_up=$((count_up + 1))
           else
             status="DEGRADED"
@@ -224,12 +250,12 @@ run_check() {
           ;;
 
         api)
-          local resp code
-          resp=$(curl -s --connect-timeout 1 --max-time 2 "http://127.0.0.1:${port}/health" 2>/dev/null || echo "")
-          code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 1 --max-time 2 "http://127.0.0.1:${port}/health" 2>/dev/null || echo "000")
+          local code
+          code=$(get_http_code "http://127.0.0.1:${port}/health")
           if [[ "$code" == "200" ]]; then
             status="UP"
-            local db_status db_lat
+            local resp db_status db_lat
+            resp=$(curl -s --connect-timeout 2 --max-time 3 "http://127.0.0.1:${port}/health" 2>/dev/null || echo "")
             db_status=$(echo "$resp" | jq -r '.components.db.status // empty' 2>/dev/null || echo "")
             db_lat=$(echo "$resp" | jq -r '.components.db.details.latency_ms // empty' 2>/dev/null || echo "")
             if [[ -n "$db_lat" ]]; then
@@ -244,6 +270,10 @@ run_check() {
             status="DEGRADED"
             details="Degraded (HTTP 503)"
             count_degraded=$((count_degraded + 1))
+          elif [[ "$code" == "000" ]]; then
+            status="DEGRADED"
+            details="Port open, no HTTP response"
+            count_degraded=$((count_degraded + 1))
           else
             status="DEGRADED"
             details="HTTP $code"
@@ -253,11 +283,16 @@ run_check() {
 
         frontend)
           local code
-          code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 1 --max-time 2 "http://127.0.0.1:${port}/" 2>/dev/null || echo "000")
-          if [[ "$code" == "200" || "$code" == "302" || "$code" == "301" ]]; then
+          code=$(get_http_code "http://127.0.0.1:${port}/")
+          # Redirects count as serving (web_ui_admin answers / with 303 to /admin or /admin/turnovers).
+          if [[ "$code" == "200" || "$code" =~ ^30[12378]$ ]]; then
             status="UP"
             details="Serving (HTTP $code OK)"
             count_up=$((count_up + 1))
+          elif [[ "$code" == "000" ]]; then
+            status="DEGRADED"
+            details="Port open, no HTTP response"
+            count_degraded=$((count_degraded + 1))
           else
             status="DEGRADED"
             details="HTTP $code"
@@ -341,9 +376,11 @@ run_check() {
     printf "${C_BOLD}Service Recovery Helpers:${C_RESET}\n"
     printf "  • Start everything (APIs + Frontends + DB): ${C_CYAN}fullstack${C_RESET}\n"
     printf "  • Start APIs + DB in background:           ${C_CYAN}apis-start${C_RESET} (or ${C_CYAN}apis${C_RESET} for foreground)\n"
-    printf "  • Start Topcoat frontends:                 ${C_CYAN}frontends${C_RESET}\n"
+    printf "  • Start Topcoat UI portals:                ${C_CYAN}frontends${C_RESET}\n"
     printf "  • Start Pub/Sub emulator:                  ${C_CYAN}pubsub-start${C_RESET}\n"
+    printf "  • Start Cloud Storage emulator:            ${C_CYAN}gcs-start${C_RESET} (after pubsub-start)\n"
     printf "  • Start PostgreSQL database:               ${C_CYAN}db-start${C_RESET}\n"
+    printf "  • Start Calendar Sync worker:              ${C_CYAN}calsync-start${C_RESET}\n"
   fi
 
   if [[ "$STRICT_MODE" == true ]] && [[ $count_down -gt 0 || $count_degraded -gt 0 ]]; then

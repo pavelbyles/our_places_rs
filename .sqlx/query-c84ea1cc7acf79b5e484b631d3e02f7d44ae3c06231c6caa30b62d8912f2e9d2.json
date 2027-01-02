@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO currency_exchange_rates (base_currency, target_currency, rate, effective_at)\n        VALUES ('USD', 'EUR', $1, NOW() - INTERVAL '1 hour')\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Numeric"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c84ea1cc7acf79b5e484b631d3e02f7d44ae3c06231c6caa30b62d8912f2e9d2"
+}

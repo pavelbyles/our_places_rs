@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM message_template\n        WHERE id = $1 AND owner_user_id = $2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1eb43f4542c1f0ebbb446807ebca3c7263a04b170ef76e9f4f52a5a72c11e22d"
+}
